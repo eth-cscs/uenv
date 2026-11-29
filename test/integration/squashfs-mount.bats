@@ -868,6 +868,29 @@ hello app"
     assert_line --index 2 --partial "nodev"
 }
 
+# the kernel reads size=0 as "no limit", and so it does a size in the last
+# page below 2^64: neither is passed on
+@test "--tmpfs is never unlimited: 0 is the default size, and a size above the maximum is refused" {
+    require_fuse_backend
+    mkdir -p $TMP/t
+
+    run squashfs-mount --tmpfs=$TMP/t -- sh -c "df -B1 --output=size $TMP/t | tail -n1"
+    assert_success
+    default_size=$(echo $output)
+    [ "$default_size" -gt 0 ]
+
+    run squashfs-mount --tmpfs=$TMP/t:0 -- sh -c "df -B1 --output=size $TMP/t | tail -n1"
+    assert_success
+    [ "$(echo $output)" = "$default_size" ]
+
+    run squashfs-mount --tmpfs=$TMP/t:9223372036854775808 -- true
+    assert_failure
+    assert_output --partial "invalid --tmpfs size 9223372036854775808 for $TMP/t: the maximum is 9223372036854775807"
+    run squashfs-mount --tmpfs=$TMP/t:18446744073709551615 -- true
+    assert_failure
+    assert_output --partial "the maximum is 9223372036854775807"
+}
+
 # every mount point is created and opened below the root of the tmpfs, one
 # level at a time, whatever kind of mount goes on it
 @test "mount points several levels deep in a --tmpfs are created for every kind of mount" {

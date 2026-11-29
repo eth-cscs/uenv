@@ -94,7 +94,9 @@ int main(int argc, char** argv, char** envp) {
         .complete(argparse::completion::custom("mount_list"));
     builder
         .add_option("tmpfs", &squashfs_mount_args::tmpfs,
-                    "tmpfs mounts at DST (SIZE in bytes)")
+                    "tmpfs mounts at DST. SIZE is the limit in bytes, at "
+                    "most 2^63-1. Without SIZE, or with 0, it is half of the "
+                    "memory of the node")
         .metavar("DST[:SIZE],...")
         .complete(argparse::completion::directory());
     builder

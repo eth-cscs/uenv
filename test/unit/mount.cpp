@@ -1030,6 +1030,41 @@ TEST_CASE("mount_plan::create: order and duplicates", "[mount]") {
         REQUIRE(plan->steps().empty());
     }
 
+    // The size of a --tmpfs: none and 0 are the default size, and a tmpfs in
+    // a plan never has a size that the kernel reads as "no limit".
+    {
+        using uenv::tmpfs_mount;
+        const auto max = uenv::max_tmpfs_size;
+        REQUIRE(max == 9223372036854775807ull);
+
+        auto size_of = [&dir](const std::string& size) {
+            auto plan = plan_mounts({}, {}, dir + "/z" + size);
+            REQUIRE(plan);
+            return entries_of<tmpfs_mount>(*plan).at(0).size;
+        };
+        REQUIRE(size_of("") == std::nullopt);
+        REQUIRE(size_of(":0") == std::nullopt);
+        REQUIRE(size_of(":1") == 1u);
+        REQUIRE(size_of(":1048576") == 1048576u);
+        REQUIRE(size_of(fmt::format(":{}", max)) == max);
+
+        // larger than the maximum, up to the largest value that parses
+        for (const std::uint64_t size : std::vector<std::uint64_t>{
+                 max + 1, 18446744073709547520ull, 18446744073709551615ull}) {
+            auto plan = plan_mounts({}, {}, fmt::format("{}/z:{}", dir, size));
+            REQUIRE(!plan);
+            REQUIRE(plan.error() ==
+                    fmt::format("invalid --tmpfs size {} for {}/z: the "
+                                "maximum is {}",
+                                size, dir, max));
+        }
+        // 0 in one entry does not change another
+        auto plan = plan_mounts({}, {}, dir + "/a:0," + dir + "/z:4096");
+        REQUIRE(plan);
+        REQUIRE(tmpfs_of_size(*plan, 4096) == base / "z");
+        REQUIRE(entries_of<tmpfs_mount>(*plan).at(0).size == std::nullopt);
+    }
+
     std::filesystem::remove_all(base);
 }
 

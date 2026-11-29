@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 #include <sys/types.h>
@@ -34,6 +35,8 @@ struct bindmount_description {
 
 struct tmpfs_description {
     std::string mount;
+    // the size in bytes, as it was written: 0 asks for the default size, the
+    // same as no size
     std::optional<std::uint64_t> size;
 };
 
@@ -59,8 +62,18 @@ struct mount_pair {
     std::filesystem::path mount;
 };
 
+// The largest size that a --tmpfs can be given, in bytes: 2^63 - 1, the limit
+// that bubblewrap uses. The kernel rounds a size up to a whole page, and a
+// size in the last page below 2^64 wraps to 0, which it reads as "no limit".
+inline constexpr std::uint64_t max_tmpfs_size =
+    std::numeric_limits<std::uint64_t>::max() >> 1;
+
 struct tmpfs_mount {
     std::filesystem::path mount;
+    // The limit on what the tmpfs can hold, in bytes: from 1 to
+    // max_tmpfs_size. The kernel rounds it up to a whole page.
+    // nullopt is the default size of the kernel: half of the memory of the
+    // node. A tmpfs in a plan always has a limit: the size is never 0.
     std::optional<std::uint64_t> size;
 };
 

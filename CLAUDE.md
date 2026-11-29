@@ -328,7 +328,7 @@ There is no runtime switch between them.
   squashfuse daemon calls `fchdir()` to the descriptor and mounts on `"."`.
   Do not change any of them back to a path: the mount would then go wherever
   a symlink in an image or in a bind source points. The kernel backend still
-  mounts on a path (see `todo/mount-on-descriptor.md`).
+  mounts on a path.
 
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or

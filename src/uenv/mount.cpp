@@ -300,6 +300,25 @@ make_bindmount_pair(const bindmount_description& d,
     return bindmount_pair{.src = std::move(src.value()), .dst = dst};
 }
 
+// The size of a --tmpfs in a plan, from the size that was written.
+//   no size, 0            ->  none: the default size of the kernel
+//   1 to max_tmpfs_size   ->  that size
+//   larger                ->  an error
+// No value is passed on that the kernel reads as "no limit": that is 0, and a
+// size so large that it wraps to 0 when the kernel rounds it up to a page.
+util::expected<std::optional<std::uint64_t>, std::string>
+tmpfs_size(const tmpfs_description& d) {
+    if (!d.size || d.size.value() == 0) {
+        return std::nullopt;
+    }
+    if (d.size.value() > max_tmpfs_size) {
+        return util::unexpected{
+            fmt::format("invalid --tmpfs size {} for {}: the maximum is {}",
+                        d.size.value(), d.mount, max_tmpfs_size)};
+    }
+    return d.size;
+}
+
 // the entries of `plan` that are a T (a mount_pair, for example), in the
 // order to mount them
 template <typename T> std::vector<T> entries_of(const mount_plan& plan) {
@@ -475,8 +494,12 @@ mount_plan::create(const mount_request& request) {
         entries.push_back(std::move(b.value()));
     }
     for (const auto& d : request.tmpfs) {
-        entries.push_back(
-            tmpfs_mount{.mount = destinations->at(d.mount), .size = d.size});
+        auto size = tmpfs_size(d);
+        if (!size) {
+            return util::unexpected{size.error()};
+        }
+        entries.push_back(tmpfs_mount{.mount = destinations->at(d.mount),
+                                      .size = size.value()});
     }
 
     auto plan = impl::plan_from_entries(std::move(entries));
