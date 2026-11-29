@@ -174,18 +174,19 @@ int main(int argc, char** argv, char** envp) {
     }
     // a mount point on the host must exist; one inside a --tmpfs is created
     // when it is mounted on.
-    const auto plan = uenv::make_mount_plan(request.value());
+    const auto plan = uenv::mount_plan::create(request.value());
     if (!plan) {
         error_and_exit("{}", plan.error());
     }
 
+    const auto plan_images = plan->images();
     const std::string uenv_mount_list =
-        fmt::format("{}", fmt::join(plan->mounts, ","));
+        fmt::format("{}", fmt::join(plan_images, ","));
 
     spdlog::info("uenv_mount_list {}", uenv_mount_list);
     spdlog::info("commands ['{}']", fmt::join(*commands, "', '"));
 
-    if (!plan->order.empty()) {
+    if (!plan->steps().empty()) {
         auto join_ctx = uenv::local_join_context(calling_env, tasks_join);
         if (!join_ctx) {
             error_and_exit("{}", join_ctx.error());

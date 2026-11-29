@@ -45,7 +45,8 @@ parse_mount_list(const std::string& arg);
 // <mount>[:<size>] items, with the same list syntax as --sqfs.
 //
 // Paths are returned as written, and nothing on the file system is examined:
-// uenv::make_mount_plan (mount.h) turns the result into the mounts to perform.
+// uenv::mount_plan::create (mount.h) turns the result into the mounts to
+// perform.
 util::expected<mount_request, std::string>
 parse_mount_request(const std::optional<std::string>& sqfs,
                     const std::optional<std::string>& bind_mounts = {},

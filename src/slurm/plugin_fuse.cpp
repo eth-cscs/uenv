@@ -71,7 +71,7 @@ int task_init(spank_t sp) {
         slurm_error("%s", request.error().c_str());
         return -ESPANK_ERROR;
     }
-    const auto plan = uenv::make_mount_plan(request.value());
+    const auto plan = uenv::mount_plan::create(request.value());
     if (!plan) {
         slurm_error("%s", plan.error().c_str());
         return -ESPANK_ERROR;

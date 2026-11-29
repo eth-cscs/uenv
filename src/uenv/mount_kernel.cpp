@@ -52,11 +52,11 @@ util::expected<void, std::string> unshare_mount_namespace() {
 
 util::expected<std::vector<opened_image>, std::string>
 open_images(const mount_plan& plan) {
-    if (!plan.bind_mounts.empty() || !plan.tmpfs.empty()) {
+    const mount_list mount_entries = plan.images();
+    if (mount_entries.size() != plan.steps().size()) {
         return util::unexpected("--bind-mount and --tmpfs are not supported by "
                                 "the kernel mount backend");
     }
-    const mount_list& mount_entries = plan.mounts;
 
     // Precondition: the calling thread has the identity of the user whose
     // images these are. An effective uid of 0 with a different real uid means
@@ -80,7 +80,7 @@ open_images(const mount_plan& plan) {
         // the loop device, and does not block if the path names a FIFO.
         //
         // O_NOFOLLOW rejects a final-component symlink swap. entry.sqfs is the
-        // already-canonicalized path (see make_mount_plan), so under honest
+        // already-canonicalized path (see mount_plan::create), so under honest
         // use the final component is a regular file and O_NOFOLLOW never
         // triggers. This guarantees that the open is made with the
         // caller's credentials, a symlink the caller can create points only

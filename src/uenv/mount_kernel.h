@@ -35,9 +35,9 @@ struct opened_image {
     std::filesystem::path mount;
 };
 
-/// Open every image in `plan.mounts` with the credentials currently in
-/// effect, preserving its order (make_mount_plan has sorted it so that parent
-/// mounts precede the mounts nested inside them).
+/// Open every image of `plan` with the credentials currently in effect, in
+/// the order of the plan (parent mounts precede the mounts nested inside
+/// them).
 ///
 /// This backend only mounts squashfs images: a plan that has --bind-mount or
 /// --tmpfs entries is an error.

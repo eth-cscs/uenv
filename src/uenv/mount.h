@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <sys/types.h>
+#include <variant>
 #include <vector>
 
 #include <fmt/core.h>
@@ -70,72 +71,97 @@ struct bindmount_pair {
 
 using mount_list = std::vector<mount_pair>;
 
-// Which CLI flag a mount_order_entry's payload came from.
+// One mount to perform: a squashfs image (--sqfs), a bind mount
+// (--bind-mount) or a tmpfs (--tmpfs).
+using mount_entry = std::variant<mount_pair, bindmount_pair, tmpfs_mount>;
+
+// which of the three an entry is
 enum class mount_kind { sqfs, bind_mount, tmpfs };
+mount_kind kind_of(const mount_entry& entry);
 
-struct mount_order_entry {
-    mount_kind kind;
-    // index into the mounts, bind_mounts or tmpfs vector, per `kind`
-    std::size_t index;
-};
-using mount_order = std::vector<mount_order_entry>;
+// Where an entry is mounted: the mount point of a squashfs image or a tmpfs,
+// or the destination of a bind mount.
+const std::filesystem::path& destination_of(const mount_entry& entry);
 
-// the destination of the --sqfs, --bind-mount or --tmpfs entry `e` refers to
-const std::filesystem::path&
-mount_destination(const mount_order_entry& e, const mount_list& mounts,
-                  const std::vector<bindmount_pair>& bind_mounts,
-                  const std::vector<tmpfs_mount>& tmpfs);
-
-// For each entry of `order`, the kind of the requested mount that provides
-// its mount point: the innermost other --sqfs, --bind-mount or --tmpfs
-// destination that it lies strictly below, or nullopt if it lies on the
-// host's own file system. With `order` from a mount_plan, the provider is
-// always mounted before the entry it provides.
-//
-// The provider decides whether a missing mount point can be created: in a
-// --tmpfs always (it is empty, writable and private to the mount namespace),
-// and never on the host, in a squashfs image (read only) or in a bind mount
-// (which would write into its source on the host).
-std::vector<std::optional<mount_kind>> mount_point_providers(
-    const mount_list& mounts, const std::vector<bindmount_pair>& bind_mounts,
-    const std::vector<tmpfs_mount>& tmpfs, const mount_order& order);
-
-// Everything that is to be mounted, validated and in the order to mount it.
-struct mount_plan {
-    // sorted by mount point, so that an image is before the images that are
-    // mounted inside it
-    mount_list mounts;
-    std::vector<bindmount_pair> bind_mounts;
-    std::vector<tmpfs_mount> tmpfs;
-    // The order to mount the entries of the three lists above in: each after
-    // the mount that provides its mount point (parents before children),
-    // whichever option it came from and whatever order they were given in. A
-    // --bind-mount or --tmpfs can therefore be placed inside a squashfs
-    // image, and a squashfs image inside a --tmpfs.
-    mount_order order;
+// One step of a mount_plan: an entry, and what its mount point is part of.
+struct mount_step {
+    mount_entry entry;
+    // The mount that provides the mount point of `entry`: of the other
+    // entries in the plan, the closest one that the mount point is below.
+    // With steps on /a, /a/b and /a/b/c, the provider of /a/b/c is the step
+    // on /a/b. nullopt when the mount point is a directory on the host.
+    //
+    // The provider decides whether a missing mount point can be created: in
+    // a --tmpfs always (it is empty, writable and private to the mount
+    // namespace), and never on the host, in a squashfs image (read only) or
+    // in a bind mount (which would write into its source on the host).
+    std::optional<mount_entry> provider;
 };
 
-// Turn the mounts that were requested into the mounts to perform:
-// - every path is put in canonical form;
-// - every squashfs image is checked: it is a regular file that the caller can
-//   read, and it starts with the squashfs magic number;
-// - no two entries have the same destination, and every mount point and
-//   bind-mount source that can be checked before mounting is an existing
-//   directory. One inside a --sqfs or --tmpfs destination is provided by
-//   that mount, and can not be checked before it is mounted;
-// - the entries are ordered so that each is mounted after the mount that
-//   provides its mount point.
+class mount_plan;
+
+namespace impl {
+// The step of mount_plan::create that puts `entries` in the order to mount
+// them. It is declared here only because it has to be a friend of
+// mount_plan. Apart from create, the unit tests call it, to make a plan from
+// entries that do not exist on disk: nothing else should.
 //
-// The same function serves both mount backends. The kernel backend has no
-// --bind-mount or --tmpfs, so its requests only have sqfs entries.
-//
-// This examines paths that the caller named, so it must run with the
-// credentials of the calling user. Both privileged callers of the kernel
-// backend (the setuid helper and the Slurm plugin) do so: do not move it above
-// a privilege elevation, where it would report on paths that the user can not
-// see.
+// An error if two entries have the same destination.
 util::expected<mount_plan, std::string>
-make_mount_plan(const mount_request& request);
+plan_from_entries(std::vector<mount_entry> entries);
+} // namespace impl
+
+// Everything that is to be mounted, in the order to mount it.
+//
+// A plan with steps can only come from mount_plan::create, so every
+// mount_plan has these properties:
+// - every path is in canonical form;
+// - every squashfs image has been checked: it is a regular file that the
+//   caller can read, and it starts with the squashfs magic number;
+// - every mount point and bind-mount source that can be checked before
+//   mounting is an existing directory. A mount point inside a --sqfs or
+//   --tmpfs destination is provided by that mount, and can not be checked
+//   before it is mounted;
+// - no two steps have the same destination;
+// - the steps are sorted by destination, which puts a directory before
+//   everything below it:
+//     /a  /a/b  /a/b/c  /a-b  /z
+//   So each step comes after the step that provides its mount point, whatever
+//   kind either is and whatever order they were given in: a --bind-mount or
+//   --tmpfs can be placed inside a squashfs image, and a squashfs image
+//   inside a --tmpfs;
+// - the provider of every step is set.
+class mount_plan {
+  public:
+    // a plan with nothing to mount
+    mount_plan() = default;
+
+    // Turn the mounts that were requested into the mounts to perform.
+    //
+    // The same function serves both mount backends. The kernel backend has
+    // no --bind-mount or --tmpfs, so its requests only have sqfs entries.
+    //
+    // This examines paths that the caller named, so it must run with the
+    // credentials of the calling user. Both privileged callers of the kernel
+    // backend (the setuid helper and the Slurm plugin) do so: do not move it
+    // above a privilege elevation, where it would report on paths that the
+    // user can not see.
+    static util::expected<mount_plan, std::string>
+    create(const mount_request& request);
+
+    const std::vector<mount_step>& steps() const {
+        return steps_;
+    }
+
+    // the squashfs images, in the order to mount them
+    mount_list images() const;
+
+  private:
+    friend util::expected<mount_plan, std::string>
+        impl::plan_from_entries(std::vector<mount_entry>);
+
+    std::vector<mount_step> steps_;
+};
 
 // Check that `fd` is a squashfs image: a regular file that starts with the
 // squashfs magic number. The error is the reason, without the name of the
@@ -154,7 +180,7 @@ util::expected<void, std::string> check_squashfs_fd(int fd);
 //
 // `flags` are added to those of the open (O_NOFOLLOW, for example). The error
 // is the reason, without the path. The image is opened with the credentials
-// that are in effect: see make_mount_plan.
+// that are in effect: see mount_plan::create.
 util::expected<util::unique_fd, std::string>
 open_squashfs(const std::filesystem::path& path, int flags = 0);
 

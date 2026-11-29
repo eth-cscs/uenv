@@ -3,9 +3,12 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <fcntl.h>
@@ -26,10 +29,23 @@ namespace uenv {
 
 namespace {
 // The canonical form for every --sqfs, --tmpfs and --bind-mount path:
-// absolute (a relative path is resolved against the working directory),
-// lexically normal, with symlinks in the part that exists resolved, and
-// without a trailing separator. The mount order and its duplicate check
-// (build_mount_order) rely on every path having been through this.
+//   - absolute: a relative path is resolved against the working directory;
+//   - symlinks are replaced by their targets, as far along the path as it
+//     exists on disk. From the first component that does not exist, the
+//     rest is kept as written;
+//   - no "." or ".." components, and no trailing separator.
+//
+// For example, when
+//   - the working directory is /home/bob;
+//   - /scratch is a symlink to /mnt/scratch;
+//   - /mnt/scratch/new and /home/bob/missing do not exist;
+// the canonical forms are
+//   ./data/         ->  /home/bob/data
+//   /scratch/new/x  ->  /mnt/scratch/new/x
+//   ./missing/../b  ->  /home/bob/b
+//
+// The code below finds duplicates, nesting and the mount order by comparing
+// paths as they are spelled, so every path has to be in this form first.
 util::expected<std::filesystem::path, std::string>
 canonical_path(const std::filesystem::path& p) {
     namespace fs = std::filesystem;
@@ -46,39 +62,212 @@ canonical_path(const std::filesystem::path& p) {
         return util::unexpected{ec.message()};
     }
     // weakly_canonical keeps a trailing separator when the end of the path
-    // does not exist: "/a/missing/" would not compare equal to "/a/missing"
-    // this matters for `build_mount_order`
+    // does not exist: drop it, so that "/a/missing/" is "/a/missing"
     if (!result.has_filename() && result != result.root_path()) {
         result = result.parent_path();
     }
     return result;
 }
 
-// A mount_description has string descriptions of the squashfs file path and
-// mount path taken from parsing a CLI argument or environment variable.
-// Convert this to a mount_pair by converting these to std::filesystem::path,
-// and validating that the squashfs file exists and can be read.
-// The existance of the mount points is not checked, because these need to be
-// checked when mounting.
-// Note: the squashfs validation here is advisory - it produces a fast, clear
-// error before anything is mounted. It is NOT security-relevant, because the
-// path can change between this check and the mount. The authoritative check is
-// performed on the exact fd that is bound to the loop device, in
-// attach_loop_device().
-// Both privileged kernel-backend callers (the setuid helper and the Slurm
-// plugin) run this function with the calling user's credentials, so every path
-// it touches, and every error message it produces, is limited to what that
-// user could have discovered for themselves. Do not move it back above a
-// privilege elevation: as root it becomes an existence/type/first-4-bytes
-// oracle for arbitrary paths.
-util::expected<mount_pair, std::string>
-make_mount_pair(const mount_description& d) {
-    const auto mount = canonical_path(d.mount_path);
-    if (!mount) {
-        return util::unexpected{fmt::format("invalid mount point {} ({})",
-                                            d.mount_path, mount.error())};
+// The path `text` as an absolute path without "." or ".." components or a
+// trailing separator, worked out from the text alone: nothing is looked up on
+// disk, so no symlink is followed. In /home/bob:
+//   ./a/../b/  ->  /home/bob/b
+util::expected<std::filesystem::path, std::string>
+lexical_path(const std::string& text) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    auto result = fs::absolute(fs::path(text), ec).lexically_normal();
+    if (ec) {
+        return util::unexpected{ec.message()};
+    }
+    if (!result.has_filename() && result != result.root_path()) {
+        result = result.parent_path();
+    }
+    return result;
+}
+
+// true if `inner` is a path below `outer`: /a/b is below /a, and /a is not
+// below /a
+bool is_below(const std::filesystem::path& inner,
+              const std::filesystem::path& outer) {
+    return inner != outer && util::is_child(inner, outer);
+}
+
+// One destination of a request: the mount point of a --sqfs or a --tmpfs, or
+// the destination of a --bind-mount.
+struct requested_destination {
+    // as it is written in the request
+    std::string text;
+    // The path that decides which other destinations this one is written
+    // below: lexical_path(text), in which no symlink is followed.
+    //
+    // There is one exception. Removing a ".." from the text names another
+    // directory when the ".." comes after a symlink: if /a/link is a symlink
+    // to /b/sub, then /a/link/.. is /b, and not /a. The text then says
+    // nothing about where the destination is, and this is on_host.
+    std::filesystem::path lexical;
+    // canonical_path(text): symlinks are followed on the host
+    std::filesystem::path on_host;
+};
+
+util::expected<requested_destination, std::string>
+read_destination(const std::string& text) {
+    auto lexical = lexical_path(text);
+    if (!lexical) {
+        return util::unexpected{lexical.error()};
+    }
+    auto on_host = canonical_path(text);
+    if (!on_host) {
+        return util::unexpected{on_host.error()};
+    }
+    // the text can only be used if it names the same directory with its ".."
+    // components removed as it does with them resolved on the host
+    const auto same_directory = canonical_path(lexical.value());
+    if (!same_directory || same_directory.value() != on_host.value()) {
+        lexical = on_host;
+    }
+    return requested_destination{.text = text,
+                                 .lexical = std::move(lexical.value()),
+                                 .on_host = std::move(on_host.value())};
+}
+
+// An item of a list, with the items of the list that enclose it.
+template <typename T> struct nested {
+    T item;
+    // Of the other items that this item is below: the outermost one, and the
+    // closest one. Both are empty when the item is below none, and both are
+    // the same item when it is below one.
+    std::optional<T> outermost;
+    std::optional<T> closest;
+};
+
+// Sort `items` by path, and find the items that enclose each one. `path_of`
+// gives the path of an item. With items on /a/b/c, /z, /a and /a/b the result
+// is
+//   item     outermost  closest
+//   /a       none       none
+//   /a/b     /a         /a
+//   /a/b/c   /a         /a/b
+//   /z       none       none
+//
+// Paths are compared one component at a time, so the sort puts a path before
+// everything that is below it, with nothing else in between: /a, /a/b,
+// /a/b/c, /a-b ('-' sorts before '/', but "a" sorts before "a-b"). One pass
+// over the sorted items is therefore enough. `open` holds the items that
+// enclose the current item, outermost first. An item that the current item
+// is not below is dropped from it, because it encloses no later item either.
+template <typename T, typename PathOf>
+std::vector<nested<T>> sort_and_nest(std::vector<T> items, PathOf path_of) {
+    std::ranges::stable_sort(items, {}, path_of);
+
+    std::vector<nested<T>> result;
+    std::vector<T> open;
+    for (const auto& item : items) {
+        while (!open.empty() && !is_below(std::invoke(path_of, item),
+                                          std::invoke(path_of, open.back()))) {
+            open.pop_back();
+        }
+        nested<T> n{.item = item, .outermost = {}, .closest = {}};
+        if (!open.empty()) {
+            n.outermost = open.front();
+            n.closest = open.back();
+        }
+        result.push_back(std::move(n));
+        open.push_back(item);
+    }
+    return result;
+}
+
+// The directory that the destination `d` will be mounted on, in canonical
+// form. `outermost` is the outermost of the other destinations of the request
+// that d is written below, if there is one.
+//
+// A destination inside another destination is a path in the file system that
+// the outer mount provides, not a path on the host, so the host's symlinks
+// must not be followed inside the outer mount. For example, when /x/data is a
+// symlink to /elsewhere/data on the host:
+//   --bind-mount=/src:/x/data              ->  /elsewhere/data
+//   --tmpfs=/x --bind-mount=/src:/x/data   ->  /x/data
+// In the second line "data" names a directory in the new tmpfs. The host's
+// symlink is hidden below the tmpfs, and plays no part.
+//
+// The rule: what was written decides.
+//   - A destination that was written below other destinations is resolved on
+//     the host as far as the outermost of them, and the rest is kept as
+//     written. With --tmpfs=/x, /x/data/sub is on_host(/x) + data/sub.
+//   - Every other destination is resolved on the host.
+//
+// The rule does not see nesting that only shows once symlinks are resolved.
+// When /s is a symlink to /mnt/s, --tmpfs=/s and --tmpfs=/mnt/s/sub are not
+// written one below the other, so /mnt/s/sub is resolved on the host. It is
+// still recognised as inside /mnt/s afterwards, and is only wrong if
+// /mnt/s/sub is itself a symlink on the host.
+std::filesystem::path
+resolve_destination(const requested_destination& d,
+                    const std::optional<requested_destination>& outermost) {
+    if (!outermost) {
+        return d.on_host;
+    }
+    return outermost->on_host /
+           d.lexical.lexically_relative(outermost->lexical);
+}
+
+// The directory that every destination of a request will be mounted on
+// (resolve_destination), looked up by the text that the destination was
+// written as.
+using destination_table = std::map<std::string, std::filesystem::path>;
+
+util::expected<destination_table, std::string>
+resolve_destinations(const mount_request& request) {
+    std::vector<std::string> texts;
+    for (const auto& d : request.sqfs) {
+        texts.push_back(d.mount_path);
+    }
+    for (const auto& d : request.bind_mounts) {
+        texts.push_back(d.dst);
+    }
+    for (const auto& d : request.tmpfs) {
+        texts.push_back(d.mount);
     }
 
+    std::vector<requested_destination> all;
+    for (const auto& text : texts) {
+        auto d = read_destination(text);
+        if (!d) {
+            return util::unexpected{
+                fmt::format("invalid mount point {} ({})", text, d.error())};
+        }
+        all.push_back(std::move(d.value()));
+    }
+
+    destination_table table;
+    for (const auto& n :
+         sort_and_nest(std::move(all), &requested_destination::lexical)) {
+        table.emplace(n.item.text, resolve_destination(n.item, n.outermost));
+    }
+    return table;
+}
+
+// Turn one --sqfs entry, as it was written, into a mount_pair: the image path
+// in canonical form and checked, with `mount` as the mount point (from
+// resolve_destinations).
+//
+// The image is checked by opening it: it must be a regular file that the
+// caller can read, and start with the squashfs magic number. This check is
+// here to give a clear error early. It is not what makes the mount safe,
+// because the file at that path can be replaced before a backend opens it.
+// The backends check again, on the descriptor that they go on to mount
+// (open_squashfs).
+//
+// This must run with the credentials of the calling user. As root, it would
+// tell a user whether any path exists, what type of file it is, and whether
+// it starts with "hsqs". Both privileged callers of the kernel backend (the
+// setuid helper and the Slurm plugin) call it before they elevate: keep it
+// there.
+util::expected<mount_pair, std::string>
+make_mount_pair(const mount_description& d,
+                const std::filesystem::path& mount) {
     const auto sqfs = canonical_path(d.sqfs_path);
     if (!sqfs) {
         return util::unexpected{
@@ -94,136 +283,135 @@ make_mount_pair(const mount_description& d) {
                                             sqfs->string(), fd.error())};
     }
 
-    return mount_pair{.sqfs = sqfs.value(), .mount = mount.value()};
+    return mount_pair{.sqfs = sqfs.value(), .mount = mount};
 }
 
-util::expected<tmpfs_mount, std::string>
-make_tmpfs_mount(const tmpfs_description& d) {
-    auto mount = canonical_path(d.mount);
-    if (!mount) {
-        return util::unexpected{
-            fmt::format("invalid mount point {} ({})", d.mount, mount.error())};
-    }
-    return tmpfs_mount{.mount = std::move(mount.value()), .size = d.size};
-}
-
+// Turn one --bind-mount entry, as it was written, into a bindmount_pair: the
+// source in canonical form, with `dst` as the destination (from
+// resolve_destinations).
 util::expected<bindmount_pair, std::string>
-make_bindmount_pair(const bindmount_description& d) {
+make_bindmount_pair(const bindmount_description& d,
+                    const std::filesystem::path& dst) {
     auto src = canonical_path(d.src);
     if (!src) {
         return util::unexpected{fmt::format("invalid bind-mount source {} ({})",
                                             d.src, src.error())};
     }
-    auto dst = canonical_path(d.dst);
-    if (!dst) {
-        return util::unexpected{fmt::format(
-            "invalid bind-mount destination {} ({})", d.dst, dst.error())};
-    }
-    return bindmount_pair{.src = std::move(src.value()),
-                          .dst = std::move(dst.value())};
+    return bindmount_pair{.src = std::move(src.value()), .dst = dst};
 }
 
-// One --sqfs, --bind-mount or --tmpfs destination, and the entry it belongs to.
-struct destination {
-    const std::filesystem::path* path;
-    mount_kind kind;
-    // index into the mounts, bind_mounts or tmpfs vector, per `kind`
-    std::size_t index;
-};
-
-// Every --sqfs, --bind-mount and --tmpfs destination, in lexical order (see
-// build_mount_order). An error if two of them are identical, so that nothing
-// downstream has to handle a path that encloses itself.
-util::expected<std::vector<destination>, std::string>
-sorted_destinations(const mount_list& mounts,
-                    const std::vector<bindmount_pair>& bind_mounts,
-                    const std::vector<tmpfs_mount>& tmpfs) {
-    std::vector<destination> result;
-    result.reserve(mounts.size() + bind_mounts.size() + tmpfs.size());
-    for (std::size_t i = 0; i < mounts.size(); ++i) {
-        result.push_back({&mounts[i].mount, mount_kind::sqfs, i});
-    }
-    for (std::size_t i = 0; i < bind_mounts.size(); ++i) {
-        result.push_back({&bind_mounts[i].dst, mount_kind::bind_mount, i});
-    }
-    for (std::size_t i = 0; i < tmpfs.size(); ++i) {
-        result.push_back({&tmpfs[i].mount, mount_kind::tmpfs, i});
-    }
-
-    std::stable_sort(result.begin(), result.end(),
-                     [](const auto& lhs, const auto& rhs) {
-                         return lhs.path->compare(*rhs.path) < 0;
-                     });
-
-    for (std::size_t i = 1; i < result.size(); ++i) {
-        if (*result[i - 1].path == *result[i].path) {
-            return util::unexpected{fmt::format(
-                "the destination {} is used by more than one --sqfs/"
-                "--bind-mount/--tmpfs",
-                result[i].path->string())};
+// the entries of `plan` that are a T (a mount_pair, for example), in the
+// order to mount them
+template <typename T> std::vector<T> entries_of(const mount_plan& plan) {
+    std::vector<T> result;
+    for (const auto& step : plan.steps()) {
+        if (std::holds_alternative<T>(step.entry)) {
+            result.push_back(std::get<T>(step.entry));
         }
     }
     return result;
 }
+} // namespace
 
-// The index of the innermost entry of `d` that d[i] lies strictly below, if
-// any. `d` must be in lexical order without duplicates (sorted_destinations):
-// then every destination that encloses d[i] comes before it, and the deeper
-// of two enclosing destinations comes after the shallower one, so the first
-// enclosing destination found scanning backwards from i is the innermost.
-std::optional<std::size_t>
-innermost_enclosing(const std::vector<destination>& d, std::size_t i) {
-    for (std::size_t k = i; k-- > 0;) {
-        if (util::is_child(*d[i].path, *d[k].path)) {
-            return k;
+mount_kind kind_of(const mount_entry& entry) {
+    struct kind {
+        mount_kind operator()(const mount_pair&) const {
+            return mount_kind::sqfs;
         }
-    }
-    return std::nullopt;
-}
-
-// for each entry of `d`, the innermost other destination that encloses it,
-// or nullopt if it is on the host (see mount_point_providers)
-std::vector<std::optional<destination>>
-enclosing_destinations(const std::vector<destination>& d) {
-    std::vector<std::optional<destination>> result(d.size());
-    for (std::size_t i = 0; i < d.size(); ++i) {
-        if (auto k = innermost_enclosing(d, i)) {
-            result[i] = d[*k];
+        mount_kind operator()(const bindmount_pair&) const {
+            return mount_kind::bind_mount;
         }
-    }
-    return result;
+        mount_kind operator()(const tmpfs_mount&) const {
+            return mount_kind::tmpfs;
+        }
+    };
+    return std::visit(kind{}, entry);
 }
 
-// The order to mount `destinations` (from sorted_destinations) in. Each entry
-// is mounted after the mount that provides its mount point, which the lexical
-// order already guarantees: paths compare component by component, so a
-// destination sorts before every destination below it. A --bind-mount source
-// or a squashfs image adds no constraint: each is taken from the host before
-// anything is mounted (see capture_sources in mount_rootless.cpp, and
-// open_images in mount_kernel.cpp).
-mount_order mount_order_of(const std::vector<destination>& destinations) {
-    mount_order order;
-    order.reserve(destinations.size());
-    for (const auto& d : destinations) {
-        order.push_back({d.kind, d.index});
-    }
-    return order;
+const std::filesystem::path& destination_of(const mount_entry& entry) {
+    struct destination {
+        const std::filesystem::path& operator()(const mount_pair& m) const {
+            return m.mount;
+        }
+        const std::filesystem::path& operator()(const bindmount_pair& b) const {
+            return b.dst;
+        }
+        const std::filesystem::path& operator()(const tmpfs_mount& t) const {
+            return t.mount;
+        }
+    };
+    return std::visit(destination{}, entry);
 }
 
-// The checks of validate_mount_points, on `destinations` from
-// sorted_destinations.
-util::expected<void, std::string>
-check_mount_points(const std::vector<destination>& destinations,
-                   const std::vector<bindmount_pair>& bind_mounts) {
-    const auto enclosing = enclosing_destinations(destinations);
+// Sorting by destination is all that the order needs. A mount has to come
+// after the mount that its mount point is inside, and the sort puts /a before
+// /a/b (sort_and_nest).
+//
+// Sources have no effect on the order. --bind-mount=/a/src:/b does not have
+// to wait for a mount on /a, because every image and bind source is taken
+// from the host before anything is mounted (capture_sources in
+// mount_rootless.cpp, open_images in mount_kernel.cpp).
+//
+// The provider of an entry is the closest of the entries that enclose it.
+// With entries on /a, /a/b, /a/b/c and /z:
+//   /a/b/c  ->  the entry on /a/b
+//   /a/b    ->  the entry on /a
+//   /a, /z  ->  none: the mount point is a directory on the host
+util::expected<mount_plan, std::string>
+impl::plan_from_entries(std::vector<mount_entry> entries) {
+    const auto sorted = sort_and_nest(std::move(entries), destination_of);
 
-    // a mount point must exist on the host, unless it is below another
-    // requested destination (which provides it, see mount_point_providers)
-    for (std::size_t i = 0; i < destinations.size(); ++i) {
-        if (enclosing[i]) {
+    const auto duplicate = std::ranges::adjacent_find(
+        sorted, {}, [](const auto& n) -> const std::filesystem::path& {
+            return destination_of(n.item);
+        });
+    if (duplicate != sorted.end()) {
+        return util::unexpected{
+            fmt::format("the destination {} is used by more than one --sqfs/"
+                        "--bind-mount/--tmpfs",
+                        destination_of(duplicate->item).string())};
+    }
+
+    mount_plan plan;
+    for (const auto& n : sorted) {
+        plan.steps_.push_back({.entry = n.item, .provider = n.closest});
+    }
+    return plan;
+}
+
+mount_list mount_plan::images() const {
+    return entries_of<mount_pair>(*this);
+}
+
+//
+// A step of mount_plan::create that the unit tests call directly. The tests
+// declare it: it is not part of the interface in mount.h.
+//
+namespace impl {
+
+// Check everything in `plan` that can be checked on disk before anything is
+// mounted. The error is the first check that fails.
+//
+// Every --bind-mount source must be an existing directory. What is checked
+// for a mount point depends on where it is:
+//   on the host                  it must be an existing directory
+//   inside a --tmpfs or --sqfs   nothing: it can not be seen until that mount
+//                                is made. A backend creates a missing mount
+//                                point in a tmpfs, and nowhere else.
+//   inside a --bind-mount        it must be an existing directory below the
+//                                source of the bind
+//
+// An example of the last case: --bind-mount=/store:/env --tmpfs=/env/tmp.
+// Once /store is bound on /env, the path /env/tmp is the directory
+// /store/tmp, so /store/tmp is what is checked. It is never created, because
+// that would make a directory in /store on the host.
+util::expected<void, std::string> check_mount_points(const mount_plan& plan) {
+    // a mount point on the host
+    for (const auto& step : plan.steps()) {
+        if (step.provider) {
             continue;
         }
-        const auto& path = *destinations[i].path;
+        const auto& path = destination_of(step.entry);
         if (auto r = util::check_dir(path); !r) {
             return util::unexpected{
                 fmt::format("the mount point {} {}", path.string(), r.error())};
@@ -232,22 +420,21 @@ check_mount_points(const std::vector<destination>& destinations,
 
     // a bind-mount source is always the host's directory, also when it is
     // inside another destination
-    for (const auto& b : bind_mounts) {
+    for (const auto& b : entries_of<bindmount_pair>(plan)) {
         if (auto r = util::check_dir(b.src); !r) {
             return util::unexpected{fmt::format("the bind-mount source {} {}",
                                                 b.src.string(), r.error())};
         }
     }
 
-    // a mount point inside a --bind-mount is never created (that would write
-    // into its source on the host), and is the same path below the bind's
-    // source on the host, so it can be checked before anything is mounted
-    for (std::size_t i = 0; i < destinations.size(); ++i) {
-        if (!enclosing[i] || enclosing[i]->kind != mount_kind::bind_mount) {
+    // a mount point inside a --bind-mount
+    for (const auto& step : plan.steps()) {
+        if (!step.provider ||
+            !std::holds_alternative<bindmount_pair>(step.provider.value())) {
             continue;
         }
-        const auto& path = *destinations[i].path;
-        const auto& b = bind_mounts[enclosing[i]->index];
+        const auto& b = std::get<bindmount_pair>(step.provider.value());
+        const auto& path = destination_of(step.entry);
         const auto host = b.src / path.lexically_relative(b.dst);
         if (auto r = util::check_dir(host); !r) {
             return util::unexpected{
@@ -259,171 +446,46 @@ check_mount_points(const std::vector<destination>& destinations,
     }
     return {};
 }
-} // namespace
-
-//
-// The two steps of make_mount_plan on canonical entries. They are not part of
-// the interface in mount.h: the unit tests declare them.
-//
-namespace impl {
-
-// Order --sqfs, --bind-mount and --tmpfs entries so that each is mounted
-// after the mount that provides its mount point (parents before children),
-// regardless of which flag was used for which or what order they were given
-// on the command line. A --bind-mount or --tmpfs can therefore be placed
-// inside a squashfs image, and a squashfs image inside a --tmpfs.
-//
-// The order is the lexical order of the destinations, which already puts
-// parents first: paths compare component by component, so a path sorts
-// before every path below it. Nothing else constrains the order: a
-// --bind-mount source or a squashfs image is always the host's, taken before
-// anything is mounted, also when it lies inside another destination (see
-// capture_sources in mount_rootless.cpp).
-//
-// Errors: two entries with an identical destination.
-util::expected<mount_order, std::string>
-build_mount_order(const mount_list& mounts,
-                  const std::vector<bindmount_pair>& bind_mounts,
-                  const std::vector<tmpfs_mount>& tmpfs) {
-    const auto destinations = sorted_destinations(mounts, bind_mounts, tmpfs);
-    if (!destinations) {
-        return util::unexpected{destinations.error()};
-    }
-    return mount_order_of(destinations.value());
-}
-
-} // namespace impl
-
-const std::filesystem::path&
-mount_destination(const mount_order_entry& e, const mount_list& mounts,
-                  const std::vector<bindmount_pair>& bind_mounts,
-                  const std::vector<tmpfs_mount>& tmpfs) {
-    switch (e.kind) {
-    case mount_kind::sqfs:
-        return mounts.at(e.index).mount;
-    case mount_kind::bind_mount:
-        return bind_mounts.at(e.index).dst;
-    case mount_kind::tmpfs:
-        break;
-    }
-    return tmpfs.at(e.index).mount;
-}
-
-std::vector<std::optional<mount_kind>> mount_point_providers(
-    const mount_list& mounts, const std::vector<bindmount_pair>& bind_mounts,
-    const std::vector<tmpfs_mount>& tmpfs, const mount_order& order) {
-    // `order` comes from build_mount_order: lexical, without duplicates
-    std::vector<destination> destinations;
-    destinations.reserve(order.size());
-    for (const auto& e : order) {
-        destinations.push_back(
-            {&mount_destination(e, mounts, bind_mounts, tmpfs), e.kind,
-             e.index});
-    }
-    std::vector<std::optional<mount_kind>> providers(order.size());
-    const auto enclosing = enclosing_destinations(destinations);
-    for (std::size_t i = 0; i < order.size(); ++i) {
-        if (enclosing[i]) {
-            providers[i] = enclosing[i]->kind;
-        }
-    }
-    return providers;
-}
-
-namespace impl {
-
-// Check the mount point of every --sqfs, --bind-mount and --tmpfs entry that
-// is on the host, or inside a --bind-mount. One inside a --sqfs or --tmpfs
-// destination is provided by that mount (see mount_point_providers), and can
-// not be checked before it is mounted. Paths must be in canonical form
-// (canonical_path).
-//
-// Errors, in this order: two entries with an identical destination (the same
-// error as build_mount_order), then the first mount point or source that
-// fails one of the checks below.
-//
-// A mount point on the host must exist.
-//
-// Every --bind-mount source must be an existing directory on the host, also
-// one inside another requested destination: a bind source is always the
-// host's directory (see build_mount_order). So a mount point whose innermost
-// provider is a --bind-mount is checked too, at the same path below the
-// bind's source: it is never created, as that would write into the source on
-// the host.
-util::expected<void, std::string>
-validate_mount_points(const mount_list& mounts,
-                      const std::vector<bindmount_pair>& bind_mounts,
-                      const std::vector<tmpfs_mount>& tmpfs) {
-    // two entries with the same destination are reported before any path is
-    // checked: that error does not depend on what is on the host
-    const auto destinations = sorted_destinations(mounts, bind_mounts, tmpfs);
-    if (!destinations) {
-        return util::unexpected{destinations.error()};
-    }
-    return check_mount_points(destinations.value(), bind_mounts);
-}
 
 } // namespace impl
 
 util::expected<mount_plan, std::string>
-make_mount_plan(const mount_request& request) {
-    mount_plan plan;
+mount_plan::create(const mount_request& request) {
+    // where each entry will be mounted, which depends on the other entries
+    const auto destinations = resolve_destinations(request);
+    if (!destinations) {
+        return util::unexpected{destinations.error()};
+    }
 
-    plan.mounts.reserve(request.sqfs.size());
+    std::vector<mount_entry> entries;
     for (const auto& d : request.sqfs) {
-        auto m = make_mount_pair(d);
+        auto m = make_mount_pair(d, destinations->at(d.mount_path));
         if (!m) {
             return util::unexpected{
                 fmt::format("invalid squashfs mount {}:{} - {}", d.sqfs_path,
                             d.mount_path, m.error())};
         }
-        plan.mounts.push_back(std::move(m.value()));
+        entries.push_back(std::move(m.value()));
     }
-    // parents before the images mounted inside them: the kernel backend
-    // mounts the images in this order
-    std::stable_sort(plan.mounts.begin(), plan.mounts.end(),
-                     [](const auto& lhs, const auto& rhs) {
-                         return lhs.mount.compare(rhs.mount) < 0;
-                     });
-    for (std::size_t i = 1; i < plan.mounts.size(); ++i) {
-        for (std::size_t k = 0; k < i; ++k) {
-            if (util::is_child(plan.mounts[i].mount, plan.mounts[k].mount)) {
-                spdlog::warn("the mount {} is inside another mount {}",
-                             plan.mounts[i].mount, plan.mounts[k].mount);
-                break;
-            }
-        }
-    }
-
-    plan.bind_mounts.reserve(request.bind_mounts.size());
     for (const auto& d : request.bind_mounts) {
-        auto b = make_bindmount_pair(d);
+        auto b = make_bindmount_pair(d, destinations->at(d.dst));
         if (!b) {
             return util::unexpected{b.error()};
         }
-        plan.bind_mounts.push_back(std::move(b.value()));
+        entries.push_back(std::move(b.value()));
     }
-
-    plan.tmpfs.reserve(request.tmpfs.size());
     for (const auto& d : request.tmpfs) {
-        auto t = make_tmpfs_mount(d);
-        if (!t) {
-            return util::unexpected{t.error()};
-        }
-        plan.tmpfs.push_back(std::move(t.value()));
+        entries.push_back(
+            tmpfs_mount{.mount = destinations->at(d.mount), .size = d.size});
     }
 
-    const auto destinations =
-        sorted_destinations(plan.mounts, plan.bind_mounts, plan.tmpfs);
-    if (!destinations) {
-        return util::unexpected{destinations.error()};
+    auto plan = impl::plan_from_entries(std::move(entries));
+    if (!plan) {
+        return util::unexpected{plan.error()};
     }
-    if (auto r = check_mount_points(destinations.value(), plan.bind_mounts);
-        !r) {
+    if (auto r = impl::check_mount_points(plan.value()); !r) {
         return util::unexpected{r.error()};
     }
-    plan.order = mount_order_of(destinations.value());
-
     return plan;
 }
 
@@ -496,10 +558,9 @@ util::expected<void, std::string> mount(std::optional<std::string> source,
 
 util::expected<void, std::string>
 mount_tmpfs(std::filesystem::path dst, std::optional<std::uint64_t> size) {
-    std::string options = "mode=0755";
-    if (size) {
-        options = fmt::format("{},size={}", options, size.value());
-    }
+    std::string options =
+        size ? fmt::format("mode=0755,size={}", options, size.value())
+             : "mode=0755";
     return uenv::mount("tmpfs", dst.string(), "tmpfs", MS_NOSUID | MS_NODEV,
                        options.c_str());
 }

@@ -125,7 +125,7 @@ util::expected<void, std::string> init_post_opt_remote(spank_t sp) {
                     images = util::unexpected(request.error());
                     return;
                 }
-                auto plan = uenv::make_mount_plan(request.value());
+                auto plan = uenv::mount_plan::create(request.value());
                 if (!plan) {
                     images = util::unexpected(plan.error());
                     return;

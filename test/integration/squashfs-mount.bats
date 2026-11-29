@@ -763,6 +763,36 @@ hello app"
     assert_success
 }
 
+@test "a mount point inside a --tmpfs is not resolved through a symlink on the host" {
+    require_fuse_backend
+    mkdir -p $TMP/covered $TMP/elsewhere/data $TMP/bindsrc
+    ln -s ../elsewhere/data $TMP/covered/data
+    touch $TMP/bindsrc/from-src $TMP/elsewhere/data/host-file
+
+    # $TMP/covered/data is a directory in the tmpfs, not the target of the
+    # symlink that the tmpfs covers
+    run squashfs-mount \
+        --tmpfs=$TMP/covered \
+        --bind-mount=$TMP/bindsrc:$TMP/covered/data \
+        -- sh -c "test -e $TMP/covered/data/from-src && test -e $TMP/elsewhere/data/host-file && test ! -e $TMP/elsewhere/data/from-src"
+    assert_success
+}
+
+@test "a --tmpfs written with '..' after a symlink does not capture a mount point beside the symlink" {
+    require_fuse_backend
+    mkdir -p $TMP/a/data $TMP/b/sub $TMP/bindsrc
+    ln -s ../b/sub $TMP/a/link
+    touch $TMP/bindsrc/from-src $TMP/b/host-file
+
+    # $TMP/a/link/.. is $TMP/b, not $TMP/a: the tmpfs covers $TMP/b, and
+    # $TMP/a/data is a directory on the host, outside the tmpfs
+    run squashfs-mount \
+        --tmpfs=$TMP/a/link/.. \
+        --bind-mount=$TMP/bindsrc:$TMP/a/data \
+        -- sh -c "test -e $TMP/a/data/from-src && test ! -e $TMP/b/host-file && test ! -e $TMP/b/data"
+    assert_success
+}
+
 # The stackinator build sandbox:
 #   squashfs-mount --bind-mount /dev/shm/store:/user-environment --tmpfs ~ -- <build>
 # what the build writes to /user-environment must outlive the sandbox, in the

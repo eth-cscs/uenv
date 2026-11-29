@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_all.hpp>
 #include <fmt/core.h>
@@ -35,10 +36,9 @@ void write_image(const fs::path& path) {
     std::ofstream{path} << "hsqsx";
 }
 
-uenv::mount_plan plan_of(uenv::mount_list mounts) {
-    uenv::mount_plan plan;
-    plan.mounts = std::move(mounts);
-    return plan;
+// a plan of `entries`, which have distinct destinations
+uenv::mount_plan plan_of(std::vector<uenv::mount_entry> entries) {
+    return uenv::impl::plan_from_entries(std::move(entries)).value();
 }
 
 uenv::mount_plan one_mount(const fs::path& sqfs, const fs::path& mount) {
@@ -53,18 +53,19 @@ TEST_CASE("open_images opens readable images", "[mount][kernel]") {
     auto second = root / "second.squashfs";
     write_image(first);
     write_image(second);
-    auto mount_a = util::make_temp_dir().value();
-    auto mount_b = util::make_temp_dir().value();
+    auto mount_root = util::make_temp_dir().value();
+    auto mount_a = mount_root / "a";
+    auto mount_b = mount_root / "b";
 
+    // given in the other order than they are mounted in
     auto images = uenv::open_images(
-        plan_of({uenv::mount_pair{.sqfs = first, .mount = mount_a},
-                 uenv::mount_pair{.sqfs = second, .mount = mount_b}}));
+        plan_of({uenv::mount_pair{.sqfs = second, .mount = mount_b},
+                 uenv::mount_pair{.sqfs = first, .mount = mount_a}}));
     REQUIRE(images.has_value());
     REQUIRE(images->size() == 2);
 
-    // the order of the mount list is preserved: make_mount_plan has
-    // already sorted it so that a parent mount precedes anything nested
-    // inside it, and do_mount relies on that order.
+    // the images are in the order of the plan, which has a parent mount
+    // before anything nested inside it: do_mount relies on that order.
     REQUIRE(images->at(0).sqfs == first);
     REQUIRE(images->at(0).mount == mount_a);
     REQUIRE(images->at(1).sqfs == second);
@@ -191,18 +192,20 @@ TEST_CASE("open_images refuses --bind-mount and --tmpfs entries",
     write_image(sqfs);
     auto mount = util::make_temp_dir().value();
 
-    auto with_tmpfs = one_mount(sqfs, mount);
-    with_tmpfs.tmpfs.push_back({.mount = root, .size = std::nullopt});
+    const uenv::mount_pair image{.sqfs = sqfs, .mount = mount};
+
+    auto with_tmpfs = plan_of(
+        {image, uenv::tmpfs_mount{.mount = root, .size = std::nullopt}});
     auto images = uenv::open_images(with_tmpfs);
     REQUIRE(!images.has_value());
     REQUIRE(images.error().find("not supported") != std::string::npos);
 
-    auto with_bind = one_mount(sqfs, mount);
-    with_bind.bind_mounts.push_back({.src = root, .dst = root});
+    auto with_bind =
+        plan_of({image, uenv::bindmount_pair{.src = root, .dst = root}});
     REQUIRE(!uenv::open_images(with_bind).has_value());
 }
 
-TEST_CASE("make_mount_plan reports a permission error as such", "[mount]") {
+TEST_CASE("mount_plan::create reports a permission error as such", "[mount]") {
     if (geteuid() == 0) {
         SKIP("running as root: file modes are bypassed");
     }
@@ -212,7 +215,7 @@ TEST_CASE("make_mount_plan reports a permission error as such", "[mount]") {
     fs::permissions(sqfs, fs::perms::none);
     auto mount = util::make_temp_dir().value();
 
-    auto mounts = uenv::make_mount_plan(
+    auto mounts = uenv::mount_plan::create(
         {.sqfs = {{.sqfs_path = sqfs.string(), .mount_path = mount.string()}},
          .bind_mounts = {},
          .tmpfs = {}});

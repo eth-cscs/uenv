@@ -4,6 +4,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <err.h>
@@ -290,24 +291,26 @@ fuse_lowlevel_ops make_fuse_lowlevel_options() {
 
 } // namespace
 
-// Every source of the requested mounts, taken from the host before anything
-// is mounted (see capture_sources): a squashfs image and a --bind-mount source
-// always refer to the host, never to another of the requested mounts.
-struct captured_sources {
-    // the open image of each --sqfs entry, in the order of the mounts
-    std::vector<util::unique_fd> images;
-    // a detached copy of each --bind-mount source, in the order of the binds
-    std::vector<util::unique_fd> binds;
+// One step of the plan, with the source of its mount taken from the host
+// before anything is mounted (see capture_sources): a squashfs image and a
+// --bind-mount source always refer to the host, never to another of the
+// requested mounts.
+struct captured_step {
+    uenv::mount_step step;
+    // the open image of a --sqfs entry, or a detached copy of the source of
+    // a --bind-mount entry. A --tmpfs entry has no source.
+    util::unique_fd source;
 };
+
+// every step of a plan, in the order to mount them
+using captured_sources = std::vector<captured_step>;
 
 // Close every fd in `sources` but `keep`, in a forked process that will never
 // return to where `sources` is owned (its unique_fds are not destroyed there).
 void close_sources(const captured_sources& sources, int keep = -1) {
-    for (const auto* fds : {&sources.images, &sources.binds}) {
-        for (const auto& fd : *fds) {
-            if (fd.get() != keep) {
-                ::close(fd.get());
-            }
+    for (const auto& s : sources) {
+        if (s.source && s.source.get() != keep) {
+            ::close(s.source.get());
         }
     }
 }
@@ -348,14 +351,14 @@ util::expected<sqfs_ll*, std::string> sqfs_ll_open_fd(int fd) {
 // Adapted from `squashfuse_ll` written by Dave Vasilevsky <dave@vasilevsky.ca>
 // Ref: https://github.com/vasi/squashfuse/blob/master/ll_main.c
 //
-// The image is `sources.images[index]`, opened before anything was mounted;
-// the daemon closes every other captured source.
+// `image` is the open image, one of `sources`, opened before anything was
+// mounted; the daemon closes every other captured source.
 //
 // Returns the pid of the forked daemon, which is PDEATHSIG-tied to the
 // caller: the caller owns the mount's lifetime.
 util::expected<pid_t, std::string>
 do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
-                 std::size_t index, bool fuse_single_threaded) {
+                 int image, bool fuse_single_threaded) {
     spdlog::trace("do_sqfs_ll_mount");
 
     // the child process starts fuse, and informs this process via a pipe when
@@ -370,7 +373,6 @@ do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
         signal(SIGINT, SIG_IGN);
 
         // hold no image or bind source other than this daemon's own
-        const int image = sources.images.at(index).get();
         close_sources(sources, image);
 
         // setup fuse_args: a dummy program name to make sqfs_ll_open happy,
@@ -493,85 +495,99 @@ struct mount_job {
     bool fuse_single_threaded;
 };
 
-// Take every source of `req` from the host, as it was before anything was
-// mounted, for apply_mounts():
-// - open each squashfs image, so that a --tmpfs or --bind-mount mounted
-//   before it can not hide it from the fuse daemon;
-// - make a detached, recursive copy of each --bind-mount source: the host's
-//   directory with its host submounts, but without any --sqfs, --tmpfs or
-//   --bind-mount. Each copy is made nosuid, recursively.
-// So this must be called after unshare_mount_map_root() and before any
-// mount. Inside the user namespace this process has no
-// more access to the host's files than the calling user.
+// Open a squashfs image, so that a --tmpfs or --bind-mount that is mounted
+// before it can not hide it from the fuse daemon.
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::mount_pair& m) {
+    // checked on the descriptor that the fuse daemon reads, and opened
+    // without blocking if the path names a FIFO
+    auto image = uenv::open_squashfs(m.sqfs);
+    if (!image) {
+        return util::unexpected(
+            fmt::format("unable to open the squashfs image {}: {}",
+                        m.sqfs.string(), image.error()));
+    }
+    util::unique_fd fd = std::move(image.value());
+    // keep it clear of fds 0-2, which fuse_daemonize() clobbers
+    if (fd.get() <= STDERR_FILENO) {
+        fd.reset(::fcntl(fd.get(), F_DUPFD_CLOEXEC, STDERR_FILENO + 1));
+        if (fd.get() < 0) {
+            return util::unexpected(
+                fmt::format("unable to open the squashfs image {}: {}",
+                            m.sqfs.string(), strerror(errno)));
+        }
+    }
+    return fd;
+}
+
+// Make a detached, recursive copy of a --bind-mount source: the host's
+// directory with its host submounts, but without any --sqfs, --tmpfs or
+// --bind-mount. The copy is made nosuid, recursively.
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::bindmount_pair& b) {
+    // AT_RECURSIVE: a mount inherited from the parent namespace is locked
+    // to its submounts, and can only be copied together with them
+    util::unique_fd fd(
+        ::open_tree(AT_FDCWD, b.src.c_str(),
+                    OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE));
+    if (fd.get() < 0) {
+        const int err = errno;
+        return util::unexpected(fmt::format(
+            "unable to copy the bind-mount source {}: {}{}", b.src.string(),
+            strerror(err),
+            err == ENOSYS ? " (open_tree needs Linux 5.2 or later)" : ""));
+    }
+    mount_attr attr{};
+    attr.attr_set = MOUNT_ATTR_NOSUID;
+    if (::mount_setattr(fd.get(), "", AT_EMPTY_PATH | AT_RECURSIVE, &attr,
+                        sizeof(attr)) != 0) {
+        const int err = errno;
+        return util::unexpected(fmt::format(
+            "unable to make the bind-mount source {} nosuid: {}{}",
+            b.src.string(), strerror(err),
+            err == ENOSYS ? " (mount_setattr needs Linux 5.12 or later)" : ""));
+    }
+    return fd;
+}
+
+// a tmpfs has no source
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::tmpfs_mount&) {
+    return util::unique_fd{};
+}
+
+// Take the source of every step of `req.plan` from the host, as it was before
+// anything was mounted, for apply_mounts() (see the capture_source functions
+// above). So this must be called after unshare_mount_map_root() and before
+// any mount. Inside the user namespace this process has no more access to the
+// host's files than the calling user.
 util::expected<captured_sources, std::string>
 capture_sources(const mount_job& req) {
     captured_sources sources;
-    sources.images.reserve(req.plan.mounts.size());
-    for (const auto& m : req.plan.mounts) {
-        // checked on the descriptor that the fuse daemon reads, and opened
-        // without blocking if the path names a FIFO
-        auto image = uenv::open_squashfs(m.sqfs);
-        if (!image) {
-            return util::unexpected(
-                fmt::format("unable to open the squashfs image {}: {}",
-                            m.sqfs.string(), image.error()));
+    for (const auto& step : req.plan.steps()) {
+        auto source =
+            std::visit([](const auto& entry) { return capture_source(entry); },
+                       step.entry);
+        if (!source) {
+            return util::unexpected(source.error());
         }
-        util::unique_fd fd = std::move(image.value());
-        // keep it clear of fds 0-2, which fuse_daemonize() clobbers
-        if (fd.get() <= STDERR_FILENO) {
-            fd.reset(::fcntl(fd.get(), F_DUPFD_CLOEXEC, STDERR_FILENO + 1));
-            if (fd.get() < 0) {
-                return util::unexpected(
-                    fmt::format("unable to open the squashfs image {}: {}",
-                                m.sqfs.string(), strerror(errno)));
-            }
-        }
-        sources.images.push_back(std::move(fd));
-    }
-    sources.binds.reserve(req.plan.bind_mounts.size());
-    for (const auto& b : req.plan.bind_mounts) {
-        // AT_RECURSIVE: a mount inherited from the parent namespace is locked
-        // to its submounts, and can only be copied together with them
-        util::unique_fd fd(
-            ::open_tree(AT_FDCWD, b.src.c_str(),
-                        OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE));
-        if (fd.get() < 0) {
-            const int err = errno;
-            return util::unexpected(fmt::format(
-                "unable to copy the bind-mount source {}: {}{}", b.src.string(),
-                strerror(err),
-                err == ENOSYS ? " (open_tree needs Linux 5.2 or later)" : ""));
-        }
-        mount_attr attr{};
-        attr.attr_set = MOUNT_ATTR_NOSUID;
-        if (::mount_setattr(fd.get(), "", AT_EMPTY_PATH | AT_RECURSIVE, &attr,
-                            sizeof(attr)) != 0) {
-            const int err = errno;
-            return util::unexpected(fmt::format(
-                "unable to make the bind-mount source {} nosuid: {}{}",
-                b.src.string(), strerror(err),
-                err == ENOSYS ? " (mount_setattr needs Linux 5.12 or later)"
-                              : ""));
-        }
-        sources.binds.push_back(std::move(fd));
+        sources.push_back({.step = step, .source = std::move(source.value())});
     }
     return sources;
 }
 
-// Mount every --sqfs, --bind-mount and --tmpfs entry in `req.plan.order`, so
-// that a parent destination is always mounted before anything nested under it,
-// whichever flag either came from: a --tmpfs or --bind-mount can land inside
-// a squashfs image, and a squashfs image inside a --tmpfs. Each squashfs image
-// is mounted by its own fuse daemon, PDEATHSIG-tied to this process, whose pid
-// is returned.
+// Mount every step of `sources`, in order: that is the order of the plan, in
+// which a parent destination is always mounted before anything nested under
+// it, whichever flag either came from. Each squashfs image is mounted by its
+// own fuse daemon, PDEATHSIG-tied to this process, whose pid is returned.
 //
 // A missing mount point is created just before it is mounted on, if the mount
-// that provides it allows (see uenv::mount_point_providers): only one inside
-// a --tmpfs. One on the host, inside a squashfs image or inside a
-// --bind-mount is never created: it must already exist on the host, in the
-// image, or in the bind mount's source.
+// that provides it allows (see uenv::mount_step): only one inside a --tmpfs.
+// One on the host, inside a squashfs image or inside a --bind-mount is never
+// created: it must already exist on the host, in the image, or in the bind
+// mount's source.
 //
-// Every image and bind source comes from `sources` (see capture_sources),
+// Every image and bind source is the one in `sources` (see capture_sources),
 // taken from the host before anything was mounted.
 //
 // On failure the daemons started so far are killed: whoever waits on the
@@ -587,27 +603,13 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
         return util::unexpected(std::move(msg));
     };
 
-    if (req.plan.order.size() != req.plan.mounts.size() +
-                                     req.plan.bind_mounts.size() +
-                                     req.plan.tmpfs.size()) {
-        return fail(fmt::format(
-            "internal error: mount ordering has {} entries but there are {} "
-            "sqfs/bind-mount/tmpfs entries to apply",
-            req.plan.order.size(),
-            req.plan.mounts.size() + req.plan.bind_mounts.size() +
-                req.plan.tmpfs.size()));
-    }
-
-    const auto providers = uenv::mount_point_providers(
-        req.plan.mounts, req.plan.bind_mounts, req.plan.tmpfs, req.plan.order);
-
-    for (std::size_t i = 0; i < req.plan.order.size(); ++i) {
-        const auto& e = req.plan.order[i];
-        const auto& dst = uenv::mount_destination(
-            e, req.plan.mounts, req.plan.bind_mounts, req.plan.tmpfs);
-        if (providers[i] && *providers[i] == uenv::mount_kind::tmpfs) {
+    for (const auto& s : sources) {
+        const auto& entry = s.step.entry;
+        const auto& provider = s.step.provider;
+        if (provider &&
+            uenv::kind_of(provider.value()) == uenv::mount_kind::tmpfs) {
+            const auto& dst = uenv::destination_of(entry);
             std::error_code ec;
-            // in a --tmpfs (see mount_point_providers)
             std::filesystem::create_directories(dst, ec);
             if (ec) {
                 return fail(fmt::format("failed to create mount point {}: {}",
@@ -615,10 +617,11 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
             }
         }
 
-        switch (e.kind) {
+        switch (uenv::kind_of(entry)) {
         case uenv::mount_kind::sqfs: {
-            auto pid = do_sqfs_ll_mount(req.plan.mounts.at(e.index), sources,
-                                        e.index, req.fuse_single_threaded);
+            auto pid =
+                do_sqfs_ll_mount(std::get<uenv::mount_pair>(entry), sources,
+                                 s.source.get(), req.fuse_single_threaded);
             if (!pid) {
                 return fail(pid.error());
             }
@@ -626,22 +629,22 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
             break;
         }
         case uenv::mount_kind::bind_mount: {
-            const auto& entry = req.plan.bind_mounts.at(e.index);
-            spdlog::trace("move_mount({}, {})", entry.src.string(),
-                          entry.dst.string());
-            if (::move_mount(sources.binds.at(e.index).get(), "", AT_FDCWD,
-                             entry.dst.c_str(), MOVE_MOUNT_F_EMPTY_PATH) != 0) {
+            const auto& bind = std::get<uenv::bindmount_pair>(entry);
+            spdlog::trace("move_mount({}, {})", bind.src.string(),
+                          bind.dst.string());
+            if (::move_mount(s.source.get(), "", AT_FDCWD, bind.dst.c_str(),
+                             MOVE_MOUNT_F_EMPTY_PATH) != 0) {
                 return fail(fmt::format("bind mount {} at {} failed: {}",
-                                        entry.src.string(), entry.dst.string(),
+                                        bind.src.string(), bind.dst.string(),
                                         strerror(errno)));
             }
             break;
         }
         case uenv::mount_kind::tmpfs: {
-            const auto& entry = req.plan.tmpfs.at(e.index);
-            if (auto r = uenv::mount_tmpfs(entry.mount, entry.size); !r) {
+            const auto& tmpfs = std::get<uenv::tmpfs_mount>(entry);
+            if (auto r = uenv::mount_tmpfs(tmpfs.mount, tmpfs.size); !r) {
                 return fail(fmt::format("tmpfs mount at {} failed: {}",
-                                        entry.mount.string(), r.error()));
+                                        tmpfs.mount.string(), r.error()));
             }
             break;
         }
@@ -791,7 +794,7 @@ mount_and_join_ns(const std::string& tag, int ntasks,
         // process execs the user's command, and the leader is an arbitrary
         // rank, so tying the daemons here would take the mount away from
         // every other rank on the node when that one rank's command returns.
-        if (req.plan.mounts.empty()) {
+        if (req.plan.images().empty()) {
             // only --tmpfs and --bind-mount: kernel mounts, which live as long
             // as the mount namespace does, and every follower joins it below.
             // There is no daemon to own, so no supervisor.

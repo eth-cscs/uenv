@@ -315,17 +315,29 @@ There is no runtime switch between them.
   an `--sqfs` destination is therefore the *host's* directory, not the
   image's. Because of that, the mount order is just the lexical order of the
   destinations, and a mount point inside a bind can be checked on the host up
-  front (both in `uenv::make_mount_plan()`). This needs
+  front (both in `uenv::mount_plan::create()`). This needs
   Linux 5.12 or later (`mount_setattr`).
 
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or
   `UENV_MOUNT_LIST` into a `mount_request`: paths as written, nothing
-  examined. `uenv::make_mount_plan()` (`src/uenv/mount.h`) turns that into a
+  examined. `uenv::mount_plan::create()` (`src/uenv/mount.h`) turns that into a
   `mount_plan`: canonical paths, validated, with the order to mount in. Raw
   strings never reach `mount.cpp`, and nothing but a `mount_plan` reaches a
   backend. The kernel backend only produces requests with `--sqfs` entries,
   and `open_images()` refuses a plan that has any other kind.
+
+  A `mount_plan` is one list of steps, already in the order to mount them.
+  Each step is a `mount_entry` (a variant of the three kinds of mount) and
+  the entry that provides its mount point, if any. A backend iterates
+  `steps()` and never has to sort, look an entry up, or work out a provider.
+
+  `mount_plan::create()` is the only public way to get a plan with steps, so
+  a plan that reaches a backend has been validated. Its ordering step,
+  `impl::plan_from_entries()`, is declared in `mount.h` only because it has
+  to be a friend: the unit tests use it to build a plan from entries that do
+  not exist on disk. Do not call it from anywhere else, and do not add
+  another way to build a plan.
 
 ### Who opens the image (kernel backend)
 
@@ -344,14 +356,14 @@ could be swapped, because the path is never re-opened. `open_images()` enforces
 this rather than documenting it: it refuses to run when the effective user is
 root and the real user is not.
 
-`make_mount_plan()` (`src/uenv/mount.cpp`), which validates the mount list, runs
+`mount_plan::create()` (`src/uenv/mount.cpp`), which validates the mount list, runs
 inside the same unprivileged window at both sites. That is deliberate and must
 not be moved back above the elevation: as root, its `weakly_canonical`, open,
 `fstat` and magic-read sequence is an existence/type/first-4-bytes oracle for
 arbitrary paths.
 
 Every open of a user-named image goes through `uenv::open_squashfs()`
-(`src/uenv/mount.cpp`): the check in `make_mount_plan()`, `open_images()`, and
+(`src/uenv/mount.cpp`): the check in `mount_plan::create()`, `open_images()`, and
 the FUSE backend's `capture_sources()`. It opens with `O_NONBLOCK` and checks
 the image on the descriptor. Do not replace it with a plain `open()` or a
 stream: opening a FIFO for reading blocks until it has a writer, and a user can

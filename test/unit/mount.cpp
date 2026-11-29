@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include <fcntl.h>
@@ -20,16 +21,9 @@
 #include <util/defer.h>
 #include <util/fs.h>
 
-// the steps of uenv::make_mount_plan, which are not declared in mount.h
+// a step of uenv::mount_plan::create, which is not declared in mount.h
 namespace uenv::impl {
-util::expected<mount_order, std::string>
-build_mount_order(const mount_list& mounts,
-                  const std::vector<bindmount_pair>& bind_mounts,
-                  const std::vector<tmpfs_mount>& tmpfs);
-util::expected<void, std::string>
-validate_mount_points(const mount_list& mounts,
-                      const std::vector<bindmount_pair>& bind_mounts,
-                      const std::vector<tmpfs_mount>& tmpfs);
+util::expected<void, std::string> check_mount_points(const mount_plan& plan);
 } // namespace uenv::impl
 
 namespace {
@@ -42,12 +36,114 @@ plan_mounts(const std::optional<std::string>& sqfs,
     if (!request) {
         return util::unexpected{request.error()};
     }
-    return uenv::make_mount_plan(request.value());
+    return uenv::mount_plan::create(request.value());
+}
+
+// the entries for a plan, from one list for each kind of mount
+std::vector<uenv::mount_entry>
+entries(const uenv::mount_list& mounts,
+        const std::vector<uenv::bindmount_pair>& bind_mounts = {},
+        const std::vector<uenv::tmpfs_mount>& tmpfs = {}) {
+    std::vector<uenv::mount_entry> result;
+    result.insert(result.end(), mounts.begin(), mounts.end());
+    result.insert(result.end(), bind_mounts.begin(), bind_mounts.end());
+    result.insert(result.end(), tmpfs.begin(), tmpfs.end());
+    return result;
+}
+
+// the entries of `plan` that are a T, in the order that they are mounted
+template <typename T> std::vector<T> entries_of(const uenv::mount_plan& plan) {
+    std::vector<T> result;
+    for (const auto& step : plan.steps()) {
+        if (std::holds_alternative<T>(step.entry)) {
+            result.push_back(std::get<T>(step.entry));
+        }
+    }
+    return result;
+}
+
+// the destination of every step of `plan`, in the order that they are mounted
+std::vector<std::filesystem::path> destinations(const uenv::mount_plan& plan) {
+    std::vector<std::filesystem::path> result;
+    for (const auto& step : plan.steps()) {
+        result.push_back(uenv::destination_of(step.entry));
+    }
+    return result;
+}
+
+// the kind of every step of `plan`, in the order that they are mounted
+std::vector<uenv::mount_kind> kinds(const uenv::mount_plan& plan) {
+    std::vector<uenv::mount_kind> result;
+    for (const auto& step : plan.steps()) {
+        result.push_back(uenv::kind_of(step.entry));
+    }
+    return result;
+}
+
+// Where the --tmpfs of `size` bytes is mounted in `plan`. The steps of a plan
+// are in mount order, not the order of the request, so tests that have to
+// tell one --tmpfs from another give each one a different size.
+std::filesystem::path tmpfs_of_size(const uenv::mount_plan& plan,
+                                    std::uint64_t size) {
+    for (const auto& t : entries_of<uenv::tmpfs_mount>(plan)) {
+        if (t.size == size) {
+            return t.mount;
+        }
+    }
+    return {};
+}
+
+// where the --bind-mount of `src` is mounted in `plan`
+std::filesystem::path bind_of_source(const uenv::mount_plan& plan,
+                                     const std::filesystem::path& src) {
+    for (const auto& b : entries_of<uenv::bindmount_pair>(plan)) {
+        if (b.src == src) {
+            return b.dst;
+        }
+    }
+    return {};
+}
+
+// an entry as text, "tmpfs /a" for example
+std::string describe(const uenv::mount_entry& entry) {
+    const auto destination = uenv::destination_of(entry).string();
+    switch (uenv::kind_of(entry)) {
+    case uenv::mount_kind::sqfs:
+        return "sqfs " + destination;
+    case uenv::mount_kind::bind_mount:
+        return "bind-mount " + destination;
+    case uenv::mount_kind::tmpfs:
+        break;
+    }
+    return "tmpfs " + destination;
+}
+
+// every step of `plan` as text, in the order that they are mounted
+std::vector<std::string> describe(const uenv::mount_plan& plan) {
+    std::vector<std::string> result;
+    for (const auto& step : plan.steps()) {
+        result.push_back(describe(step.entry));
+    }
+    return result;
+}
+
+// the checks that mount_plan::create makes on disk, on entries that are already
+// in canonical form
+util::expected<void, std::string>
+check_mount_points(const uenv::mount_list& mounts,
+                   const std::vector<uenv::bindmount_pair>& bind_mounts,
+                   const std::vector<uenv::tmpfs_mount>& tmpfs) {
+    const auto plan =
+        uenv::impl::plan_from_entries(entries(mounts, bind_mounts, tmpfs));
+    if (!plan) {
+        return util::unexpected{plan.error()};
+    }
+    return uenv::impl::check_mount_points(plan.value());
 }
 } // namespace
 
 // open_squashfs is what every open of a user-named image goes through: the
-// check in make_mount_plan, and the open that each backend mounts from.
+// check in mount_plan::create, and the open that each backend mounts from.
 TEST_CASE("open_squashfs", "[mount]") {
     using Catch::Matchers::ContainsSubstring;
     namespace fs = std::filesystem;
@@ -196,36 +292,29 @@ TEST_CASE("validate_mounts", "[mount]") {
     }
 }
 
-TEST_CASE("build_mount_order", "[mount]") {
+TEST_CASE("plan_from_entries", "[mount]") {
     using uenv::bindmount_pair;
-    using uenv::mount_kind;
-    using uenv::mount_order_entry;
     using uenv::mount_pair;
     using uenv::tmpfs_mount;
-
-    auto require_order = [](const uenv::mount_order& order,
-                            const std::vector<mount_order_entry>& expected) {
-        REQUIRE(order.size() == expected.size());
-        for (std::size_t i = 0; i < expected.size(); ++i) {
-            REQUIRE(order[i].kind == expected[i].kind);
-            REQUIRE(order[i].index == expected[i].index);
-        }
-    };
+    using V = std::vector<std::string>;
 
     // unrelated destinations sort alphabetically by destination path,
-    // regardless of which vector they came from or what order they were
-    // given in
+    // regardless of which kind they are or what order they were given in
     {
         const std::vector<bindmount_pair> bind_mounts = {{"/src", "/c"},
                                                          {"/src", "/a"}};
         const std::vector<tmpfs_mount> tmpfs = {{"/b", std::nullopt}};
-        auto order = uenv::impl::build_mount_order({}, bind_mounts, tmpfs);
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::bind_mount, 1}, // /a
-                                  {mount_kind::tmpfs, 0},      // /b
-                                  {mount_kind::bind_mount, 0}, // /c
-                              });
+        auto plan =
+            uenv::impl::plan_from_entries(entries({}, bind_mounts, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) ==
+                V{"bind-mount /a", "tmpfs /b", "bind-mount /c"});
+        // each step is the entry that was given for that destination
+        const auto binds = entries_of<bindmount_pair>(*plan);
+        REQUIRE(binds.size() == 2u);
+        REQUIRE(binds[0].src == "/src");
+        REQUIRE(binds[0].dst == "/a");
+        REQUIRE(binds[1].dst == "/c");
     }
 
     // a parent/child pair always orders the parent first, independent of
@@ -235,23 +324,21 @@ TEST_CASE("build_mount_order", "[mount]") {
         const std::vector<bindmount_pair> bind_mounts = {
             {"/src", "/parent/child"}};
         const std::vector<tmpfs_mount> tmpfs = {{"/parent", std::nullopt}};
-        auto order = uenv::impl::build_mount_order({}, bind_mounts, tmpfs);
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::tmpfs, 0},      // /parent
-                                  {mount_kind::bind_mount, 0}, // /parent/child
-                              });
+        auto plan =
+            uenv::impl::plan_from_entries(entries({}, bind_mounts, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) ==
+                V{"tmpfs /parent", "bind-mount /parent/child"});
     }
     {
         const std::vector<bindmount_pair> bind_mounts = {{"/src", "/parent"}};
         const std::vector<tmpfs_mount> tmpfs = {
             {"/parent/child", std::nullopt}};
-        auto order = uenv::impl::build_mount_order({}, bind_mounts, tmpfs);
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::bind_mount, 0}, // /parent
-                                  {mount_kind::tmpfs, 0},      // /parent/child
-                              });
+        auto plan =
+            uenv::impl::plan_from_entries(entries({}, bind_mounts, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) ==
+                V{"bind-mount /parent", "tmpfs /parent/child"});
     }
 
     // an identical destination used by both a --bind-mount and a --tmpfs is
@@ -259,16 +346,19 @@ TEST_CASE("build_mount_order", "[mount]") {
     {
         const std::vector<bindmount_pair> bind_mounts = {{"/src", "/same"}};
         const std::vector<tmpfs_mount> tmpfs = {{"/same", std::nullopt}};
-        REQUIRE(!uenv::impl::build_mount_order({}, bind_mounts, tmpfs));
+        auto plan =
+            uenv::impl::plan_from_entries(entries({}, bind_mounts, tmpfs));
+        REQUIRE(!plan);
+        REQUIRE(plan.error() == "the destination /same is used by more than "
+                                "one --sqfs/--bind-mount/--tmpfs");
     }
 
-    // an identical destination used twice within the same vector is also
+    // an identical destination used twice by the same kind of mount is also
     // rejected
     {
         const std::vector<bindmount_pair> bind_mounts = {{"/src1", "/same"},
                                                          {"/src2", "/same"}};
-        const std::vector<tmpfs_mount> tmpfs = {};
-        REQUIRE(!uenv::impl::build_mount_order({}, bind_mounts, tmpfs));
+        REQUIRE(!uenv::impl::plan_from_entries(entries({}, bind_mounts)));
     }
 
     // --sqfs takes part in the same order: a --tmpfs or --bind-mount inside
@@ -284,16 +374,13 @@ TEST_CASE("build_mount_order", "[mount]") {
         const std::vector<tmpfs_mount> tmpfs = {
             {"/user-environment/scratch", std::nullopt},
             {"/data", std::nullopt}};
-        auto order = uenv::impl::build_mount_order(mounts, bind_mounts, tmpfs);
-        REQUIRE(order);
-        require_order(
-            *order, {
-                        {mount_kind::tmpfs, 1},      // /data
-                        {mount_kind::sqfs, 0},       // /data/env
-                        {mount_kind::sqfs, 1},       // /user-environment
-                        {mount_kind::bind_mount, 0}, // /user-environment/linux
-                        {mount_kind::tmpfs, 0}, // /user-environment/scratch
-                    });
+        auto plan =
+            uenv::impl::plan_from_entries(entries(mounts, bind_mounts, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) == V{"tmpfs /data", "sqfs /data/env",
+                                     "sqfs /user-environment",
+                                     "bind-mount /user-environment/linux",
+                                     "tmpfs /user-environment/scratch"});
     }
 
     // only squashfs images, the shape the Slurm plugin passes
@@ -302,12 +389,14 @@ TEST_CASE("build_mount_order", "[mount]") {
             mount_pair{.sqfs = "/img/b.squashfs", .mount = "/a/b"},
             mount_pair{.sqfs = "/img/a.squashfs", .mount = "/a"},
         };
-        auto order = uenv::impl::build_mount_order(mounts, {}, {});
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::sqfs, 1}, // /a
-                                  {mount_kind::sqfs, 0}, // /a/b
-                              });
+        auto plan = uenv::impl::plan_from_entries(entries(mounts));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) == V{"sqfs /a", "sqfs /a/b"});
+        // the images are in the same order
+        const auto images = plan->images();
+        REQUIRE(images.size() == 2u);
+        REQUIRE(images[0].sqfs == "/img/a.squashfs");
+        REQUIRE(images[1].sqfs == "/img/b.squashfs");
     }
 
     // an identical destination used by a --sqfs and a --tmpfs is rejected
@@ -316,28 +405,28 @@ TEST_CASE("build_mount_order", "[mount]") {
             mount_pair{.sqfs = "/img/a.squashfs", .mount = "/same"},
         };
         const std::vector<tmpfs_mount> tmpfs = {{"/same", std::nullopt}};
-        REQUIRE(!uenv::impl::build_mount_order(mounts, {}, tmpfs));
+        REQUIRE(!uenv::impl::plan_from_entries(entries(mounts, {}, tmpfs)));
+    }
+
+    // nothing to mount
+    {
+        auto plan = uenv::impl::plan_from_entries({});
+        REQUIRE(plan);
+        REQUIRE(plan->steps().empty());
+        REQUIRE(plan->images().empty());
+        REQUIRE(uenv::mount_plan{}.steps().empty());
     }
 }
 
 // A --bind-mount source is always the host's directory, so it never changes
 // the order: only the nesting of the destinations does.
-TEST_CASE("build_mount_order: bind-mount sources do not change the order",
+TEST_CASE("plan_from_entries: bind-mount sources do not change the "
+          "order",
           "[mount]") {
     using uenv::bindmount_pair;
-    using uenv::mount_kind;
-    using uenv::mount_order_entry;
     using uenv::mount_pair;
     using uenv::tmpfs_mount;
-
-    auto require_order = [](const uenv::mount_order& order,
-                            const std::vector<mount_order_entry>& expected) {
-        REQUIRE(order.size() == expected.size());
-        for (std::size_t i = 0; i < expected.size(); ++i) {
-            REQUIRE(order[i].kind == expected[i].kind);
-            REQUIRE(order[i].index == expected[i].index);
-        }
-    };
+    using V = std::vector<std::string>;
 
     // a source inside a squashfs mount point
     {
@@ -346,12 +435,10 @@ TEST_CASE("build_mount_order: bind-mount sources do not change the order",
         };
         const std::vector<bindmount_pair> bind_mounts = {
             {"/user-environment/env", "/opt/env"}};
-        auto order = uenv::impl::build_mount_order(mounts, bind_mounts, {});
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::bind_mount, 0}, // /opt/env
-                                  {mount_kind::sqfs, 0}, // /user-environment
-                              });
+        auto plan = uenv::impl::plan_from_entries(entries(mounts, bind_mounts));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) ==
+                V{"bind-mount /opt/env", "sqfs /user-environment"});
     }
 
     // a source inside a --tmpfs
@@ -359,24 +446,19 @@ TEST_CASE("build_mount_order: bind-mount sources do not change the order",
         const std::vector<bindmount_pair> bind_mounts = {
             {"/scratch/data", "/a"}};
         const std::vector<tmpfs_mount> tmpfs = {{"/scratch", std::nullopt}};
-        auto order = uenv::impl::build_mount_order({}, bind_mounts, tmpfs);
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::bind_mount, 0}, // /a
-                                  {mount_kind::tmpfs, 0},      // /scratch
-                              });
+        auto plan =
+            uenv::impl::plan_from_entries(entries({}, bind_mounts, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) == V{"bind-mount /a", "tmpfs /scratch"});
     }
 
     // sources inside each other's destination are not a cycle
     {
         const std::vector<bindmount_pair> bind_mounts = {{"/b/x", "/a"},
                                                          {"/a/y", "/b"}};
-        auto order = uenv::impl::build_mount_order({}, bind_mounts, {});
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::bind_mount, 0}, // /a
-                                  {mount_kind::bind_mount, 1}, // /b
-                              });
+        auto plan = uenv::impl::plan_from_entries(entries({}, bind_mounts));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) == V{"bind-mount /a", "bind-mount /b"});
     }
 
     // an image inside a bind destination, whose source is inside the image's
@@ -387,120 +469,104 @@ TEST_CASE("build_mount_order: bind-mount sources do not change the order",
         };
         const std::vector<bindmount_pair> bind_mounts = {
             {"/opt/env/x", "/opt"}};
-        auto order = uenv::impl::build_mount_order(mounts, bind_mounts, {});
-        REQUIRE(order);
-        require_order(*order, {
-                                  {mount_kind::bind_mount, 0}, // /opt
-                                  {mount_kind::sqfs, 0},       // /opt/env
-                              });
+        auto plan = uenv::impl::plan_from_entries(entries(mounts, bind_mounts));
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) == V{"bind-mount /opt", "sqfs /opt/env"});
     }
 
     // a source inside its own destination
     {
         const std::vector<bindmount_pair> bind_mounts = {{"/d/sub", "/d"}};
-        REQUIRE(uenv::impl::build_mount_order({}, bind_mounts, {}));
+        REQUIRE(uenv::impl::plan_from_entries(entries({}, bind_mounts)));
     }
 }
 
 namespace {
 
-// The inputs of build_mount_order, for the tests below.
+// The entries for a plan, for the tests below.
 struct mount_input {
     uenv::mount_list mounts;
     std::vector<uenv::bindmount_pair> bind_mounts;
     std::vector<uenv::tmpfs_mount> tmpfs;
 
-    uenv::mount_order all_entries() const {
-        uenv::mount_order result;
-        for (std::size_t i = 0; i < mounts.size(); ++i) {
-            result.push_back({uenv::mount_kind::sqfs, i});
-        }
-        for (std::size_t i = 0; i < bind_mounts.size(); ++i) {
-            result.push_back({uenv::mount_kind::bind_mount, i});
-        }
-        for (std::size_t i = 0; i < tmpfs.size(); ++i) {
-            result.push_back({uenv::mount_kind::tmpfs, i});
-        }
-        return result;
+    std::vector<uenv::mount_entry> all_entries() const {
+        return entries(mounts, bind_mounts, tmpfs);
     }
 
-    const std::filesystem::path& dst(const uenv::mount_order_entry& e) const {
-        return uenv::mount_destination(e, mounts, bind_mounts, tmpfs);
-    }
-
-    util::expected<uenv::mount_order, std::string> order() const {
-        return uenv::impl::build_mount_order(mounts, bind_mounts, tmpfs);
+    util::expected<uenv::mount_plan, std::string> plan() const {
+        return uenv::impl::plan_from_entries(all_entries());
     }
 };
 
-bool same_entry(const uenv::mount_order_entry& a,
-                const uenv::mount_order_entry& b) {
-    return a.kind == b.kind && a.index == b.index;
-}
-
-// The first constraint `order` violates, or an empty string. Worked out from
-// the inputs alone, not with the implementation's helpers:
+// The first constraint that `plan` violates, or an empty string. Worked out
+// from the inputs alone, not with the implementation's helpers:
 // - every entry appears exactly once;
-// - an entry comes after every destination its own destination lies in.
-std::string check_order(const mount_input& in, const uenv::mount_order& order) {
+// - an entry comes after every destination its own destination lies in;
+// - the provider of an entry is the closest of those destinations.
+std::string check_plan(const mount_input& in, const uenv::mount_plan& plan) {
+    using uenv::destination_of;
     const auto all = in.all_entries();
-    if (order.size() != all.size()) {
-        return fmt::format("{} entries, expected {}", order.size(), all.size());
+    const auto steps = describe(plan);
+    if (steps.size() != all.size()) {
+        return fmt::format("{} steps, expected {}", steps.size(), all.size());
     }
-    auto position = [&](const uenv::mount_order_entry& e) {
-        for (std::size_t i = 0; i < order.size(); ++i) {
-            if (same_entry(order[i], e)) {
-                return i;
-            }
-        }
-        return order.size();
+    // the destinations of an input are distinct, so the text of an entry
+    // identifies it
+    auto position = [&steps](const uenv::mount_entry& e) {
+        return std::ranges::find(steps, describe(e)) - steps.begin();
     };
     for (const auto& e : all) {
-        if (position(e) == order.size()) {
-            return fmt::format("{} is missing", in.dst(e));
+        if (position(e) == std::ssize(steps)) {
+            return fmt::format("{} is missing", describe(e));
         }
     }
     for (const auto& b : all) {
+        // the closest entry that b is inside, if there is one
+        std::optional<uenv::mount_entry> closest;
         for (const auto& a : all) {
-            if (same_entry(a, b)) {
+            const bool parent =
+                destination_of(a) != destination_of(b) &&
+                util::is_child(destination_of(b), destination_of(a));
+            if (!parent) {
                 continue;
             }
-            const bool parent =
-                in.dst(a) != in.dst(b) && util::is_child(in.dst(b), in.dst(a));
-            if (parent && position(a) > position(b)) {
-                return fmt::format("{} is mounted after {}", in.dst(a),
-                                   in.dst(b));
+            if (position(a) > position(b)) {
+                return fmt::format("{} is mounted after {}", describe(a),
+                                   describe(b));
             }
+            if (!closest ||
+                destination_of(a).string().size() >
+                    destination_of(closest.value()).string().size()) {
+                closest = a;
+            }
+        }
+        const auto& provider = plan.steps().at(position(b)).provider;
+        const auto got = provider ? describe(provider.value()) : "the host";
+        const auto want = closest ? describe(closest.value()) : "the host";
+        if (got != want) {
+            return fmt::format("the provider of {} is {}, expected {}",
+                               describe(b), got, want);
         }
     }
     return {};
 }
 
-std::vector<std::string> destinations(const mount_input& in,
-                                      const uenv::mount_order& order) {
-    std::vector<std::string> result;
-    for (const auto& e : order) {
-        result.push_back(in.dst(e).string());
-    }
-    return result;
-}
-
 } // namespace
 
-// build_mount_order is a topological sort: each entry after the mount that
-// provides its mount point, and otherwise in the lexical order of the
+// plan_from_entries is a topological sort: each entry after the mount
+// that provides its mount point, and otherwise in the lexical order of the
 // destinations. A --bind-mount source plays no part.
-TEST_CASE("build_mount_order: dependency graph", "[mount]") {
+TEST_CASE("plan_from_entries: dependency graph", "[mount]") {
     using uenv::mount_pair;
-    using V = std::vector<std::string>;
+    using V = std::vector<std::filesystem::path>;
 
     // the order of a valid input, checked against every constraint
     auto ordered = [](const mount_input& in) {
-        auto order = in.order();
-        REQUIRE(order);
-        INFO(fmt::format("{}", destinations(in, *order)));
-        REQUIRE(check_order(in, *order) == "");
-        return destinations(in, *order);
+        auto plan = in.plan();
+        REQUIRE(plan);
+        INFO(fmt::format("{}", describe(*plan)));
+        REQUIRE(check_plan(in, *plan) == "");
+        return destinations(*plan);
     };
 
     // a chain of binds, each source in the next one's destination: the
@@ -536,7 +602,7 @@ TEST_CASE("build_mount_order: dependency graph", "[mount]") {
 
 // Every input of up to three entries over a small tree of paths is ordered,
 // and the order satisfies every constraint.
-TEST_CASE("build_mount_order: generated inputs", "[mount]") {
+TEST_CASE("plan_from_entries: generated inputs", "[mount]") {
     const std::vector<std::string> pool = {"/a", "/a/b", "/a/b/c",
                                            "/b", "/b/a", "/c"};
     // the choices for one entry: an image, a tmpfs, or a bind with a source
@@ -576,20 +642,22 @@ TEST_CASE("build_mount_order: generated inputs", "[mount]") {
                 }
             }
             ++ninputs;
-            auto order = in.order();
-            REQUIRE(order);
-            INFO(fmt::format("{}", destinations(in, *order)));
-            REQUIRE(check_order(in, *order) == "");
+            auto plan = in.plan();
+            REQUIRE(plan);
+            INFO(fmt::format("{}", describe(*plan)));
+            REQUIRE(check_plan(in, *plan) == "");
         }
     }
     REQUIRE(ninputs > 10000);
 }
 
-// make_mount_plan puts every path in the same canonical form: absolute,
+// mount_plan::create puts every path in the same canonical form: absolute,
 // lexically normal and without a trailing separator, so that the mount order
 // and the duplicate check compare like with like.
-TEST_CASE("make_mount_plan: canonical paths", "[mount]") {
+TEST_CASE("mount_plan::create: canonical paths", "[mount]") {
     namespace fs = std::filesystem;
+    using uenv::bindmount_pair;
+    using D = std::vector<fs::path>;
     auto tmpdir = fs::weakly_canonical(util::make_temp_dir().value());
     fs::create_directories(tmpdir / "sub");
     fs::create_directories(tmpdir / "src");
@@ -599,33 +667,38 @@ TEST_CASE("make_mount_plan: canonical paths", "[mount]") {
     {
         auto plan = plan_mounts({}, {}, dir + "/");
         REQUIRE(plan);
-        REQUIRE(plan->tmpfs.at(0).mount == tmpdir);
+        REQUIRE(destinations(*plan) == D{tmpdir});
     }
     {
         auto plan = plan_mounts({}, dir + "/src/:" + dir + "/sub/");
         REQUIRE(plan);
-        REQUIRE(plan->bind_mounts.at(0).src == tmpdir / "src");
-        REQUIRE(plan->bind_mounts.at(0).dst == tmpdir / "sub");
+        const auto binds = entries_of<bindmount_pair>(*plan);
+        REQUIRE(binds.size() == 1u);
+        REQUIRE(binds[0].src == tmpdir / "src");
+        REQUIRE(binds[0].dst == tmpdir / "sub");
     }
     // also after a part of the path that does not exist (which is fine for a
     // mount point inside a --tmpfs)
     {
         auto plan = plan_mounts({}, {}, dir + "," + dir + "/missing/deeper/");
         REQUIRE(plan);
-        REQUIRE(plan->tmpfs.at(1).mount == tmpdir / "missing" / "deeper");
+        REQUIRE(destinations(*plan) ==
+                D{tmpdir, tmpdir / "missing" / "deeper"});
     }
     // "." and ".." components are resolved
     {
         auto plan = plan_mounts({}, {}, dir + "/./sub/..");
         REQUIRE(plan);
-        REQUIRE(plan->tmpfs.at(0).mount == tmpdir);
+        REQUIRE(destinations(*plan) == D{tmpdir});
     }
     {
         auto plan =
             plan_mounts({}, dir + "/sub/../src/.:" + dir + "/src/../sub/.");
         REQUIRE(plan);
-        REQUIRE(plan->bind_mounts.at(0).src == tmpdir / "src");
-        REQUIRE(plan->bind_mounts.at(0).dst == tmpdir / "sub");
+        const auto binds = entries_of<bindmount_pair>(*plan);
+        REQUIRE(binds.size() == 1u);
+        REQUIRE(binds[0].src == tmpdir / "src");
+        REQUIRE(binds[0].dst == tmpdir / "sub");
     }
     // a path relative to the working directory is made absolute, for a
     // --sqfs mount point, a --tmpfs and a --bind-mount alike
@@ -638,11 +711,14 @@ TEST_CASE("make_mount_plan: canonical paths", "[mount]") {
         auto plan = plan_mounts("./img.squashfs:./mnt", "./src:./dst", "./sub");
         fs::current_path(cwd);
         REQUIRE(plan);
-        REQUIRE(plan->mounts.at(0).sqfs == tmpdir / "img.squashfs");
-        REQUIRE(plan->mounts.at(0).mount == tmpdir / "mnt");
-        REQUIRE(plan->tmpfs.at(0).mount == tmpdir / "sub");
-        REQUIRE(plan->bind_mounts.at(0).src == tmpdir / "src");
-        REQUIRE(plan->bind_mounts.at(0).dst == tmpdir / "dst");
+        REQUIRE(destinations(*plan) ==
+                D{tmpdir / "dst", tmpdir / "mnt", tmpdir / "sub"});
+        REQUIRE(kinds(*plan) == std::vector{uenv::mount_kind::bind_mount,
+                                            uenv::mount_kind::sqfs,
+                                            uenv::mount_kind::tmpfs});
+        REQUIRE(plan->images().at(0).sqfs == tmpdir / "img.squashfs");
+        REQUIRE(plan->images().at(0).mount == tmpdir / "mnt");
+        REQUIRE(bind_of_source(*plan, tmpdir / "src") == tmpdir / "dst");
     }
     // also when the path starts with a directory that does not exist (the
     // first case puts it inside a --tmpfs, where it need not exist)
@@ -662,27 +738,184 @@ TEST_CASE("make_mount_plan: canonical paths", "[mount]") {
         fs::current_path(cwd);
 
         REQUIRE(plan);
-        REQUIRE(plan->tmpfs.at(1).mount == tmpdir / ".absent" / "deeper");
+        REQUIRE(destinations(*plan) ==
+                D{tmpdir, tmpdir / ".absent" / "deeper"});
         REQUIRE(parent);
-        REQUIRE(parent->tmpfs.at(0).mount == tmpdir / "sub");
+        REQUIRE(destinations(*parent) == D{tmpdir / "sub"});
         REQUIRE(self);
-        REQUIRE(self->tmpfs.at(0).mount == tmpdir);
+        REQUIRE(destinations(*self) == D{tmpdir});
         REQUIRE(image);
-        REQUIRE(image->mounts.at(0).sqfs == tmpdir / "img.squashfs");
-        REQUIRE(image->mounts.at(0).mount == tmpdir / "mnt");
+        REQUIRE(image->images().at(0).sqfs == tmpdir / "img.squashfs");
+        REQUIRE(image->images().at(0).mount == tmpdir / "mnt");
         REQUIRE(!duplicate);
         REQUIRE(nested);
-        REQUIRE(nested->order.size() == 2u);
-        REQUIRE(nested->order.at(0).kind == uenv::mount_kind::tmpfs);
+        REQUIRE(destinations(*nested) ==
+                D{tmpdir / "sub", tmpdir / "sub" / "new"});
+        REQUIRE(kinds(*nested) == std::vector{uenv::mount_kind::tmpfs,
+                                              uenv::mount_kind::bind_mount});
     }
     // an empty path is an error. The parsers do not produce one.
     {
-        REQUIRE(!uenv::make_mount_plan(
+        REQUIRE(!uenv::mount_plan::create(
             {.sqfs = {}, .bind_mounts = {}, .tmpfs = {{"", std::nullopt}}}));
-        REQUIRE(!uenv::make_mount_plan(
+        REQUIRE(!uenv::mount_plan::create(
             {.sqfs = {}, .bind_mounts = {{"", dir}}, .tmpfs = {}}));
-        REQUIRE(!uenv::make_mount_plan(
+        REQUIRE(!uenv::mount_plan::create(
             {.sqfs = {{"", dir}}, .bind_mounts = {}, .tmpfs = {}}));
+    }
+
+    fs::remove_all(tmpdir);
+}
+
+// A destination that is written inside another destination is a path in the
+// tree that the other mount provides: symlinks on the host are not resolved
+// in the part of it that is inside.
+TEST_CASE("mount_plan::create: symlinks and nested destinations", "[mount]") {
+    namespace fs = std::filesystem;
+    using uenv::mount_kind;
+    using D = std::vector<fs::path>;
+    using K = std::vector<mount_kind>;
+    auto tmpdir = fs::weakly_canonical(util::make_temp_dir().value());
+    const auto dir = tmpdir.string();
+    fs::create_directories(tmpdir / "x");
+    fs::create_directories(tmpdir / "elsewhere" / "data" / "y");
+    fs::create_directories(tmpdir / "src");
+    fs::create_symlink("../elsewhere/data", tmpdir / "x" / "data");
+    fs::create_symlink("elsewhere", tmpdir / "link");
+
+    // a symlink on the host is resolved for a destination on the host
+    {
+        auto plan = plan_mounts({}, {}, dir + "/link/data");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "elsewhere" / "data"});
+    }
+    {
+        auto plan = plan_mounts({}, dir + "/src:" + dir + "/x/data");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "elsewhere" / "data"});
+    }
+    // and for the part of a destination that leads to another destination
+    {
+        auto plan = plan_mounts({}, dir + "/src:" + dir + "/link/data/new",
+                                dir + "/elsewhere/data");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) ==
+                D{tmpdir / "elsewhere" / "data",
+                  tmpdir / "elsewhere" / "data" / "new"});
+        REQUIRE(kinds(*plan) == K{mount_kind::tmpfs, mount_kind::bind_mount});
+        REQUIRE(bind_of_source(*plan, tmpdir / "src") ==
+                tmpdir / "elsewhere" / "data" / "new");
+    }
+    // but not inside another destination: x/data is a directory in the
+    // tmpfs on x, whatever x/data is on the host. Either order on the command
+    // line.
+    {
+        auto plan =
+            plan_mounts({}, dir + "/src:" + dir + "/x/data", dir + "/x");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "x", tmpdir / "x" / "data"});
+        REQUIRE(kinds(*plan) == K{mount_kind::tmpfs, mount_kind::bind_mount});
+    }
+    {
+        auto plan = plan_mounts({}, {},
+                                dir + "/x/data/deeper:1," + dir + "/x/data:2," +
+                                    dir + "/x:3");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "x", tmpdir / "x" / "data",
+                                         tmpdir / "x" / "data" / "deeper"});
+        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "x" / "data" / "deeper");
+        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "x" / "data");
+        REQUIRE(tmpfs_of_size(*plan, 3) == tmpdir / "x");
+    }
+    // the directory that the symlink points to is then not a destination: an
+    // entry there is a separate mount, and still resolved on the host
+    {
+        auto plan = plan_mounts({}, {},
+                                dir + "/x/data/y:1," + dir + "/x:2," + dir +
+                                    "/link/data/y:3");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "elsewhere" / "data" / "y",
+                                         tmpdir / "x",
+                                         tmpdir / "x" / "data" / "y"});
+        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "x" / "data" / "y");
+        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "x");
+        REQUIRE(tmpfs_of_size(*plan, 3) == tmpdir / "elsewhere" / "data" / "y");
+    }
+    // ".." leaves a destination again
+    {
+        auto plan = plan_mounts(
+            {}, {}, dir + "/x:1," + dir + "/x/data/../../link/data:2");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) ==
+                D{tmpdir / "elsewhere" / "data", tmpdir / "x"});
+        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "x");
+        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "elsewhere" / "data");
+    }
+    {
+        auto plan = plan_mounts({}, {}, dir + "/x," + dir + "/x/a/../b");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "x", tmpdir / "x" / "b"});
+    }
+    // the same destination spelled through the symlink and directly
+    REQUIRE(
+        !plan_mounts({}, {}, dir + "/link/data," + dir + "/elsewhere/data"));
+    REQUIRE(!plan_mounts({}, {},
+                         dir + "/x," + dir + "/x/data," + dir + "/x/data/"));
+
+    // destinations that are not written one below the other are each
+    // resolved on the host
+    {
+        fs::create_directories(tmpdir / "a");
+        fs::create_directories(tmpdir / "b");
+        fs::create_symlink("../b", tmpdir / "a" / "l");
+        fs::create_symlink("../a", tmpdir / "b" / "m");
+        auto plan = plan_mounts({}, {}, dir + "/a/l:1," + dir + "/b/m:2");
+        REQUIRE(plan);
+        REQUIRE(destinations(*plan) == D{tmpdir / "a", tmpdir / "b"});
+        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "b");
+        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "a");
+    }
+
+    // A ".." after a symlink: the text with the ".." removed names another
+    // directory, so it does not decide what the destination is below.
+    {
+        fs::create_directories(tmpdir / "p" / "data");
+        fs::create_directories(tmpdir / "q" / "sub");
+        fs::create_symlink("../q/sub", tmpdir / "p" / "link");
+        // p/link/.. is q, not p: p/data is not inside the tmpfs
+        auto outer = plan_mounts({}, dir + "/src:" + dir + "/p/data",
+                                 dir + "/p/link/..");
+        REQUIRE(outer);
+        REQUIRE(describe(*outer) ==
+                std::vector<std::string>{"bind-mount " + dir + "/p/data",
+                                         "tmpfs " + dir + "/q"});
+        REQUIRE(!outer->steps().at(0).provider);
+        REQUIRE(!outer->steps().at(1).provider);
+        // either order on the command line
+        outer = plan_mounts({}, {}, dir + "/p/data:1," + dir + "/p/link/..:2");
+        REQUIRE(outer);
+        REQUIRE(tmpfs_of_size(*outer, 1) == tmpdir / "p" / "data");
+        REQUIRE(tmpfs_of_size(*outer, 2) == tmpdir / "q");
+        // p/link/../new is q/new: inside a tmpfs on q, where it does not have
+        // to exist, and not inside a tmpfs on p
+        auto inner =
+            plan_mounts({}, dir + "/src:" + dir + "/p/link/../new", dir + "/q");
+        REQUIRE(inner);
+        REQUIRE(describe(*inner) ==
+                std::vector<std::string>{"tmpfs " + dir + "/q",
+                                         "bind-mount " + dir + "/q/new"});
+        REQUIRE(inner->steps().at(1).provider);
+        REQUIRE(!plan_mounts({}, dir + "/src:" + dir + "/p/link/../new",
+                             dir + "/p"));
+        // the same directory written both ways is a duplicate
+        REQUIRE(!plan_mounts({}, {}, dir + "/p/link/..," + dir + "/q"));
+        // a ".." that is not after a symlink changes nothing: p/data/../new
+        // is p/new, inside the tmpfs on p
+        auto plain =
+            plan_mounts({}, dir + "/src:" + dir + "/p/data/../new", dir + "/p");
+        REQUIRE(plain);
+        REQUIRE(bind_of_source(*plain, tmpdir / "src") == tmpdir / "p" / "new");
+        REQUIRE(plain->steps().at(1).provider);
     }
 
     fs::remove_all(tmpdir);
@@ -691,8 +924,10 @@ TEST_CASE("make_mount_plan: canonical paths", "[mount]") {
 // Destinations are compared as written: the order and the duplicate check
 // only work if every destination is spelled the same way, i.e. absolute,
 // lexically normal and without a trailing separator.
-TEST_CASE("make_mount_plan: order and duplicates", "[mount]") {
+TEST_CASE("mount_plan::create: order and duplicates", "[mount]") {
     using uenv::mount_kind;
+    using D = std::vector<std::filesystem::path>;
+    using K = std::vector<mount_kind>;
 
     auto base =
         std::filesystem::weakly_canonical(util::make_temp_dir().value());
@@ -721,9 +956,8 @@ TEST_CASE("make_mount_plan: order and duplicates", "[mount]") {
     {
         auto plan = plan_mounts({}, host + ":" + dir + "/a/b", dir + "/z/../a");
         REQUIRE(plan);
-        REQUIRE(plan->order.size() == 2);
-        REQUIRE(plan->order[0].kind == mount_kind::tmpfs);
-        REQUIRE(plan->order[1].kind == mount_kind::bind_mount);
+        REQUIRE(destinations(*plan) == D{base / "a", base / "a" / "b"});
+        REQUIRE(kinds(*plan) == K{mount_kind::tmpfs, mount_kind::bind_mount});
     }
 
     // a --sqfs mount point is normalised the same way: "<base>/a/" duplicates
@@ -731,8 +965,8 @@ TEST_CASE("make_mount_plan: order and duplicates", "[mount]") {
     {
         auto plan = plan_mounts(sqfs.string() + ":" + dir + "/a/");
         REQUIRE(plan);
-        REQUIRE(plan->mounts.size() == 1);
-        REQUIRE(plan->mounts[0].mount == base / "a");
+        REQUIRE(plan->images().size() == 1);
+        REQUIRE(plan->images()[0].mount == base / "a");
         REQUIRE(
             !plan_mounts(sqfs.string() + ":" + dir + "/a/", {}, dir + "/a"));
     }
@@ -761,14 +995,12 @@ TEST_CASE("make_mount_plan: order and duplicates", "[mount]") {
             fmt::format("{0}:{1}/a/b,{0}:{1}/a", sqfs.string(), dir), {},
             dir + "/z");
         REQUIRE(plan);
-        REQUIRE(plan->mounts.at(0).mount == base / "a");
-        REQUIRE(plan->mounts.at(1).mount == base / "a" / "b");
-        REQUIRE(plan->order.size() == 3);
-        REQUIRE(plan->order[0].kind == mount_kind::sqfs);
-        REQUIRE(plan->order[0].index == 0);
-        REQUIRE(plan->order[1].kind == mount_kind::sqfs);
-        REQUIRE(plan->order[1].index == 1);
-        REQUIRE(plan->order[2].kind == mount_kind::tmpfs);
+        REQUIRE(plan->images().at(0).mount == base / "a");
+        REQUIRE(plan->images().at(1).mount == base / "a" / "b");
+        REQUIRE(destinations(*plan) ==
+                D{base / "a", base / "a" / "b", base / "z"});
+        REQUIRE(kinds(*plan) ==
+                K{mount_kind::sqfs, mount_kind::sqfs, mount_kind::tmpfs});
     }
 
     // a mount point that is missing on the host is an error, unless it is
@@ -795,25 +1027,32 @@ TEST_CASE("make_mount_plan: order and duplicates", "[mount]") {
     {
         auto plan = plan_mounts({});
         REQUIRE(plan);
-        REQUIRE(plan->order.empty());
+        REQUIRE(plan->steps().empty());
     }
 
     std::filesystem::remove_all(base);
 }
 
-TEST_CASE("mount_point_providers", "[mount]") {
+TEST_CASE("mount_step::provider", "[mount]") {
     using uenv::bindmount_pair;
     using uenv::mount_kind;
     using uenv::mount_pair;
     using uenv::tmpfs_mount;
 
-    // the provider of each entry, in mount order
+    // the kind of the provider of each step, in mount order
     auto providers = [](const uenv::mount_list& mounts,
                         const std::vector<bindmount_pair>& bind_mounts,
                         const std::vector<tmpfs_mount>& tmpfs) {
-        auto order = uenv::impl::build_mount_order(mounts, bind_mounts, tmpfs);
-        REQUIRE(order);
-        return uenv::mount_point_providers(mounts, bind_mounts, tmpfs, *order);
+        auto plan =
+            uenv::impl::plan_from_entries(entries(mounts, bind_mounts, tmpfs));
+        REQUIRE(plan);
+        std::vector<std::optional<mount_kind>> result;
+        for (const auto& step : plan->steps()) {
+            result.push_back(step.provider
+                                 ? std::optional{uenv::kind_of(*step.provider)}
+                                 : std::nullopt);
+        }
+        return result;
     };
     using P = std::vector<std::optional<mount_kind>>;
 
@@ -836,6 +1075,15 @@ TEST_CASE("mount_point_providers", "[mount]") {
     REQUIRE(providers({}, {{"/src", "/b"}}, {{"/b/inner", std::nullopt}}) ==
             P{std::nullopt, mount_kind::bind_mount});
 
+    // an entry after a chain of nested ones: /a/d is in the tmpfs on /a,
+    // not in the image or the bind-mount that come before it in the order,
+    // and /a-b and /e are on the host
+    REQUIRE(providers({mount_pair{.sqfs = "/img.squashfs", .mount = "/a/b"}},
+                      {{"/src", "/a/b/c"}, {"/src", "/a-b"}, {"/src", "/e"}},
+                      {{"/a", std::nullopt}, {"/a/d", std::nullopt}}) ==
+            P{std::nullopt, mount_kind::tmpfs, mount_kind::sqfs,
+              mount_kind::tmpfs, std::nullopt, std::nullopt});
+
     // a sibling with a shared string prefix is not a provider
     REQUIRE(providers({}, {{"/src", "/data2"}}, {{"/data", std::nullopt}}) ==
             P{std::nullopt, std::nullopt});
@@ -849,7 +1097,7 @@ TEST_CASE("mount_point_providers", "[mount]") {
               mount_kind::tmpfs});
 }
 
-TEST_CASE("validate_mount_points", "[mount]") {
+TEST_CASE("check_mount_points", "[mount]") {
     using uenv::bindmount_pair;
     using uenv::mount_pair;
     using uenv::tmpfs_mount;
@@ -865,15 +1113,14 @@ TEST_CASE("validate_mount_points", "[mount]") {
     std::filesystem::create_directories(src / "exists");
 
     // mount points that exist on the host
-    REQUIRE(uenv::impl::validate_mount_points(
+    REQUIRE(check_mount_points(
         {mount_pair{.sqfs = "/img.squashfs", .mount = exists}}, {{src, base}},
         {}));
-    REQUIRE(uenv::impl::validate_mount_points({}, {{src, exists}},
-                                              {{base, std::nullopt}}));
+    REQUIRE(check_mount_points({}, {{src, exists}}, {{base, std::nullopt}}));
 
     // a duplicate destination is reported before any path is checked
     {
-        auto r = uenv::impl::validate_mount_points(
+        auto r = check_mount_points(
             {mount_pair{.sqfs = "/img.squashfs", .mount = missing}},
             {{missing, missing}}, {});
         REQUIRE(!r);
@@ -886,50 +1133,48 @@ TEST_CASE("validate_mount_points", "[mount]") {
     // a mount point missing on the host is an error, whatever kind of mount
     // it is for
     {
-        auto r = uenv::impl::validate_mount_points({}, {},
-                                                   {{missing, std::nullopt}});
+        auto r = check_mount_points({}, {}, {{missing, std::nullopt}});
         REQUIRE(!r);
         REQUIRE(r.error() == fmt::format("the mount point {} does not exist",
                                          missing.string()));
-        REQUIRE(!uenv::impl::validate_mount_points({}, {{src, missing}}, {}));
-        REQUIRE(!uenv::impl::validate_mount_points(
+        REQUIRE(!check_mount_points({}, {{src, missing}}, {}));
+        REQUIRE(!check_mount_points(
             {mount_pair{.sqfs = "/img.squashfs", .mount = missing}}, {}, {}));
         // also one several levels deep, or under a file
-        REQUIRE(!uenv::impl::validate_mount_points(
-            {}, {}, {{missing / "new/deeper", std::nullopt}}));
+        REQUIRE(!check_mount_points({}, {},
+                                    {{missing / "new/deeper", std::nullopt}}));
         std::ofstream(base / "file").close();
-        REQUIRE(!uenv::impl::validate_mount_points(
-            {}, {}, {{base / "file/new", std::nullopt}}));
+        REQUIRE(
+            !check_mount_points({}, {}, {{base / "file/new", std::nullopt}}));
     }
 
     // a missing mount point inside a --tmpfs or --sqfs is provided by that
     // mount, and is not checked on the host
     {
         const std::vector<tmpfs_mount> tmpfs = {{exists, std::nullopt}};
-        REQUIRE(uenv::impl::validate_mount_points({}, {{src, exists / "new"}},
-                                                  tmpfs));
-        REQUIRE(uenv::impl::validate_mount_points(
+        REQUIRE(check_mount_points({}, {{src, exists / "new"}}, tmpfs));
+        REQUIRE(check_mount_points(
             {mount_pair{.sqfs = "/img.squashfs", .mount = exists / "new"}}, {},
             tmpfs));
-        REQUIRE(uenv::impl::validate_mount_points(
+        REQUIRE(check_mount_points(
             {}, {}, {{exists, std::nullopt}, {exists / "new", std::nullopt}}));
-        REQUIRE(uenv::impl::validate_mount_points(
+        REQUIRE(check_mount_points(
             {}, {{src, exists / "new/x"}},
             {{exists, std::nullopt}, {exists / "new", std::nullopt}}));
     }
     {
         const uenv::mount_list mounts = {
             mount_pair{.sqfs = "/img.squashfs", .mount = exists}};
-        REQUIRE(uenv::impl::validate_mount_points(
-            mounts, {}, {{exists / "in-image", std::nullopt}}));
+        REQUIRE(check_mount_points(mounts, {},
+                                   {{exists / "in-image", std::nullopt}}));
     }
 
     // a mount point inside a --bind-mount is the path below its source on
     // the host, so it is checked, and never created
     {
         std::filesystem::remove_all(src / "in-source");
-        auto r = uenv::impl::validate_mount_points(
-            {}, {{src, exists}}, {{exists / "in-source", std::nullopt}});
+        auto r = check_mount_points({}, {{src, exists}},
+                                    {{exists / "in-source", std::nullopt}});
         REQUIRE(!r);
         REQUIRE(r.error() ==
                 fmt::format("the mount point {} is inside "
@@ -938,8 +1183,8 @@ TEST_CASE("validate_mount_points", "[mount]") {
                             exists.string(), (src / "in-source").string()));
         // the reason is the one check_dir gives, not always "does not exist"
         std::ofstream(src / "in-source").close();
-        r = uenv::impl::validate_mount_points(
-            {}, {{src, exists}}, {{exists / "in-source", std::nullopt}});
+        r = check_mount_points({}, {{src, exists}},
+                               {{exists / "in-source", std::nullopt}});
         REQUIRE(!r);
         REQUIRE(r.error() ==
                 fmt::format("the mount point {} is inside the --bind-mount "
@@ -948,50 +1193,48 @@ TEST_CASE("validate_mount_points", "[mount]") {
                             exists.string(), (src / "in-source").string()));
         std::filesystem::remove(src / "in-source");
         std::filesystem::create_directories(src / "in-source");
-        REQUIRE(uenv::impl::validate_mount_points(
-            {}, {{src, exists}}, {{exists / "in-source", std::nullopt}}));
+        REQUIRE(check_mount_points({}, {{src, exists}},
+                                   {{exists / "in-source", std::nullopt}}));
         // only the innermost provider counts: a --tmpfs inside the bind
         // provides what is below it
-        REQUIRE(uenv::impl::validate_mount_points(
+        REQUIRE(check_mount_points(
             {mount_pair{.sqfs = "/img.squashfs",
                         .mount = exists / "in-source/new"}},
             {{src, exists}}, {{exists / "in-source", std::nullopt}}));
         // and the provider is the bind, not the host path it covers
         std::filesystem::create_directories(exists / "host-only");
-        REQUIRE(!uenv::impl::validate_mount_points(
-            {}, {{src, exists}}, {{exists / "host-only", std::nullopt}}));
+        REQUIRE(!check_mount_points({}, {{src, exists}},
+                                    {{exists / "host-only", std::nullopt}}));
         std::filesystem::remove_all(src / "in-source");
     }
 
     // but the provider itself has to exist
-    REQUIRE(!uenv::impl::validate_mount_points({}, {{src, missing / "new"}},
-                                               {{missing, std::nullopt}}));
+    REQUIRE(!check_mount_points({}, {{src, missing / "new"}},
+                                {{missing, std::nullopt}}));
 
     // a bind-mount source on the host must be an existing directory
     {
-        auto r = uenv::impl::validate_mount_points({}, {{missing, exists}}, {});
+        auto r = check_mount_points({}, {{missing, exists}}, {});
         REQUIRE(!r);
         REQUIRE(r.error() ==
                 fmt::format("the bind-mount source {} does not exist",
                             missing.string()));
         std::ofstream(base / "src-file").close();
-        REQUIRE(!uenv::impl::validate_mount_points(
-            {}, {{base / "src-file", exists}}, {}));
+        REQUIRE(!check_mount_points({}, {{base / "src-file", exists}}, {}));
         // inside another destination: still the host's directory, checked
-        REQUIRE(!uenv::impl::validate_mount_points(
+        REQUIRE(!check_mount_points(
             {mount_pair{.sqfs = "/img.squashfs", .mount = exists}},
             {{exists / "in-image", src}}, {}));
-        REQUIRE(!uenv::impl::validate_mount_points(
-            {}, {{exists / "in-tmpfs", src}}, {{exists, std::nullopt}}));
+        REQUIRE(!check_mount_points({}, {{exists / "in-tmpfs", src}},
+                                    {{exists, std::nullopt}}));
         std::filesystem::create_directories(exists / "on-host");
-        REQUIRE(uenv::impl::validate_mount_points(
+        REQUIRE(check_mount_points(
             {mount_pair{.sqfs = "/img.squashfs", .mount = exists}},
             {{exists / "on-host", src}}, {}));
-        REQUIRE(uenv::impl::validate_mount_points(
-            {}, {{exists / "on-host", src}}, {{exists, std::nullopt}}));
+        REQUIRE(check_mount_points({}, {{exists / "on-host", src}},
+                                   {{exists, std::nullopt}}));
         // inside its own destination: the host path, checked
-        REQUIRE(!uenv::impl::validate_mount_points(
-            {}, {{exists / "missing", exists}}, {}));
+        REQUIRE(!check_mount_points({}, {{exists / "missing", exists}}, {}));
     }
 
     std::filesystem::remove_all(base);

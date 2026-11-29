@@ -477,7 +477,7 @@ int init_post_opt_local_allocator(spank_t sp [[maybe_unused]]) {
             slurm_error("invalid UENV_MOUNT_LIST: %s", request.error().c_str());
             return -ESPANK_ERROR;
         }
-        if (auto plan = uenv::make_mount_plan(request.value()); !plan) {
+        if (auto plan = uenv::mount_plan::create(request.value()); !plan) {
             slurm_error("invalid UENV_MOUNT_LIST: %s", plan.error().c_str());
             return -ESPANK_ERROR;
         }

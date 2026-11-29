@@ -187,12 +187,13 @@ int main(int argc, char** argv, char** envp) {
     if (!request) {
         error_and_exit("{}", request.error());
     }
-    const auto plan = uenv::make_mount_plan(request.value());
+    const auto plan = uenv::mount_plan::create(request.value());
     if (!plan) {
         error_and_exit("{}", plan.error());
     }
+    const auto plan_images = plan->images();
     const std::string uenv_mount_list =
-        fmt::format("{}", fmt::join(plan->mounts, ","));
+        fmt::format("{}", fmt::join(plan_images, ","));
 
     spdlog::info("uenv_mount_list {}", uenv_mount_list);
     spdlog::info("commands ['{}']", fmt::join(*commands, "', '"));
@@ -205,7 +206,7 @@ int main(int argc, char** argv, char** envp) {
     // privilege is reclaimed, and it is these descriptors - not the paths -
     // that are bound to the loop devices further down.
     std::vector<uenv::opened_image> images;
-    if (!plan->mounts.empty()) {
+    if (!plan_images.empty()) {
         auto r = uenv::open_images(plan.value());
         if (!r) {
             error_and_exit("{}", r.error());

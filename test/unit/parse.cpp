@@ -377,7 +377,7 @@ TEST_CASE("parse mount", "[parse]") {
 }
 
 // whether the mount points exist is not checked by the parsers: see
-// "validate_mount_points" in mount.cpp
+// "check_mount_points" in mount.cpp
 TEST_CASE("parse tmpfs", "[parse]") {
     {
         // a list has at least one item: an option that was not given is
@@ -418,7 +418,7 @@ TEST_CASE("parse tmpfs", "[parse]") {
         REQUIRE(!result);
     }
     {
-        // paths are returned as written: uenv::make_mount_plan
+        // paths are returned as written: uenv::mount_plan::create
         // (mount.cpp) normalises them, so the parser does not touch the file
         // system
         auto result = uenv::parse_tmpfs_list("/scratch/./sub/../");
