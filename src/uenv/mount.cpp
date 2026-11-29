@@ -556,13 +556,4 @@ util::expected<void, std::string> mount(std::optional<std::string> source,
     return {};
 }
 
-util::expected<void, std::string>
-mount_tmpfs(std::filesystem::path dst, std::optional<std::uint64_t> size) {
-    std::string options =
-        size ? fmt::format("mode=0755,size={}", options, size.value())
-             : "mode=0755";
-    return uenv::mount("tmpfs", dst.string(), "tmpfs", MS_NOSUID | MS_NODEV,
-                       options.c_str());
-}
-
 } // namespace uenv

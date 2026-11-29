@@ -578,3 +578,54 @@ function assert_node_not_drained() {
     run_srun_unchecked --uenv=$GROUP_IMAGE:/user-environment /user-environment/env/app/bin/app
     assert_output --partial "hello app"
 }
+
+# The other tests start one task. With several tasks on a node the fuse backend
+# takes another path: one task is elected to mount, from a supervisor process,
+# and the others join its namespaces. On the kernel backend the tasks inherit
+# the mounts of slurmstepd. Either way every task must see every image.
+@test "several tasks on a node all see the uenv" {
+    export RP=$REPOS/apptool
+
+    run srun -n4 --oversubscribe --repo=$RP --uenv=app/42.0:/user-environment \
+        bash -c 'echo "task $SLURM_PROCID $(/user-environment/env/app/bin/app) $(readlink /proc/self/ns/mnt)"'
+    log "${output}"
+    assert_success
+    for task in 0 1 2 3; do
+        assert_line --regexp "^task $task hello app mnt:"
+    done
+    # one set of mounts, shared by every task
+    [ "$(printf '%s\n' "${lines[@]}" | grep '^task' | awk '{print $NF}' | sort -u | wc -l)" -eq 1 ]
+
+    # the mount has to outlive the first task that finishes
+    run srun -n3 --oversubscribe --repo=$RP --uenv=app/42.0:/user-environment \
+        bash -c 'sleep $SLURM_PROCID; /user-environment/env/app/bin/app > /dev/null && echo "task $SLURM_PROCID done"'
+    log "${output}"
+    assert_success
+    assert_line "task 2 done"
+}
+
+# Images nested in each other, in a step with several tasks: each image after
+# the first is mounted on a directory of the image that it is inside. The
+# mount list is given out of order, as a uenv session that srun inherits.
+@test "several tasks on a node all see nested images" {
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    export UENV_VIEW=
+    export UENV_MOUNT_LIST=$SQFS:/user-environment/meta/meta,$SQFS:/user-environment/meta,$SQFS:/user-environment
+
+    run srun -n4 --oversubscribe \
+        bash -c 'echo "task $SLURM_PROCID $(findmnt -r -n -o TARGET | grep -c "^/user-environment") $(test -d /user-environment/meta/meta/meta && echo nested)"'
+    log "${output}"
+    assert_success
+    for task in 0 1 2 3; do
+        assert_line "task $task 3 nested"
+    done
+
+    # a mount point that is missing in the image fails the step, and leaves
+    # the node in service
+    export UENV_MOUNT_LIST=$SQFS:/user-environment,$SQFS:/user-environment/absent
+    run srun -n2 --oversubscribe true
+    log "${output}"
+    assert_failure
+    run sinfo -h -o "%T"
+    assert_output "idle"
+}

@@ -318,6 +318,18 @@ There is no runtime switch between them.
   front (both in `uenv::mount_plan::create()`). This needs
   Linux 5.12 or later (`mount_setattr`).
 
+  Every mount on this backend is made on a descriptor of its mount point,
+  never on a path (`apply_mounts()` in `mount_rootless.cpp`). A mount point
+  on the host is opened by the plan's path. One inside another requested
+  mount is opened from the root of that mount, one name at a time with
+  `O_NOFOLLOW` (`open_inside()`), because the plan can not see inside a mount
+  that does not exist yet: a symlink there is an error, not followed. A bind
+  uses `move_mount()`, a tmpfs the new mount API (`fsopen`/`fsmount`), and a
+  squashfuse daemon calls `fchdir()` to the descriptor and mounts on `"."`.
+  Do not change any of them back to a path: the mount would then go wherever
+  a symlink in an image or in a bind source points. The kernel backend still
+  mounts on a path (see `todo/mount-on-descriptor.md`).
+
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or
   `UENV_MOUNT_LIST` into a `mount_request`: paths as written, nothing

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -13,6 +14,7 @@
 #include <stddef.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <fmt/format.h>
@@ -27,6 +29,7 @@ extern "C" {
 #include <util/cgroup.h>
 #include <util/detach.h>
 #include <util/expected.h>
+#include <util/fs.h>
 #include <util/proc_barrier.h>
 #include <util/ready_fork.h>
 #include <util/setns.h>
@@ -315,6 +318,23 @@ void close_sources(const captured_sources& sources, int keep = -1) {
     }
 }
 
+// A mount that has been made, for the steps that are mounted inside it.
+struct mounted_step {
+    uenv::mount_entry entry;
+    // the root directory of the mount, opened with O_PATH
+    util::unique_fd root;
+};
+
+// Close the root of every mount in `mounts`, in a forked process that will
+// never return to where `mounts` is owned.
+void close_roots(const std::vector<mounted_step>& mounts) {
+    for (const auto& m : mounts) {
+        if (m.root) {
+            ::close(m.root.get());
+        }
+    }
+}
+
 // sqfs_ll_open(), but from an image that is already open: squashfuse would
 // open it by path, inside the mount namespace that is being built, where an
 // earlier --tmpfs or --bind-mount may hide it.
@@ -352,13 +372,22 @@ util::expected<sqfs_ll*, std::string> sqfs_ll_open_fd(int fd) {
 // Ref: https://github.com/vasi/squashfuse/blob/master/ll_main.c
 //
 // `image` is the open image, one of `sources`, opened before anything was
-// mounted; the daemon closes every other captured source.
+// mounted; the daemon closes every other captured source, and the roots of
+// the mounts in `enclosing`.
+//
+// The image is mounted on the directory that the descriptor `mount_point` is
+// open on (see open_on_host and open_inside), not on the path entry.mount.
+// libfuse takes the mount point as a path, so the daemon makes that directory
+// its working directory and mounts on ".": the one path that names a
+// directory without a walk to it. fuse_daemonize() then moves the daemon to
+// the root directory.
 //
 // Returns the pid of the forked daemon, which is PDEATHSIG-tied to the
 // caller: the caller owns the mount's lifetime.
 util::expected<pid_t, std::string>
 do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
-                 int image, bool fuse_single_threaded) {
+                 const std::vector<mounted_step>& enclosing, int image,
+                 int mount_point, bool fuse_single_threaded) {
     spdlog::trace("do_sqfs_ll_mount");
 
     // the child process starts fuse, and informs this process via a pipe when
@@ -372,8 +401,16 @@ do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
         // do not listen for SIGINT (ctrl+c)
         signal(SIGINT, SIG_IGN);
 
-        // hold no image or bind source other than this daemon's own
+        // hold no image or bind source other than this daemon's own, and no
+        // other mount
         close_sources(sources, image);
+        close_roots(enclosing);
+
+        if (::fchdir(mount_point) != 0) {
+            child_fail(fmt::format("unable to enter the mount point: {}",
+                                   strerror(errno)));
+        }
+        ::close(mount_point);
 
         // setup fuse_args: a dummy program name to make sqfs_ll_open happy,
         // and a read-only mount. On a writable mount the kernel invalidates
@@ -399,9 +436,8 @@ do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
             auto ll = *opened;
             // startup fuse
             sqfs_ll_chan ch;
-            sqfs_err sqfs_ret =
-                sqfs_ll_mount(&ch, entry.mount.c_str(), &args, &sqfs_ll_ops,
-                              sizeof(sqfs_ll_ops), ll);
+            sqfs_err sqfs_ret = sqfs_ll_mount(&ch, ".", &args, &sqfs_ll_ops,
+                                              sizeof(sqfs_ll_ops), ll);
             if (sqfs_ret == SQFS_OK) {
                 if (sqfs_ll_daemonize(true /*foreground*/) != -1) {
                     // setup signal handlers and enter fuse_session_loop
@@ -576,10 +612,134 @@ capture_sources(const mount_job& req) {
     return sources;
 }
 
+// "the --tmpfs /a", for an error message
+std::string describe(const uenv::mount_entry& entry) {
+    const auto destination = uenv::destination_of(entry).string();
+    switch (uenv::kind_of(entry)) {
+    case uenv::mount_kind::sqfs:
+        return fmt::format("the squashfs image {} on {}",
+                           std::get<uenv::mount_pair>(entry).sqfs.string(),
+                           destination);
+    case uenv::mount_kind::bind_mount:
+        return fmt::format("the --bind-mount {}:{}",
+                           std::get<uenv::bindmount_pair>(entry).src.string(),
+                           destination);
+    case uenv::mount_kind::tmpfs:
+        break;
+    }
+    return fmt::format("the --tmpfs {}", destination);
+}
+
+// Open the directory `dst`, a destination on the host: one that is not inside
+// another of the requested mounts. The plan resolved the path on the host, so
+// it is opened as it is.
+util::expected<util::unique_fd, std::string>
+open_on_host(const std::filesystem::path& dst) {
+    util::unique_fd fd{::open(dst.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+    if (!fd) {
+        return util::unexpected(
+            fmt::format("unable to open the mount point {}: {}", dst.string(),
+                        strerror(errno)));
+    }
+    return fd;
+}
+
+// Open the directory `dst`, a destination inside the mount `provider`, which
+// has been mounted.
+//
+// The plan can not see inside an image, a bind mount or a tmpfs before it is
+// mounted, so the part of dst below the provider is only a list of names. It
+// is walked here, from the root of the provider, one name at a time, and no
+// symlink is followed. A symlink is an error: it would take the mount to
+// another directory, which may be outside the provider. For example, with
+//   --bind-mount=/src:/dst --tmpfs=/dst/link
+// where /src/link is a symlink to /other, a tmpfs on the path /dst/link would
+// be mounted on /other.
+//
+// With `create`, a directory that is missing on the way is created. The
+// caller only asks for that inside a --tmpfs.
+util::expected<util::unique_fd, std::string>
+open_inside(const mounted_step& provider, const std::filesystem::path& dst,
+            bool create) {
+    auto path = uenv::destination_of(provider.entry);
+    // the directory that was reached last: none yet, which stands for the
+    // root of the provider
+    util::unique_fd reached;
+    for (const auto& name : dst.lexically_relative(path)) {
+        const int parent = reached ? reached.get() : provider.root.get();
+        path /= name;
+        if (create && ::mkdirat(parent, name.c_str(), 0777) != 0 &&
+            errno != EEXIST) {
+            return util::unexpected(
+                fmt::format("failed to create mount point {}: {}",
+                            path.string(), strerror(errno)));
+        }
+        // one name and O_NOFOLLOW: nothing is followed
+        util::unique_fd next{
+            ::openat(parent, name.c_str(),
+                     O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
+        if (!next) {
+            const int err = errno;
+            struct stat st = {};
+            const bool symlink = ::fstatat(parent, name.c_str(), &st,
+                                           AT_SYMLINK_NOFOLLOW) == 0 &&
+                                 S_ISLNK(st.st_mode);
+            return util::unexpected(fmt::format(
+                "the mount point {} is inside {}, where {} {}", dst.string(),
+                describe(provider.entry), path.string(),
+                symlink ? "is a symlink: a mount point inside another mount "
+                          "can not be reached through a symlink"
+                : err == ENOENT ? "does not exist"
+                                : strerror(err)));
+        }
+        reached = std::move(next);
+    }
+    return reached;
+}
+
+// Mount a new tmpfs on the directory that the descriptor `mount_point` is
+// open on. The new mount API is used, not mount(2), because it takes the
+// mount point as a descriptor.
+util::expected<void, std::string>
+mount_tmpfs_on(int mount_point, std::optional<std::uint64_t> size) {
+    auto error = [](const char* what) {
+        return util::unexpected(fmt::format("{}: {}", what, strerror(errno)));
+    };
+    util::unique_fd fs{::fsopen("tmpfs", FSOPEN_CLOEXEC)};
+    if (!fs) {
+        return error("fsopen");
+    }
+    if (::fsconfig(fs.get(), FSCONFIG_SET_STRING, "mode", "0755", 0) != 0) {
+        return error("fsconfig mode");
+    }
+    if (size && ::fsconfig(fs.get(), FSCONFIG_SET_STRING, "size",
+                           std::to_string(size.value()).c_str(), 0) != 0) {
+        return error("fsconfig size");
+    }
+    if (::fsconfig(fs.get(), FSCONFIG_CMD_CREATE, nullptr, nullptr, 0) != 0) {
+        return error("fsconfig create");
+    }
+    util::unique_fd mnt{::fsmount(fs.get(), FSMOUNT_CLOEXEC,
+                                  MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV)};
+    if (!mnt) {
+        return error("fsmount");
+    }
+    if (::move_mount(mnt.get(), "", mount_point, "",
+                     MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+        return error("move_mount");
+    }
+    return {};
+}
+
 // Mount every step of `sources`, in order: that is the order of the plan, in
 // which a parent destination is always mounted before anything nested under
 // it, whichever flag either came from. Each squashfs image is mounted by its
 // own fuse daemon, PDEATHSIG-tied to this process, whose pid is returned.
+//
+// Every mount is made on a descriptor of its mount point, not on a path. The
+// mount point is opened when its turn comes, in the tree as the earlier
+// mounts have left it (open_on_host, open_inside), so the directory that was
+// opened is the directory that is mounted on.
 //
 // A missing mount point is created just before it is mounted on, if the mount
 // that provides it allows (see uenv::mount_step): only one inside a --tmpfs.
@@ -603,25 +763,43 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
         return util::unexpected(std::move(msg));
     };
 
+    // The mounts made so far that the current step is inside, outermost
+    // first. The last one provides the mount point of the step.
+    std::vector<mounted_step> enclosing;
+
     for (const auto& s : sources) {
         const auto& entry = s.step.entry;
-        const auto& provider = s.step.provider;
-        if (provider &&
-            uenv::kind_of(provider.value()) == uenv::mount_kind::tmpfs) {
-            const auto& dst = uenv::destination_of(entry);
-            std::error_code ec;
-            std::filesystem::create_directories(dst, ec);
-            if (ec) {
-                return fail(fmt::format("failed to create mount point {}: {}",
-                                        dst.string(), ec.message()));
-            }
+        const auto& dst = uenv::destination_of(entry);
+
+        // the steps are sorted by destination, so a mount that this step is
+        // not inside has no later step inside it either
+        while (!enclosing.empty() &&
+               !util::is_child(dst,
+                               uenv::destination_of(enclosing.back().entry))) {
+            enclosing.pop_back();
+        }
+
+        // the directory at dst, as it is now: the mount point before the
+        // mount below is made, and the root of that mount after it
+        auto open_destination = [&enclosing, &dst](bool create) {
+            return enclosing.empty()
+                       ? open_on_host(dst)
+                       : open_inside(enclosing.back(), dst, create);
+        };
+
+        const bool in_tmpfs =
+            !enclosing.empty() &&
+            uenv::kind_of(enclosing.back().entry) == uenv::mount_kind::tmpfs;
+        const auto mount_point = open_destination(in_tmpfs);
+        if (!mount_point) {
+            return fail(mount_point.error());
         }
 
         switch (uenv::kind_of(entry)) {
         case uenv::mount_kind::sqfs: {
-            auto pid =
-                do_sqfs_ll_mount(std::get<uenv::mount_pair>(entry), sources,
-                                 s.source.get(), req.fuse_single_threaded);
+            auto pid = do_sqfs_ll_mount(
+                std::get<uenv::mount_pair>(entry), sources, enclosing,
+                s.source.get(), mount_point->get(), req.fuse_single_threaded);
             if (!pid) {
                 return fail(pid.error());
             }
@@ -632,8 +810,9 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
             const auto& bind = std::get<uenv::bindmount_pair>(entry);
             spdlog::trace("move_mount({}, {})", bind.src.string(),
                           bind.dst.string());
-            if (::move_mount(s.source.get(), "", AT_FDCWD, bind.dst.c_str(),
-                             MOVE_MOUNT_F_EMPTY_PATH) != 0) {
+            if (::move_mount(s.source.get(), "", mount_point->get(), "",
+                             MOVE_MOUNT_F_EMPTY_PATH |
+                                 MOVE_MOUNT_T_EMPTY_PATH) != 0) {
                 return fail(fmt::format("bind mount {} at {} failed: {}",
                                         bind.src.string(), bind.dst.string(),
                                         strerror(errno)));
@@ -642,13 +821,20 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
         }
         case uenv::mount_kind::tmpfs: {
             const auto& tmpfs = std::get<uenv::tmpfs_mount>(entry);
-            if (auto r = uenv::mount_tmpfs(tmpfs.mount, tmpfs.size); !r) {
+            spdlog::trace("tmpfs on {}", tmpfs.mount.string());
+            if (auto r = mount_tmpfs_on(mount_point->get(), tmpfs.size); !r) {
                 return fail(fmt::format("tmpfs mount at {} failed: {}",
                                         tmpfs.mount.string(), r.error()));
             }
             break;
         }
         }
+
+        auto root = open_destination(false);
+        if (!root) {
+            return fail(root.error());
+        }
+        enclosing.push_back({.entry = entry, .root = std::move(root.value())});
     }
 
     return daemons;

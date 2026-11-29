@@ -793,6 +793,99 @@ hello app"
     assert_success
 }
 
+# A mount point inside another requested mount is opened when its turn comes,
+# without following a symlink: the mount would otherwise land on the target of
+# the symlink, which can be outside the mount that it was written inside.
+@test "a mount point inside a --bind-mount can not be reached through a symlink" {
+    require_fuse_backend
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/bindsrc/real $TMP/other/sub $TMP/dst
+    ln -s ../other $TMP/bindsrc/link
+
+    # the mount point is the symlink, for a --tmpfs and for an image
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --tmpfs=$TMP/dst/link \
+        -- touch $TMP/dst/link/leaked
+    assert_failure
+    assert_output --partial "$TMP/dst/link is a symlink"
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --sqfs=$SQFS:$TMP/dst/link -- true
+    assert_failure
+    assert_output --partial "$TMP/dst/link is a symlink"
+
+    # the symlink is on the way to the mount point
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --tmpfs=$TMP/dst/link/sub \
+        -- touch $TMP/dst/link/sub/leaked
+    assert_failure
+    assert_output --partial "$TMP/dst/link is a symlink"
+
+    # nothing was mounted on the target of the symlink, or written to it
+    [ -z "$(ls -A $TMP/other/sub)" ]
+    [ "$(ls -A $TMP/other)" = "sub" ]
+
+    # a directory of the bind source is a mount point as before
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --sqfs=$SQFS:$TMP/dst/real \
+        -- test -d $TMP/dst/real/meta
+    assert_success
+}
+
+@test "a mount point inside a squashfs image can not be reached through a symlink" {
+    require_fuse_backend
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
+    mkdir -p $TMP/tree/real $TMP/other $TMP/mnt $TMP/bindsrc
+    ln -s $TMP/other $TMP/tree/link
+    touch $TMP/bindsrc/from-src
+    mksquashfs $TMP/tree $TMP/links.squashfs -quiet -no-progress > /dev/null
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --bind-mount=$TMP/bindsrc:$TMP/mnt/link \
+        -- true
+    assert_failure
+    assert_output --partial "$TMP/mnt/link is a symlink"
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --tmpfs=$TMP/mnt/link \
+        -- touch $TMP/mnt/link/leaked
+    assert_failure
+    assert_output --partial "$TMP/mnt/link is a symlink"
+    [ -z "$(ls -A $TMP/other)" ]
+
+    # a directory in the image is a mount point, and one that is missing is
+    # not created
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --bind-mount=$TMP/bindsrc:$TMP/mnt/real \
+        -- test -e $TMP/mnt/real/from-src
+    assert_success
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --tmpfs=$TMP/mnt/absent -- true
+    assert_failure
+    assert_output --partial "$TMP/mnt/absent does not exist"
+}
+
+@test "--tmpfs with a size is a tmpfs of that size, mode 755, nosuid and nodev" {
+    require_fuse_backend
+    mkdir -p $TMP/t
+
+    run squashfs-mount --tmpfs=$TMP/t:1048576 \
+        -- sh -c "df -B1 --output=size $TMP/t | tail -n1; stat -c %a $TMP/t; findmnt -n -o OPTIONS $TMP/t"
+    assert_success
+    assert_line --index 0 --regexp '^ *1048576$'
+    assert_line --index 1 "755"
+    assert_line --index 2 --partial "nosuid"
+    assert_line --index 2 --partial "nodev"
+}
+
+# every mount point is created and opened below the root of the tmpfs, one
+# level at a time, whatever kind of mount goes on it
+@test "mount points several levels deep in a --tmpfs are created for every kind of mount" {
+    require_fuse_backend
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/t $TMP/bindsrc
+    touch $TMP/bindsrc/from-src
+
+    run squashfs-mount \
+        --tmpfs=$TMP/t,$TMP/t/a/b/tmp \
+        --sqfs=$SQFS:$TMP/t/a/b/image \
+        --bind-mount=$TMP/bindsrc:$TMP/t/a/c/bind \
+        -- sh -c "test -d $TMP/t/a/b/image/meta && test -e $TMP/t/a/c/bind/from-src && touch $TMP/t/a/b/tmp/file"
+    assert_success
+    # none of it on the host
+    [ -z "$(ls -A $TMP/t)" ]
+}
+
 # The stackinator build sandbox:
 #   squashfs-mount --bind-mount /dev/shm/store:/user-environment --tmpfs ~ -- <build>
 # what the build writes to /user-environment must outlive the sandbox, in the

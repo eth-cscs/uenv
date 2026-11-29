@@ -191,10 +191,6 @@ util::expected<void, std::string> mount(std::optional<std::string> source,
                                         unsigned long mountflags,
                                         const void* nullable_data);
 
-/// create a tmpfs
-util::expected<void, std::string>
-mount_tmpfs(std::filesystem::path dst, std::optional<std::uint64_t> size);
-
 } // namespace uenv
 
 template <> class fmt::formatter<uenv::mount_pair> {

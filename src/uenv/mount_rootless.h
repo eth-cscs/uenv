@@ -29,7 +29,9 @@ namespace rootless {
 // `plan` (see uenv::mount_plan::create()) gives what to mount and the order to
 // mount it in: a parent is always mounted before anything nested under it. A
 // bind mount's source is always the host's directory, never another of the
-// requested mounts.
+// requested mounts. Every mount is made on a descriptor of its mount point: a
+// mount point inside another of the requested mounts is an error if it is a
+// symlink, or is reached through one.
 util::expected<void, std::string>
 mount_and_join_ns(const std::string& tag, int ntasks,
                   const uenv::mount_plan& plan, bool fuse_single_threaded,
