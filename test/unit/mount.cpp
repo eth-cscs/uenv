@@ -349,8 +349,8 @@ TEST_CASE("plan_from_entries", "[mount]") {
         auto plan =
             uenv::impl::plan_from_entries(entries({}, bind_mounts, tmpfs));
         REQUIRE(!plan);
-        REQUIRE(plan.error() == "the destination /same is used by more than "
-                                "one --sqfs/--bind-mount/--tmpfs");
+        REQUIRE(plan.error() ==
+                "/same is the destination of more than one mount");
     }
 
     // an identical destination used twice by the same kind of mount is also
@@ -944,8 +944,9 @@ TEST_CASE("mount_plan::create: order and duplicates", "[mount]") {
     {
         auto plan = plan_mounts({}, host + ":" + dir + "/a", dir + "/a/");
         REQUIRE(!plan);
-        REQUIRE_THAT(plan.error(), Catch::Matchers::ContainsSubstring(
-                                       "is used by more than one"));
+        REQUIRE_THAT(plan.error(),
+                     Catch::Matchers::ContainsSubstring(
+                         "is the destination of more than one mount"));
     }
 
     // "." and ".." components: "<base>/a/./b" and "<base>/a/b" are the same
@@ -1160,8 +1161,7 @@ TEST_CASE("check_mount_points", "[mount]") {
             {{missing, missing}}, {});
         REQUIRE(!r);
         REQUIRE(r.error() ==
-                fmt::format("the destination {} is used by more than one "
-                            "--sqfs/--bind-mount/--tmpfs",
+                fmt::format("{} is the destination of more than one mount",
                             missing.string()));
     }
 

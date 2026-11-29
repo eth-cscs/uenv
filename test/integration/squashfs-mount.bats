@@ -145,7 +145,7 @@ $my_uid"
     SQFS_PATH=$SQFS_LIB/apptool/standalone
 
     run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment -- true
-    assert_output --partial "the destination /user-environment is used by more than one --sqfs"
+    assert_output --partial "/user-environment is the destination of more than one mount"
     assert_failure
 }
 
@@ -393,7 +393,7 @@ hello app"
         --tmpfs=$TMP/order-mount \
         -- true
     assert_failure
-    assert_output --partial "more than one --sqfs/--bind-mount/--tmpfs"
+    assert_output --partial "is the destination of more than one mount"
 
     # same error regardless of flag order
     run squashfs-mount \
@@ -401,7 +401,7 @@ hello app"
         --bind-mount=$TMP/bindsrc:$TMP/order-mount \
         -- true
     assert_failure
-    assert_output --partial "more than one --sqfs/--bind-mount/--tmpfs"
+    assert_output --partial "is the destination of more than one mount"
 }
 
 @test "a --bind-mount nested under a --tmpfs is visible on top of it, regardless of flag order" {
@@ -608,7 +608,7 @@ hello app"
         --bind-mount=$TMP/bindsrc:$TMP/dup \
         -- true
     assert_failure
-    assert_output --partial "more than one --sqfs/--bind-mount/--tmpfs"
+    assert_output --partial "is the destination of more than one mount"
 }
 
 @test "a '.' or '..' component does not hide a duplicate destination" {
@@ -620,7 +620,7 @@ hello app"
         --bind-mount=$TMP/bindsrc:$TMP/other/../dup \
         -- true
     assert_failure
-    assert_output --partial "more than one --sqfs/--bind-mount/--tmpfs"
+    assert_output --partial "is the destination of more than one mount"
 }
 
 @test "a '..' component does not break the parent-before-child order" {
@@ -661,7 +661,7 @@ hello app"
         --bind-mount=$TMP/bindsrc:$TMP/cwd/rel \
         -- true
     assert_failure
-    assert_output --partial "more than one --sqfs/--bind-mount/--tmpfs"
+    assert_output --partial "is the destination of more than one mount"
 }
 
 @test "a symlinked spelling does not hide a duplicate destination" {
@@ -675,7 +675,7 @@ hello app"
         --tmpfs=$TMP/real/mnt \
         -- true
     assert_failure
-    assert_output --partial "more than one --sqfs/--bind-mount/--tmpfs"
+    assert_output --partial "is the destination of more than one mount"
 }
 
 # A --tmpfs is empty and always writable: a mount point nested in it does not

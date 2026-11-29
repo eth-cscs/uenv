@@ -386,8 +386,7 @@ impl::plan_from_entries(std::vector<mount_entry> entries) {
         });
     if (duplicate != sorted.end()) {
         return util::unexpected{
-            fmt::format("the destination {} is used by more than one --sqfs/"
-                        "--bind-mount/--tmpfs",
+            fmt::format("{} is the destination of more than one mount",
                         destination_of(duplicate->item).string())};
     }
 
