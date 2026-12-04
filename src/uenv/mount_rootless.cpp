@@ -1,8 +1,12 @@
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <err.h>
@@ -11,9 +15,11 @@
 #include <stddef.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <fmt/format.h>
+#include <fmt/std.h>
 extern "C" {
 #include <squashfuse/ll.h>
 }
@@ -28,6 +34,7 @@ extern "C" {
 #include <util/ready_fork.h>
 #include <util/setns.h>
 #include <util/shell.h>
+#include <util/unique_fd.h>
 
 namespace {
 util::expected<int, std::string>
@@ -224,14 +231,53 @@ util::expected<void, std::string> lock_down(const bool dumps_allowed) {
     _exit(1);
 }
 
+namespace {
+
+// The image is read-only, so directory handles carry no state worth a round
+// trip. If the kernel supports it, answer OPENDIR with ENOSYS: the kernel then
+// stops sending OPENDIR/RELEASEDIR altogether and caches readdir results as if
+// opendir had returned FOPEN_KEEP_CACHE | FOPEN_CACHE_DIR. Otherwise reply to
+// OPENDIR with those flags and no handle. RELEASEDIR then has nothing to
+// free, so it is left to libfuse, which replies with success.
+
+// Set by init and read by opendir, which the session loop runs on other
+// threads.
+std::atomic<bool> no_opendir{false};
+
+void uenv_ll_op_init(void*, struct fuse_conn_info* conn) {
+    no_opendir = conn->capable & FUSE_CAP_NO_OPENDIR_SUPPORT;
+}
+
+void uenv_ll_op_opendir(fuse_req_t req, fuse_ino_t, struct fuse_file_info* fi) {
+    if (no_opendir) {
+        fuse_reply_err(req, ENOSYS);
+        return;
+    }
+    fi->cache_readdir = 1;
+    fi->keep_cache = 1;
+    fuse_reply_open(req, fi);
+}
+
+void uenv_ll_op_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off,
+                        struct fuse_file_info* fi) {
+    // no handle from opendir: look up the inode for this request.
+    // sqfs_ll_op_readdir replies before returning, so a stack handle is fine.
+    sqfs_ll_i lli;
+    if (sqfs_ll_iget(req, &lli, ino) != SQFS_OK) {
+        return; // sqfs_ll_iget already replied ENOENT
+    }
+    fi->fh = (intptr_t)&lli;
+    sqfs_ll_op_readdir(req, ino, size, off, fi);
+}
+
 fuse_lowlevel_ops make_fuse_lowlevel_options() {
     fuse_lowlevel_ops options;
     memset(&options, 0, sizeof(fuse_lowlevel_ops));
 
+    options.init = uenv_ll_op_init;
     options.getattr = sqfs_ll_op_getattr;
-    options.opendir = sqfs_ll_op_opendir;
-    options.releasedir = sqfs_ll_op_releasedir;
-    options.readdir = sqfs_ll_op_readdir;
+    options.opendir = uenv_ll_op_opendir;
+    options.readdir = uenv_ll_op_readdir;
     options.lookup = sqfs_ll_op_lookup;
     options.open = sqfs_ll_op_open;
     options.create = sqfs_ll_op_create;
@@ -246,15 +292,83 @@ fuse_lowlevel_ops make_fuse_lowlevel_options() {
     return options;
 }
 
+} // namespace
+
+// One step of the plan, with the source of its mount taken from the host
+// before anything is mounted (see capture_sources): a squashfs image and a
+// --bind-mount source always refer to the host, never to another of the
+// requested mounts.
+struct captured_step {
+    uenv::mount_step step;
+    // the open image of a --sqfs entry, or a detached copy of the source of
+    // a --bind-mount entry. A --tmpfs entry has no source.
+    util::unique_fd source;
+};
+
+// every step of a plan, in the order to mount them
+using captured_sources = std::vector<captured_step>;
+
+// Close every fd in `sources` but `keep`, in a forked process that will never
+// return to where `sources` is owned (its unique_fds are not destroyed there).
+void close_sources(const captured_sources& sources, int keep = -1) {
+    for (const auto& s : sources) {
+        if (s.source && s.source.get() != keep) {
+            ::close(s.source.get());
+        }
+    }
+}
+
+// sqfs_ll_open(), but from an image that is already open: squashfuse would
+// open it by path, inside the mount namespace that is being built, where an
+// earlier --tmpfs or --bind-mount may hide it.
+util::expected<sqfs_ll*, std::string> sqfs_ll_open_fd(int fd) {
+    auto ll = static_cast<sqfs_ll*>(calloc(1, sizeof(sqfs_ll)));
+    if (ll == nullptr) {
+        return util::unexpected("unable to allocate memory");
+    }
+    // sqfs_init cleans up after itself on error
+    if (auto err = sqfs_init(&ll->fs, fd, 0); err != SQFS_OK) {
+        free(ll);
+        switch (err) {
+        case SQFS_BADFORMAT:
+            return util::unexpected("not a squashfs image");
+        case SQFS_BADVERSION:
+            return util::unexpected("unsupported squashfs version");
+        case SQFS_BADCOMP:
+            return util::unexpected("unsupported squashfs compression");
+        default:
+            return util::unexpected(
+                fmt::format("unable to read the image: {}", strerror(errno)));
+        }
+    }
+    if (sqfs_ll_init(ll) != SQFS_OK) {
+        sqfs_destroy(&ll->fs);
+        free(ll);
+        return util::unexpected("unable to initialise the file system");
+    }
+    return ll;
+}
+
 // Mount a squashfs image in the background (forked process), unmount the image
 // when the parent process exits (shell is closed).
 // Adapted from `squashfuse_ll` written by Dave Vasilevsky <dave@vasilevsky.ca>
 // Ref: https://github.com/vasi/squashfuse/blob/master/ll_main.c
 //
+// `image` is the open image, one of `sources`, opened before anything was
+// mounted; the daemon closes every other captured source.
+//
+// The image is mounted on the directory that the descriptor `mount_point` is
+// open on (see uenv::open_mount_point), not on the path entry.mount.
+// libfuse takes the mount point as a path, so the daemon makes that directory
+// its working directory and mounts on ".": the one path that names a
+// directory without a walk to it. fuse_daemonize() then moves the daemon to
+// the root directory.
+//
 // Returns the pid of the forked daemon, which is PDEATHSIG-tied to the
 // caller: the caller owns the mount's lifetime.
-util::expected<pid_t, std::string> do_sqfs_ll_mount(const mount_pair& entry,
-                                                    bool fuse_single_threaded) {
+util::expected<pid_t, std::string>
+do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
+                 int image, int mount_point, bool fuse_single_threaded) {
     spdlog::trace("do_sqfs_ll_mount");
 
     // the child process starts fuse, and informs this process via a pipe when
@@ -268,43 +382,41 @@ util::expected<pid_t, std::string> do_sqfs_ll_mount(const mount_pair& entry,
         // do not listen for SIGINT (ctrl+c)
         signal(SIGINT, SIG_IGN);
 
-        // setup dummy fuse_args to make sqfs_ll_open happy
+        // hold no image or bind source other than this daemon's own
+        close_sources(sources, image);
+
+        if (::fchdir(mount_point) != 0) {
+            child_fail(fmt::format("unable to enter the mount point: {}",
+                                   strerror(errno)));
+        }
+        ::close(mount_point);
+
+        // setup fuse_args: a dummy program name to make sqfs_ll_open happy,
+        // and a read-only mount. On a writable mount the kernel invalidates
+        // an inode's cached atime after every READ and READDIR, so the next
+        // stat of that inode costs a GETATTR; a read-only mount keeps the
+        // cached attributes valid.
         std::string dummy{"dummy"};
-        std::vector<char*> dummy_args{const_cast<char*>(dummy.c_str()),
-                                      nullptr};
-        fuse_args args{.argc = 1, .argv = dummy_args.data(), .allocated = 0};
+        std::string read_only{"-oro"};
+        std::vector<char*> fuse_argv{const_cast<char*>(dummy.c_str()),
+                                     const_cast<char*>(read_only.c_str()),
+                                     nullptr};
+        fuse_args args{.argc = 2, .argv = fuse_argv.data(), .allocated = 0};
 
         // define squashfs file system operations
         auto sqfs_ll_ops = make_fuse_lowlevel_options();
 
-        // fuse_daemonize() will unconditionally clobber fds 0-2.
-        // If we get one of these file descriptors in sqfs_ll_open,
-        // we're going to have a bad time. Just make sure that all
-        // these fds are open before opening the image file, that way
-        // we must get a different fd.
-        while (true) {
-            int fd = open("/dev/null", O_RDONLY);
-            if (fd == -1) {
-                // Can't open /dev/null, how bizarre! However,
-                // fuse_deamonize won't clobber fds if it can't
-                // open /dev/null either, so we ought to be OK.
-                break;
-            }
-            if (fd > 2) {
-                // fds 0-2 are now guaranteed to be open.
-                close(fd);
-                break;
-            }
-        }
-
-        if (auto ll = sqfs_ll_open(entry.sqfs.c_str(), 0); ll == nullptr) {
-            child_fail("sqfs_ll_open_failed");
+        // fuse_daemonize() unconditionally clobbers fds 0-2: the image was
+        // opened at a descriptor above them (see capture_sources)
+        auto opened = sqfs_ll_open_fd(image);
+        if (!opened) {
+            child_fail(opened.error());
         } else {
+            auto ll = *opened;
             // startup fuse
             sqfs_ll_chan ch;
-            sqfs_err sqfs_ret =
-                sqfs_ll_mount(&ch, entry.mount.c_str(), &args, &sqfs_ll_ops,
-                              sizeof(sqfs_ll_ops), ll);
+            sqfs_err sqfs_ret = sqfs_ll_mount(&ch, ".", &args, &sqfs_ll_ops,
+                                              sizeof(sqfs_ll_ops), ll);
             if (sqfs_ret == SQFS_OK) {
                 if (sqfs_ll_daemonize(true /*foreground*/) != -1) {
                     // setup signal handlers and enter fuse_session_loop
@@ -392,11 +504,284 @@ util::expected<pid_t, std::string> do_sqfs_ll_mount(const mount_pair& entry,
     return pid;
 }
 
-// Fork one squashfuse daemon per image, report readiness to the task that
-// forked this process, then sleep until killed.
-[[noreturn]] void supervisor_main(util::ready_fork& rf,
-                                  const uenv::mount_list& mounts,
-                                  bool fuse_single_threaded) {
+// What to mount (the entries of the plan, in the order it gives) and how.
+struct mount_job {
+    const uenv::mount_plan& plan;
+    bool fuse_single_threaded;
+};
+
+// Open a squashfs image, so that a --tmpfs or --bind-mount that is mounted
+// before it can not hide it from the fuse daemon.
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::mount_pair& m) {
+    // checked on the descriptor that the fuse daemon reads, and opened
+    // without blocking if the path names a FIFO
+    auto image = uenv::open_squashfs(m.sqfs);
+    if (!image) {
+        return util::unexpected(
+            fmt::format("unable to open the squashfs image {}: {}",
+                        m.sqfs.string(), image.error()));
+    }
+    util::unique_fd fd = std::move(image.value());
+    // keep it clear of fds 0-2, which fuse_daemonize() clobbers
+    if (fd.get() <= STDERR_FILENO) {
+        fd.reset(::fcntl(fd.get(), F_DUPFD_CLOEXEC, STDERR_FILENO + 1));
+        if (fd.get() < 0) {
+            return util::unexpected(
+                fmt::format("unable to open the squashfs image {}: {}",
+                            m.sqfs.string(), strerror(errno)));
+        }
+    }
+    return fd;
+}
+
+// Make a detached, recursive copy of a --bind-mount source: the host's
+// directory with its host submounts, but without any --sqfs, --tmpfs or
+// --bind-mount. The copy is made nosuid, recursively.
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::bindmount_pair& b) {
+    // AT_RECURSIVE: a mount inherited from the parent namespace is locked
+    // to its submounts, and can only be copied together with them
+    util::unique_fd fd(
+        ::open_tree(AT_FDCWD, b.src.c_str(),
+                    OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE));
+    if (fd.get() < 0) {
+        const int err = errno;
+        return util::unexpected(fmt::format(
+            "unable to copy the bind-mount source {}: {}{}", b.src.string(),
+            strerror(err),
+            err == ENOSYS ? " (open_tree needs Linux 5.2 or later)" : ""));
+    }
+    mount_attr attr{};
+    attr.attr_set = MOUNT_ATTR_NOSUID;
+    if (::mount_setattr(fd.get(), "", AT_EMPTY_PATH | AT_RECURSIVE, &attr,
+                        sizeof(attr)) != 0) {
+        const int err = errno;
+        return util::unexpected(fmt::format(
+            "unable to make the bind-mount source {} nosuid: {}{}",
+            b.src.string(), strerror(err),
+            err == ENOSYS ? " (mount_setattr needs Linux 5.12 or later)" : ""));
+    }
+    return fd;
+}
+
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::image_stack& s) {
+    return util::unexpected(
+        fmt::format("more than one squashfs image at {} is not supported by "
+                    "the fuse mount backend",
+                    s.mount.string()));
+}
+
+// a tmpfs has no source
+util::expected<util::unique_fd, std::string>
+capture_source(const uenv::tmpfs_mount&) {
+    return util::unique_fd{};
+}
+
+// Take the source of every step of `req.plan` from the host, as it was before
+// anything was mounted, for apply_mounts() (see the capture_source functions
+// above). So this must be called after unshare_mount_map_root() and before
+// any mount. Inside the user namespace this process has no more access to the
+// host's files than the calling user.
+util::expected<captured_sources, std::string>
+capture_sources(const mount_job& req) {
+    captured_sources sources;
+    for (const auto& step : req.plan.steps()) {
+        auto source =
+            std::visit([](const auto& entry) { return capture_source(entry); },
+                       step.entry);
+        if (!source) {
+            return util::unexpected(source.error());
+        }
+        sources.push_back({.step = step, .source = std::move(source.value())});
+    }
+    return sources;
+}
+
+// Create the directory `path`, relative to the directory `root`, and the
+// directories that are missing on the way to it.
+util::expected<void, std::string>
+create_directories_at(int root, const std::filesystem::path& path) {
+    std::filesystem::path partial;
+    for (const auto& name : path) {
+        partial /= name;
+        if (::mkdirat(root, partial.c_str(), 0777) != 0 && errno != EEXIST) {
+            return util::unexpected(fmt::format(
+                "create {}: {}", partial.string(), strerror(errno)));
+        }
+    }
+    return {};
+}
+
+// Mount a new tmpfs on the directory that the descriptor `mount_point` is
+// open on. The new mount API is used, not mount(2), because it takes the
+// mount point as a descriptor.
+//
+// `directories` are created in the tmpfs, which is otherwise empty. They are
+// relative to its root. This is done before the tmpfs is attached to the
+// mount point: no path leads to it yet, and nothing can be created elsewhere.
+util::expected<void, std::string>
+mount_tmpfs_on(int mount_point, std::optional<std::uint64_t> size,
+               const std::vector<std::filesystem::path>& directories) {
+    auto error = [](const char* what) {
+        return util::unexpected(fmt::format("{}: {}", what, strerror(errno)));
+    };
+    util::unique_fd fs{::fsopen("tmpfs", FSOPEN_CLOEXEC)};
+    if (!fs) {
+        return error("fsopen");
+    }
+    if (::fsconfig(fs.get(), FSCONFIG_SET_STRING, "mode", "0755", 0) != 0) {
+        return error("fsconfig mode");
+    }
+    if (size && ::fsconfig(fs.get(), FSCONFIG_SET_STRING, "size",
+                           std::to_string(size.value()).c_str(), 0) != 0) {
+        return error("fsconfig size");
+    }
+    if (::fsconfig(fs.get(), FSCONFIG_CMD_CREATE, nullptr, nullptr, 0) != 0) {
+        return error("fsconfig create");
+    }
+    util::unique_fd mnt{::fsmount(fs.get(), FSMOUNT_CLOEXEC,
+                                  MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV)};
+    if (!mnt) {
+        return error("fsmount");
+    }
+    for (const auto& d : directories) {
+        if (auto r = create_directories_at(mnt.get(), d); !r) {
+            return r;
+        }
+    }
+    if (::move_mount(mnt.get(), "", mount_point, "",
+                     MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+        return error("move_mount");
+    }
+    return {};
+}
+
+// The mount points in `plan` that are inside another requested mount: the
+// destination of that mount, with the mount points it provides, relative to it.
+std::map<std::filesystem::path, std::vector<std::filesystem::path>>
+provided_mount_points(const uenv::mount_plan& plan) {
+    std::map<std::filesystem::path, std::vector<std::filesystem::path>> result;
+    for (const auto& step : plan.steps()) {
+        if (step.provider) {
+            const auto& outer = uenv::destination_of(step.provider.value());
+            result[outer].push_back(
+                uenv::destination_of(step.entry).lexically_relative(outer));
+        }
+    }
+    return result;
+}
+
+// Mount every step of `sources`, in order: that is the order of the plan, in
+// which a parent destination is always mounted before anything nested under
+// it, whichever flag either came from. Each squashfs image is mounted by its
+// own fuse daemon, PDEATHSIG-tied to this process, whose pid is returned.
+//
+// Every mount is made on a descriptor of its mount point, not on a path. The
+// mount point is opened when its turn comes, in the tree as the earlier
+// mounts have left it (uenv::open_mount_point), so the directory that was
+// checked is the directory that is mounted on.
+//
+// A mount point inside a --tmpfs is created together with the tmpfs. One on
+// the host, inside a squashfs image or inside a --bind-mount is never created:
+// it must already exist on the host, in the image, or in the bind mount's
+// source.
+//
+// Every image and bind source is the one in `sources` (see capture_sources),
+// taken from the host before anything was mounted.
+//
+// On failure the daemons started so far are killed: whoever waits on the
+// caller's readiness (see supervisor_main) would otherwise wait on them too.
+util::expected<std::vector<pid_t>, std::string>
+apply_mounts(const mount_job& req, const captured_sources& sources) {
+    std::vector<pid_t> daemons;
+    auto fail = [&daemons](std::string msg)
+        -> util::expected<std::vector<pid_t>, std::string> {
+        for (auto pid : daemons) {
+            ::kill(pid, SIGKILL);
+        }
+        return util::unexpected(std::move(msg));
+    };
+
+    auto provided = provided_mount_points(req.plan);
+    std::vector<uenv::made_mount> made;
+
+    for (const auto& s : sources) {
+        const auto& entry = s.step.entry;
+        const auto& dst = uenv::destination_of(entry);
+
+        const auto mount_point = uenv::open_mount_point(dst);
+        if (!mount_point) {
+            // the path can be a directory on the host and still be missing
+            // inside the mount that covers it
+            const auto& provider = s.step.provider;
+            return fail(
+                provider
+                    ? fmt::format(
+                          "{} (inside the mount on {})", mount_point.error(),
+                          uenv::destination_of(provider.value()).string())
+                    : mount_point.error());
+        }
+
+        switch (uenv::kind_of(entry)) {
+        case uenv::mount_kind::sqfs: {
+            auto pid = do_sqfs_ll_mount(
+                std::get<uenv::mount_pair>(entry), sources, s.source.get(),
+                mount_point->get(), req.fuse_single_threaded);
+            if (!pid) {
+                return fail(pid.error());
+            }
+            daemons.push_back(*pid);
+            break;
+        }
+        case uenv::mount_kind::sqfs_stack:
+            // refused by capture_source
+            return fail(
+                fmt::format("unable to stack images at {}", dst.string()));
+        case uenv::mount_kind::bind_mount: {
+            const auto& bind = std::get<uenv::bindmount_pair>(entry);
+            spdlog::trace("move_mount({}, {})", bind.src.string(),
+                          bind.dst.string());
+            if (::move_mount(s.source.get(), "", mount_point->get(), "",
+                             MOVE_MOUNT_F_EMPTY_PATH |
+                                 MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+                return fail(fmt::format("bind mount {} at {} failed: {}",
+                                        bind.src.string(), bind.dst.string(),
+                                        strerror(errno)));
+            }
+            break;
+        }
+        case uenv::mount_kind::tmpfs: {
+            const auto& tmpfs = std::get<uenv::tmpfs_mount>(entry);
+            spdlog::trace("tmpfs on {}", tmpfs.mount.string());
+            if (auto r = mount_tmpfs_on(mount_point->get(), tmpfs.size,
+                                        provided[dst]);
+                !r) {
+                return fail(fmt::format("tmpfs mount at {} failed: {}",
+                                        tmpfs.mount.string(), r.error()));
+            }
+            break;
+        }
+        }
+
+        auto m = uenv::record_mount(dst);
+        if (!m) {
+            return fail(m.error());
+        }
+        made.push_back(std::move(m.value()));
+    }
+
+    if (auto r = uenv::check_visible(made); !r) {
+        return fail(r.error());
+    }
+    return daemons;
+}
+
+// Mount everything in `req` (forking one squashfuse daemon per image), report
+// readiness to the task that forked this process, then sleep until killed.
+[[noreturn]] void supervisor_main(util::ready_fork& rf, const mount_job& req,
+                                  const captured_sources& sources) {
     // Deliberately no PR_SET_PDEATHSIG: this process must outlive the task
     // that forked it, which goes on to exec the user's command.
     //
@@ -414,27 +799,25 @@ util::expected<pid_t, std::string> do_sqfs_ll_mount(const mount_pair& entry,
     signal(SIGTERM, SIG_IGN);
     signal(SIGHUP, SIG_IGN);
 
-    std::vector<pid_t> daemons;
+    auto daemons = apply_mounts(req, sources);
+    if (!daemons) {
+        child_fail(daemons.error());
+    }
+    // every bind source is attached and every daemon has its own image fd:
+    // this process, which lives as long as the step, needs none of them
+    close_sources(sources);
     auto abandon = [&daemons](const std::string& msg) {
         // the daemons hold a copy of rf's write end: leaving them running
         // would keep the task blocked in wait_ready() instead of seeing
         // this failure.
-        for (auto pid : daemons) {
+        for (auto pid : *daemons) {
             ::kill(pid, SIGKILL);
         }
         child_fail(msg);
     };
 
-    for (auto& entry : mounts) {
-        auto pid = do_sqfs_ll_mount(entry, fuse_single_threaded);
-        if (!pid) {
-            abandon(pid.error());
-        }
-        daemons.push_back(*pid);
-    }
-
     spdlog::info("mount supervisor {} owns {} mount(s) in cgroup {}", getpid(),
-                 daemons.size(), util::current_cgroup().value_or("<unknown>"));
+                 daemons->size(), util::current_cgroup().value_or("<unknown>"));
 
     // Point fds 0-2 at /dev/null: this process outlives the task that forked
     // it, and holding that task's stdout/stderr pipes open would stall
@@ -461,11 +844,9 @@ util::expected<pid_t, std::string> do_sqfs_ll_mount(const mount_pair& entry,
 // image mounted. Must be called after unshare_mount_map_root(), so that the
 // supervisor and its daemons live in the namespaces the mounts belong to.
 util::expected<void, std::string>
-fork_mount_supervisor(const uenv::mount_list& mounts,
-                      bool fuse_single_threaded) {
-    auto pid = util::fork_and_wait_ready([&](util::ready_fork& rf) {
-        supervisor_main(rf, mounts, fuse_single_threaded);
-    });
+fork_mount_supervisor(const mount_job& req, const captured_sources& sources) {
+    auto pid = util::fork_and_wait_ready(
+        [&](util::ready_fork& rf) { supervisor_main(rf, req, sources); });
     if (!pid) {
         return util::unexpected(
             fmt::format("mount supervisor failed: {}", pid.error()));
@@ -474,22 +855,24 @@ fork_mount_supervisor(const uenv::mount_list& mounts,
     return {};
 }
 
-util::expected<void, std::string>
-unshare_and_mount(const uenv::mount_list& mounts, bool fuse_single_threaded) {
+util::expected<void, std::string> unshare_and_mount(const mount_job& req) {
     if (auto r = unshare_mount_map_root(); !r) {
         return r;
     }
-    for (auto& entry : mounts) {
-        if (auto r = do_sqfs_ll_mount(entry, fuse_single_threaded); !r) {
-            return util::unexpected(r.error());
-        }
+    // open fd to sqfs, open_tree for bind-mounts
+    auto sources = capture_sources(req);
+    if (!sources) {
+        return util::unexpected(sources.error());
+    }
+    if (auto r = apply_mounts(req, *sources); !r) {
+        return util::unexpected(r.error());
     }
     return {};
 }
 
 util::expected<void, std::string>
 mount_and_join_ns(const std::string& tag, int ntasks,
-                  const uenv::mount_list& mounts, bool fuse_single_threaded,
+                  const uenv::mount_plan& plan, bool fuse_single_threaded,
                   uid_t uid, gid_t gid) {
     // capture the caller's dumpable state before unshare_and_mount forces it
     // on, so that lock_down can restore it once the mounts are ready.
@@ -503,9 +886,12 @@ mount_and_join_ns(const std::string& tag, int ntasks,
     }
     const bool dumps_allowed = dumpable != 0;
 
+    const mount_job req{.plan = plan,
+                        .fuse_single_threaded = fuse_single_threaded};
+
     if (ntasks == 1) {
         // no peers to join, just mount and drop privileges
-        if (auto r = unshare_and_mount(mounts, fuse_single_threaded); !r) {
+        if (auto r = unshare_and_mount(req); !r) {
             return r;
         }
         if (auto r = map_effective_user(uid, gid); !r) {
@@ -523,22 +909,29 @@ mount_and_join_ns(const std::string& tag, int ntasks,
         if (auto r = unshare_mount_map_root(); !r) {
             return r;
         }
+        auto sources = capture_sources(req);
+        if (!sources) {
+            return util::unexpected(sources.error());
+        }
 
         // A supervisor process owns the mounts, not this process: this
         // process execs the user's command, and the leader is an arbitrary
         // rank, so tying the daemons here would take the mount away from
         // every other rank on the node when that one rank's command returns.
-        if (!daemon_process_will_cleanup()) {
+        if (req.plan.images().empty()) {
+            // only --tmpfs and --bind-mount: kernel mounts, which live as long
+            // as the mount namespace does, and every follower joins it below.
+            // There is no daemon to own, so no supervisor.
+            if (auto r = apply_mounts(req, *sources); !r) {
+                return util::unexpected(r.error());
+            }
+        } else if (!daemon_process_will_cleanup()) {
             spdlog::warn(
                 "squashfuse daemon will not get cleaned up automatically.");
-            for (auto& entry : mounts) {
-                if (auto r = do_sqfs_ll_mount(entry, fuse_single_threaded);
-                    !r) {
-                    return util::unexpected(r.error());
-                }
+            if (auto r = apply_mounts(req, *sources); !r) {
+                return util::unexpected(r.error());
             }
-        } else if (auto r = fork_mount_supervisor(mounts, fuse_single_threaded);
-                   !r) {
+        } else if (auto r = fork_mount_supervisor(req, *sources); !r) {
             return r;
         }
 

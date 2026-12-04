@@ -1,4 +1,3 @@
-#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -54,7 +53,16 @@ util::expected<void, std::string> unshare_mount_namespace() {
 //
 
 util::expected<std::vector<opened_image>, std::string>
-open_images(const mount_list& mount_entries) {
+open_images(const mount_plan& plan) {
+    for (const auto& step : plan.steps()) {
+        const auto kind = kind_of(step.entry);
+        if (kind != mount_kind::sqfs && kind != mount_kind::sqfs_stack) {
+            return util::unexpected("--bind-mount and --tmpfs are not "
+                                    "supported by the kernel mount backend");
+        }
+    }
+    const mount_list mount_entries = plan.images();
+
     // Precondition: the calling thread has the identity of the user whose
     // images these are. An effective uid of 0 with a different real uid means
     // that privilege has not been dropped, and opening the images would bypass
@@ -72,26 +80,29 @@ open_images(const mount_list& mount_entries) {
     std::vector<opened_image> images;
     images.reserve(mount_entries.size());
 
-    for (auto& entry : mount_entries) {
+    for (const auto& entry : mount_entries) {
+        // open_squashfs checks the image on the descriptor that is bound to
+        // the loop device, and does not block if the path names a FIFO.
+        //
         // O_NOFOLLOW rejects a final-component symlink swap. entry.sqfs is the
-        // already-canonicalized path (see make_mount_pair), so under honest
+        // already-canonicalized path (see mount_plan::create), so under honest
         // use the final component is a regular file and O_NOFOLLOW never
         // triggers. This guarantees that the open is made with the
         // caller's credentials, a symlink the caller can create points only
         // at things the caller could have named directly, but it costs
         // nothing and mirrors util-linux's loopdev symlink-attack fix
         // (LOOPDEV_FL_NOFOLLOW, advisory GHSA-qq4x-vfq4-9h9g).
-        util::unique_fd fd{
-            open(entry.sqfs.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
+        auto fd = open_squashfs(entry.sqfs, O_NOFOLLOW);
         if (!fd) {
-            return util::unexpected(fmt::format("unable to open the uenv image "
-                                                "{}: {}",
-                                                entry.sqfs, strerror(errno)));
+            return util::unexpected(
+                fmt::format("unable to open the uenv image {}: {}", entry.sqfs,
+                            fd.error()));
         }
-        spdlog::trace("open_images: opened {} as uid {}", entry.sqfs,
+        spdlog::debug("open_images: opened {} as uid {}", entry.sqfs,
                       ids->real.uid);
-        images.push_back(opened_image{
-            .fd = std::move(fd), .sqfs = entry.sqfs, .mount = entry.mount});
+        images.push_back(opened_image{.fd = std::move(fd.value()),
+                                      .sqfs = entry.sqfs,
+                                      .mount = entry.mount});
     }
 
     return images;
@@ -150,27 +161,12 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
     // Binding the fd we validated, rather than re-opening the path, closes the
     // time-of-check/time-of-use gap that would otherwise let the path be
     // swapped between validation and bind.
-    // make_mount_pair performs the same checks earlier by path to give
-    // user-friendly error messages for accidental user errors.
-    // This check ensures that nothing nefarious is going on, and is the
-    // authoritative validation of a caller-provided fd.
-    struct stat st = {};
-    if (fstat(sqfs_fd, &st) != 0) {
+    // open_images made the same check when it opened the image. It is made
+    // again here because this function binds whatever descriptor it is
+    // given: it is the authoritative validation of a caller-provided fd.
+    if (auto r = check_squashfs_fd(sqfs_fd); !r) {
         return util::unexpected(
-            fmt::format("stat {}: {}", squashfs_file, strerror(errno)));
-    }
-    if (!S_ISREG(st.st_mode)) {
-        return util::unexpected(
-            fmt::format("{} is not a regular file", squashfs_file));
-    }
-    // A valid squashfs file starts with the little-endian magic "hsqs".
-    std::array<char, 4> magic = {};
-    if (pread(sqfs_fd, magic.data(), magic.size(), 0) !=
-            static_cast<ssize_t>(magic.size()) ||
-        !(magic[0] == 'h' && magic[1] == 's' && magic[2] == 'q' &&
-          magic[3] == 's')) {
-        return util::unexpected(
-            fmt::format("{} is not a valid squashfs file", squashfs_file));
+            fmt::format("{}: {}", squashfs_file, r.error()));
     }
 
     constexpr int max_acquire_attempts = 16;
@@ -265,10 +261,27 @@ util::expected<void, std::string> mount_squashfs(const opened_image& image,
     // drops the last reference and AUTOCLEAR detaches the device.
     auto close_loop = util::defer([fd = loop->fd] { close(fd); });
 
-    spdlog::trace("mount_squashfs: {} attached to {}, mounting at {}",
-                  squashfs_file, loop->path, target);
-    if (::mount(loop->path.c_str(), target.c_str(), "squashfs",
-                MS_RDONLY | MS_NOSUID | MS_NODEV, nullptr) != 0) {
+    // Ask for parallel decompression: the default (threads=single) has
+    // one decompressor per mount behind a mutex, which serialises every
+    // page-cache miss when many ranks on a node read the image at once.
+    // "multi" adds decompressors only under contention, whereas
+    // "percpu" would allocate one per CPU for every mount.
+    //
+    // threads= needs Linux >= 6.2 built with
+    // CONFIG_SQUASHFS_CHOICE_DECOMP_BY_MOUNT; anywhere else the option is
+    // rejected with EINVAL, so retry once without it. A corrupt image
+    // fails the retry too, so the error reported below is still accurate.
+    const auto flags = MS_RDONLY | MS_NOSUID | MS_NODEV;
+    int rc = ::mount(loop->path.c_str(), target.c_str(), "squashfs", flags,
+                     "threads=multi");
+    if (rc != 0 && errno == EINVAL) {
+        spdlog::debug("mount {}: threads=multi rejected, retrying with "
+                      "the kernel's default decompressor",
+                      target);
+        rc = ::mount(loop->path.c_str(), target.c_str(), "squashfs", flags,
+                     nullptr);
+    }
+    if (rc != 0) {
         const int saved_errno = errno;
         const char* hint =
             saved_errno == EINVAL
@@ -388,12 +401,11 @@ mount_overlay(std::span<const opened_image> images, const std::string& target) {
 
 util::expected<void, std::string>
 do_mount(const std::vector<opened_image>& images) {
-    // The images are sorted by mount point, so that a mount precedes any mount
-    // nested inside it, and images that share a mount point are adjacent, in
-    // the order in which they were given. Each run of images that share a
-    // mount point is mounted as one unit: a single image directly, several as
-    // an overlay.
+    // Images that share a mount point are next to each other (see open_images).
+    // Each run of them is one mount: a single image directly, several as an
+    // overlay.
     const std::span<const opened_image> all{images};
+    std::vector<made_mount> made;
     for (std::size_t first = 0; first < all.size();) {
         std::size_t last = first + 1;
         while (last < all.size() && all[last].mount == all[first].mount) {
@@ -402,27 +414,27 @@ do_mount(const std::vector<opened_image>& images) {
         const auto run = all.subspan(first, last - first);
         first = last;
 
-        const std::string mount_point = run.front().mount;
-
-        // Check the mount point exists inside the mount loop, because the
-        // mount point may have been created inside a previous mount.
-        // This runs in the Slurm plugin as well as the setuid helper, so it
-        // must not throw: an exception would terminate slurmstepd.
-        std::error_code ec;
-        if (!std::filesystem::is_directory(mount_point, ec)) {
-            return util::unexpected(fmt::format(
-                "the mount point {} is not a valid path: {}", mount_point,
-                ec ? ec.message() : "not a directory"));
+        // Check the mount point inside the mount loop, because it may be
+        // provided by a previous mount.
+        const auto& mount_point = run.front().mount;
+        if (auto r = open_mount_point(mount_point); !r) {
+            return util::unexpected(r.error());
         }
 
-        auto r = run.size() == 1 ? mount_squashfs(run.front(), mount_point)
-                                 : mount_overlay(run, mount_point);
-        if (!r) {
+        if (auto r = run.size() == 1 ? mount_squashfs(run.front(), mount_point)
+                                     : mount_overlay(run, mount_point);
+            !r) {
             return r;
         }
+
+        auto m = record_mount(mount_point);
+        if (!m) {
+            return util::unexpected(m.error());
+        }
+        made.push_back(std::move(m.value()));
     }
 
-    return {};
+    return check_visible(made);
 }
 
 } // namespace uenv

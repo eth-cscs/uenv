@@ -136,7 +136,7 @@ $my_uid"
     assert_success
 
     run squashfs-mount --sqfs=$SQFS_MOUNTS -- findmnt --noheadings /user-environment
-    assert_line --regexp "(/user-environment.*squashfs.*[, ]ro,.*nosuid|/user-environment[[:space:]]+/dev/fuse[[:space:]]+fuse[[:space:]]+rw,nosuid.*)"
+    assert_line --regexp "(/user-environment.*squashfs.*[, ]ro,.*nosuid|/user-environment[[:space:]]+/dev/fuse[[:space:]]+fuse[[:space:]]+ro,nosuid.*)"
     assert_success
 }
 
@@ -272,11 +272,20 @@ function require_overlay() {
     fi
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment -- true
-    assert_output --partial "used to mount more than one squashfs"
+    assert_output --partial "/user-environment is the destination of more than one mount"
     assert_failure
 }
 
 # verify that mounting an image inside another works
+@test "more than 100 mounts are refused" {
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    list=$(printf "$SQFS:/user-environment/%d," $(seq 101))
+
+    run squashfs-mount --sqfs=$list -- true
+    assert_failure
+    assert_output --partial "101 mounts were requested: the maximum is 100"
+}
+
 @test "recursive mount" {
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     SQFS=$SQFS_PATH/tool.squashfs
@@ -394,4 +403,749 @@ $my_gid"
     run squashfs-mount --sqfs=$GROUP_IMAGE:/user-environment -- /user-environment/env/app/bin/app
     assert_output "hello app"
     assert_success
+}
+
+#
+# --bind-mount and --tmpfs
+#
+# Both flags exist only in the fuse/rootless backend: the kernel backend's
+# parser does not define them at all, and passing them there is a plain
+# parse error rather than a meaningful skip. --help output is a reliable way
+# to tell the backends apart, whether or not the binary happens to be
+# installed setuid (that bit only distinguishes kernel builds that *are*
+# installed from ones that are not).
+#
+# A mount point on the host must exist: only one inside a --tmpfs is created.
+#
+
+function require_fuse_backend() {
+    run squashfs-mount --help
+    if [[ "$output" != *"bind-mount"* ]]; then
+        skip "squashfs-mount is not built with the fuse backend (no bind-mount support)"
+    fi
+}
+
+@test "a --sqfs mount point that does not exist is refused" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+
+    run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/uenv-bats-missing-mount -- true
+    assert_failure
+    assert_output --partial "does not exist"
+}
+
+@test "--bind-mount to a destination that already exists" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/binddst
+    echo "bind-mount-content" > $TMP/bindsrc/file.txt
+
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/binddst -- cat $TMP/binddst/file.txt
+    assert_output "bind-mount-content"
+    assert_success
+}
+
+@test "a --bind-mount destination that does not exist is refused" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc
+
+    run squashfs-mount --bind-mount=$TMP/bindsrc:/uenv-bats-missing-bind -- true
+    assert_failure
+    assert_output --partial "does not exist"
+}
+
+@test "a --bind-mount source that does not exist is refused before mounting" {
+    require_fuse_backend
+    mkdir -p $TMP/binddst
+
+    run squashfs-mount -vvv --bind-mount=$TMP/uenv-bats-no-such-src:$TMP/binddst -- true
+    assert_failure
+    assert_output --partial "the bind-mount source $TMP/uenv-bats-no-such-src does not exist"
+    # nothing was unshared or mounted
+    refute_output --partial "become fake root"
+}
+
+@test "--bind-mount cannot be repeated: use a comma separated list" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc1 $TMP/bindsrc2 $TMP/binddst1 $TMP/binddst2
+
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc1:$TMP/binddst1 \
+        --bind-mount=$TMP/bindsrc2:$TMP/binddst2 \
+        -- true
+    assert_failure
+    assert_output --partial "can only be given once"
+}
+
+@test "--bind-mount accepts a comma separated list, like --sqfs" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc1 $TMP/bindsrc2 $TMP/binddst1 $TMP/binddst2
+    echo "first" > $TMP/bindsrc1/file.txt
+    echo "second" > $TMP/bindsrc2/file.txt
+
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc1:$TMP/binddst1,$TMP/bindsrc2:$TMP/binddst2 \
+        -- sh -c "cat $TMP/binddst1/file.txt && cat $TMP/binddst2/file.txt"
+    assert_output "first
+second"
+    assert_success
+}
+
+@test "--sqfs, --bind-mount and a command with its own flags together" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/bindsrc $TMP/combo-mount $TMP/combo-bind
+    echo "bind-mount-content" > $TMP/bindsrc/file.txt
+
+    # regression test: --bind-mount used to swallow the "--" that separates
+    # squashfs-mount's own options from the exec'd command, so a command
+    # using its own short option (here `sh -c`) was misparsed as an
+    # unrecognized option of squashfs-mount itself.
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/combo-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/combo-bind \
+        -- sh -c "cat $TMP/combo-bind/file.txt && $TMP/combo-mount/env/app/bin/app"
+    assert_output "bind-mount-content
+hello app"
+    assert_success
+}
+
+#
+# --sqfs/--bind-mount/--tmpfs are applied in the order produced by a lexical,
+# stable sort of their destination paths, like bubblewrap's nesting
+# semantics but without needing to track what order the flags were actually
+# typed in: a parent destination's path always sorts before anything nested
+# under it, which is what lets a --tmpfs mount correctly bury a --bind-mount
+# nested under it, a --tmpfs land inside a squashfs image, or vice versa,
+# regardless of flag order. Two entries with the identical destination are
+# an error rather than a pick between them.
+#
+
+@test "--bind-mount and --tmpfs at an identical destination is refused" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/order-mount
+
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/order-mount \
+        --tmpfs=$TMP/order-mount \
+        -- true
+    assert_failure
+    assert_output --partial "is the destination of more than one mount"
+
+    # same error regardless of flag order
+    run squashfs-mount \
+        --tmpfs=$TMP/order-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/order-mount \
+        -- true
+    assert_failure
+    assert_output --partial "is the destination of more than one mount"
+}
+
+@test "a --bind-mount nested under a --tmpfs is visible on top of it, regardless of flag order" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/order-mount
+    echo "bind-content" > $TMP/bindsrc/file.txt
+
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/order-mount/child \
+        --tmpfs=$TMP/order-mount \
+        -- cat $TMP/order-mount/child/file.txt
+    assert_output "bind-content"
+    assert_success
+
+    run squashfs-mount \
+        --tmpfs=$TMP/order-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/order-mount/child \
+        -- cat $TMP/order-mount/child/file.txt
+    assert_output "bind-content"
+    assert_success
+}
+
+@test "a --tmpfs nested under an --sqfs mount point is mounted inside the image, regardless of flag order" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+
+    mkdir -p $TMP/sqfs-tmpfs
+
+    # /env exists inside the image: the tmpfs hides its content and is writable
+    run squashfs-mount \
+        --tmpfs=$TMP/sqfs-tmpfs/env \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/sqfs-tmpfs \
+        -- sh -c "touch $TMP/sqfs-tmpfs/env/new && ls $TMP/sqfs-tmpfs/env && ls $TMP/sqfs-tmpfs/meta"
+    assert_success
+    assert_line --index 0 "new"
+    assert_line --index 1 "env.json"
+}
+
+@test "a --bind-mount nested under an --sqfs mount point is visible inside the image" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/bindsrc $TMP/sqfs-bind
+    echo "bind-content" > $TMP/bindsrc/file.txt
+
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/sqfs-bind/env/app \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/sqfs-bind \
+        -- cat $TMP/sqfs-bind/env/app/file.txt
+    assert_output "bind-content"
+    assert_success
+}
+
+@test "a --tmpfs inside an --sqfs mount point is not checked on the host" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/sqfs-mnt
+
+    # $TMP/sqfs-mnt/env does not exist on the host, only inside the image
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/sqfs-mnt \
+        --tmpfs=$TMP/sqfs-mnt/env \
+        -- sh -c "touch $TMP/sqfs-mnt/env/new && ls $TMP/sqfs-mnt/env"
+    assert_output "new"
+    assert_success
+}
+
+@test "a mount point missing inside an --sqfs image is an error" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+
+    mkdir -p $TMP/sqfs-missing
+
+    # the image is read only, so the mount point can not be created in it
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/sqfs-missing \
+        --tmpfs=$TMP/sqfs-missing/not-in-image \
+        -- true
+    assert_failure
+    assert_output --partial "$TMP/sqfs-missing/not-in-image"
+}
+
+@test "--tmpfs above an --sqfs mount point is fine" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+
+    mkdir -p $TMP/tmpfs-sqfs-ok
+
+    # the tmpfs is mounted first, then the image inside it, on a mount point
+    # created in the tmpfs
+    run squashfs-mount \
+        --tmpfs=$TMP/tmpfs-sqfs-ok \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/tmpfs-sqfs-ok/inner \
+        -- $TMP/tmpfs-sqfs-ok/inner/env/app/bin/app
+    assert_output "hello app"
+    assert_success
+}
+
+# A --bind-mount source is always the host's directory, as it was before
+# anything was mounted: never another --sqfs, --tmpfs or --bind-mount.
+
+@test "a --bind-mount whose source is inside an --sqfs mount point binds the host's directory" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    # $TMP/a-alias sorts before $TMP/sqfs-src; the image also has an env
+    # directory, which the bind does not see
+    mkdir -p $TMP/a-alias $TMP/sqfs-src/env
+    echo "host-content" > $TMP/sqfs-src/env/file.txt
+
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/sqfs-src \
+        --bind-mount=$TMP/sqfs-src/env:$TMP/a-alias \
+        -- sh -c "cat $TMP/a-alias/file.txt && test -x $TMP/sqfs-src/env/app/bin/app && test ! -e $TMP/a-alias/app"
+    assert_success
+    assert_output "host-content"
+}
+
+@test "a --bind-mount whose source is the directory of another --bind-mount binds the host's directory" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc/sub $TMP/a-alias $TMP/data/sub
+    echo "bound-content" > $TMP/bindsrc/sub/file.txt
+    echo "host-content" > $TMP/data/sub/file.txt
+
+    # $TMP/a-alias sorts before $TMP/data, whose bind does not change what
+    # $TMP/data/sub refers to
+    run squashfs-mount \
+        --bind-mount=$TMP/data/sub:$TMP/a-alias,$TMP/bindsrc:$TMP/data \
+        -- sh -c "cat $TMP/a-alias/file.txt $TMP/data/sub/file.txt"
+    assert_success
+    assert_line --index 0 "host-content"
+    assert_line --index 1 "bound-content"
+}
+
+@test "--bind-mounts whose sources are inside each other's destination bind the host's directories" {
+    require_fuse_backend
+    mkdir -p $TMP/a/y $TMP/b/x
+    echo "a-y" > $TMP/a/y/file.txt
+    echo "b-x" > $TMP/b/x/file.txt
+
+    run squashfs-mount \
+        --bind-mount=$TMP/b/x:$TMP/a,$TMP/a/y:$TMP/b \
+        -- sh -c "cat $TMP/a/file.txt $TMP/b/file.txt"
+    assert_success
+    assert_line --index 0 "b-x"
+    assert_line --index 1 "a-y"
+}
+
+@test "a --bind-mount whose source encloses an --sqfs mount point does not see the image" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    # $TMP/app sorts before $TMP/proj/env: the result must not depend on it
+    mkdir -p $TMP/proj/env $TMP/app
+
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/proj/env \
+        --bind-mount=$TMP/proj:$TMP/app \
+        -- sh -c "test -x $TMP/proj/env/env/app/bin/app && ls -A $TMP/app/env"
+    assert_success
+    assert_output ""
+}
+
+# A squashfs image is always the host's file too: it is opened before
+# anything is mounted, so a --tmpfs or --bind-mount over its directory can not
+# hide it.
+
+@test "an --sqfs image under a --tmpfs is mounted from the host" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/imgs $TMP/ue
+    cp $SQFS_PATH/app42.squashfs $TMP/imgs/
+
+    # $TMP/imgs sorts before $TMP/ue: the tmpfs is mounted first
+    run squashfs-mount \
+        --sqfs=$TMP/imgs/app42.squashfs:$TMP/ue \
+        --tmpfs=$TMP/imgs \
+        -- sh -c "$TMP/ue/env/app/bin/app && ls -A $TMP/imgs"
+    assert_success
+    assert_output "hello app"
+}
+
+@test "an --sqfs image under a --bind-mount destination is mounted from the host" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/bindsrc $TMP/imgs $TMP/ue
+    cp $SQFS_PATH/app42.squashfs $TMP/imgs/
+
+    run squashfs-mount \
+        --sqfs=$TMP/imgs/app42.squashfs:$TMP/ue \
+        --bind-mount=$TMP/bindsrc:$TMP/imgs \
+        -- sh -c "$TMP/ue/env/app/bin/app && ls -A $TMP/imgs"
+    assert_success
+    assert_output "hello app"
+}
+
+# Destinations are compared as written: a trailing separator, "." or ".."
+# would otherwise defeat the duplicate check and the parent-before-child
+# order.
+
+@test "a trailing separator does not hide a duplicate destination" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/dup
+
+    run squashfs-mount \
+        --tmpfs=$TMP/dup/ \
+        --bind-mount=$TMP/bindsrc:$TMP/dup \
+        -- true
+    assert_failure
+    assert_output --partial "is the destination of more than one mount"
+}
+
+@test "a '.' or '..' component does not hide a duplicate destination" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/dup $TMP/other
+
+    run squashfs-mount \
+        --tmpfs=$TMP/./dup \
+        --bind-mount=$TMP/bindsrc:$TMP/other/../dup \
+        -- true
+    assert_failure
+    assert_output --partial "is the destination of more than one mount"
+}
+
+@test "a '..' component does not break the parent-before-child order" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/sq $TMP/z
+
+    # $TMP/z/../sq is the parent of $TMP/sq/env, but sorts after it as
+    # written: mounted second, the image would hide the tmpfs. env exists
+    # inside the image, so this does not depend on creating mount points.
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/z/../sq \
+        --tmpfs=$TMP/sq/env \
+        -- sh -c "touch $TMP/sq/env/new && ls $TMP/sq/env && ls $TMP/sq/meta"
+    assert_success
+    assert_line --index 0 "new"
+    assert_line --index 1 "env.json"
+}
+
+@test "a relative --tmpfs or --bind-mount path is resolved against the working directory" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/cwd/rel
+    echo "bind-content" > $TMP/bindsrc/file.txt
+    cd $TMP/cwd
+
+    run squashfs-mount --tmpfs=./rel -- sh -c "touch $TMP/cwd/rel/new && ls $TMP/cwd/rel"
+    assert_output "new"
+    assert_success
+
+    run squashfs-mount --bind-mount=$TMP/bindsrc:./rel -- cat $TMP/cwd/rel/file.txt
+    assert_output "bind-content"
+    assert_success
+
+    # the relative and the absolute spelling of a directory are the same
+    # destination
+    run squashfs-mount \
+        --tmpfs=./rel \
+        --bind-mount=$TMP/bindsrc:$TMP/cwd/rel \
+        -- true
+    assert_failure
+    assert_output --partial "is the destination of more than one mount"
+}
+
+# The order of the mounts is decided by the text of the mount points. Two
+# paths that lead to the same place through a symlink can put the parent after
+# the child, or hide a duplicate: one mount would hide the other.
+
+@test "two images on one mount point, through a symlink, are refused" {
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/real/mnt
+    ln -s real $TMP/link
+
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/link/mnt,$SQFS_PATH/tool.squashfs:$TMP/real/mnt \
+        -- true
+    assert_failure
+    assert_output --partial "the mount on $TMP/link/mnt is hidden by another requested mount"
+}
+
+@test "a --sqfs and a --tmpfs on one mount point, through a symlink, are refused" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/real/mnt
+    ln -s real $TMP/link
+
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/link/mnt \
+        --tmpfs=$TMP/real/mnt \
+        -- true
+    assert_failure
+    assert_output --partial "is hidden by another requested mount"
+}
+
+@test "a parent written through a symlink never hides a mount inside it" {
+    require_fuse_backend
+    mkdir -p $TMP/m/s/sub $TMP/bindsrc
+    touch $TMP/bindsrc/from-src
+    # one symlink sorts before $TMP/m, and one after it
+    ln -s m $TMP/a
+    ln -s m $TMP/z
+
+    # the parent sorts last: it is mounted on top of the bind
+    run squashfs-mount --tmpfs=$TMP/z/s --bind-mount=$TMP/bindsrc:$TMP/m/s/sub -- true
+    assert_failure
+    assert_output --partial "the mount on $TMP/m/s/sub is hidden by another requested mount"
+
+    # the parent sorts first: sub is not written inside it, so it is not
+    # created in the tmpfs
+    run squashfs-mount --tmpfs=$TMP/a/s --bind-mount=$TMP/bindsrc:$TMP/m/s/sub -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/m/s/sub does not exist"
+
+    # the same spelling for both
+    for link in a z; do
+        run squashfs-mount --tmpfs=$TMP/$link/s --bind-mount=$TMP/bindsrc:$TMP/$link/s/sub \
+            -- test -e $TMP/m/s/sub/from-src
+        assert_success
+    done
+}
+
+@test "a mount point on the host can be below a symlink, but not be one" {
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/real/mnt
+    ln -s real $TMP/link
+    ln -s real/mnt $TMP/mnt-link
+
+    run squashfs-mount --sqfs=$SQFS:$TMP/link/mnt \
+        -- sh -c "test -d $TMP/link/mnt/meta && test -d $TMP/real/mnt/meta && echo \$UENV_MOUNT_LIST"
+    assert_success
+    # the mount point is reported as it was written
+    assert_output --partial "tool.squashfs:$TMP/link/mnt"
+
+    run squashfs-mount --sqfs=$SQFS:$TMP/mnt-link -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt-link is a symlink"
+}
+
+# A --tmpfs is empty and always writable: a mount point nested in it does not
+# exist until it is created there.
+
+@test "a --bind-mount nested in a --tmpfs is mounted, whether or not its destination exists on the host" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/tmpfs-mnt/exists
+    echo "bind-content" > $TMP/bindsrc/file.txt
+
+    # exists on the host, but is hidden by the tmpfs
+    run squashfs-mount \
+        --tmpfs=$TMP/tmpfs-mnt \
+        --bind-mount=$TMP/bindsrc:$TMP/tmpfs-mnt/exists \
+        -- cat $TMP/tmpfs-mnt/exists/file.txt
+    assert_output "bind-content"
+    assert_success
+
+    # does not exist on the host
+    run squashfs-mount \
+        --tmpfs=$TMP/tmpfs-mnt \
+        --bind-mount=$TMP/bindsrc:$TMP/tmpfs-mnt/missing/deeper \
+        -- cat $TMP/tmpfs-mnt/missing/deeper/file.txt
+    assert_output "bind-content"
+    assert_success
+    # nothing was created on the host
+    [ ! -e $TMP/tmpfs-mnt/missing ]
+}
+
+@test "an --sqfs nested in a --tmpfs is mounted, whether or not its mount point exists on the host" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/tmpfs-mnt/exists
+
+    run squashfs-mount \
+        --tmpfs=$TMP/tmpfs-mnt \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/tmpfs-mnt/exists \
+        -- $TMP/tmpfs-mnt/exists/env/app/bin/app
+    assert_output "hello app"
+    assert_success
+
+    run squashfs-mount \
+        --tmpfs=$TMP/tmpfs-mnt \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/tmpfs-mnt/missing \
+        -- $TMP/tmpfs-mnt/missing/env/app/bin/app
+    assert_output "hello app"
+    assert_success
+    [ ! -e $TMP/tmpfs-mnt/missing ]
+}
+
+@test "a --tmpfs nested in a --tmpfs is mounted, whether or not its mount point exists on the host" {
+    require_fuse_backend
+    mkdir -p $TMP/tmpfs-mnt
+
+    run squashfs-mount \
+        --tmpfs=$TMP/tmpfs-mnt,$TMP/tmpfs-mnt/inner \
+        -- sh -c "touch $TMP/tmpfs-mnt/inner/new && ls $TMP/tmpfs-mnt/inner"
+    assert_output "new"
+    assert_success
+    [ ! -e $TMP/tmpfs-mnt/inner ]
+}
+
+@test "a mount point missing inside a --bind-mount is not created in its source" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc $TMP/bind-provider
+
+    # creating the mount point would write into $TMP/bindsrc on the host
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/bind-provider \
+        --tmpfs=$TMP/bind-provider/new \
+        -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/bind-provider/new does not exist (inside the mount on $TMP/bind-provider)"
+    [ ! -e $TMP/bindsrc/new ]
+}
+
+@test "a mount point inside a --bind-mount is the directory below its source on the host" {
+    require_fuse_backend
+    mkdir -p $TMP/bindsrc/sub $TMP/dst
+
+    run squashfs-mount \
+        --bind-mount=$TMP/bindsrc:$TMP/dst \
+        --tmpfs=$TMP/dst/sub \
+        -- sh -c "touch $TMP/dst/sub/file && test ! -e $TMP/bindsrc/sub/file"
+    assert_success
+}
+
+@test "a mount point inside a --tmpfs is not resolved through a symlink on the host" {
+    require_fuse_backend
+    mkdir -p $TMP/covered $TMP/elsewhere/data $TMP/bindsrc
+    ln -s ../elsewhere/data $TMP/covered/data
+    touch $TMP/bindsrc/from-src $TMP/elsewhere/data/host-file
+
+    # $TMP/covered/data is a directory in the tmpfs, not the target of the
+    # symlink that the tmpfs covers
+    run squashfs-mount \
+        --tmpfs=$TMP/covered \
+        --bind-mount=$TMP/bindsrc:$TMP/covered/data \
+        -- sh -c "test -e $TMP/covered/data/from-src && test -e $TMP/elsewhere/data/host-file && test ! -e $TMP/elsewhere/data/from-src"
+    assert_success
+}
+
+@test "a mount point with '..' after a symlink is refused" {
+    mkdir -p $TMP/a $TMP/b/sub
+    ln -s ../b/sub $TMP/a/link
+
+    # $TMP/a/link/.. is $TMP/b, and not $TMP/a
+    run squashfs-mount \
+        --sqfs=$SQFS_LIB/apptool/standalone/tool.squashfs:$TMP/a/link/.. \
+        -- true
+    assert_failure
+    assert_output --partial "invalid mount point $TMP/a/link/.. (it has a '..' after a symlink)"
+}
+
+# The same rule as on the host: a mount point inside another requested mount can
+# be below a symlink, but not be one.
+@test "a mount point inside a --bind-mount can be below a symlink, but not be one" {
+    require_fuse_backend
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/bindsrc/real $TMP/other/sub $TMP/dst
+    ln -s ../other $TMP/bindsrc/link
+
+    # the mount point is the symlink, for a --tmpfs and for an image
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --tmpfs=$TMP/dst/link \
+        -- touch $TMP/dst/link/leaked
+    assert_failure
+    assert_output --partial "$TMP/dst/link is a symlink"
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --sqfs=$SQFS:$TMP/dst/link -- true
+    assert_failure
+    assert_output --partial "$TMP/dst/link is a symlink"
+
+    # the symlink is on the way to the mount point: the path that was written
+    # shows the tmpfs
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --tmpfs=$TMP/dst/link/sub \
+        -- sh -c "touch $TMP/dst/link/sub/new && findmnt -n -o FSTYPE --target $TMP/dst/link/sub"
+    assert_success
+    assert_output "tmpfs"
+
+    # nothing was written to the target of the symlink on the host
+    [ -z "$(ls -A $TMP/other/sub)" ]
+    [ "$(ls -A $TMP/other)" = "sub" ]
+
+    # a directory of the bind source is a mount point as before
+    run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --sqfs=$SQFS:$TMP/dst/real \
+        -- test -d $TMP/dst/real/meta
+    assert_success
+}
+
+@test "an image inside an image can be mounted below a symlink, but not on one" {
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/tree/real/sub $TMP/mnt
+    ln -s real $TMP/tree/link
+    mksquashfs $TMP/tree $TMP/links.squashfs -quiet -no-progress > /dev/null
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$SQFS:$TMP/mnt/link -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt/link is a symlink"
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$SQFS:$TMP/mnt/link/sub \
+        -- test -d $TMP/mnt/link/sub/meta
+    assert_success
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$SQFS:$TMP/mnt/absent -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt/absent does not exist"
+}
+
+@test "a mount point inside a squashfs image can not be a symlink" {
+    require_fuse_backend
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
+    mkdir -p $TMP/tree/real $TMP/other $TMP/mnt $TMP/bindsrc
+    ln -s $TMP/other $TMP/tree/link
+    touch $TMP/bindsrc/from-src
+    mksquashfs $TMP/tree $TMP/links.squashfs -quiet -no-progress > /dev/null
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --bind-mount=$TMP/bindsrc:$TMP/mnt/link \
+        -- true
+    assert_failure
+    assert_output --partial "$TMP/mnt/link is a symlink"
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --tmpfs=$TMP/mnt/link \
+        -- touch $TMP/mnt/link/leaked
+    assert_failure
+    assert_output --partial "$TMP/mnt/link is a symlink"
+    [ -z "$(ls -A $TMP/other)" ]
+
+    # a directory in the image is a mount point, and one that is missing is
+    # not created
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --bind-mount=$TMP/bindsrc:$TMP/mnt/real \
+        -- test -e $TMP/mnt/real/from-src
+    assert_success
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt --tmpfs=$TMP/mnt/absent -- true
+    assert_failure
+    assert_output --partial "$TMP/mnt/absent does not exist"
+}
+
+@test "--tmpfs with a size is a tmpfs of that size, mode 755, nosuid and nodev" {
+    require_fuse_backend
+    mkdir -p $TMP/t
+
+    run squashfs-mount --tmpfs=$TMP/t:1048576 \
+        -- sh -c "df -B1 --output=size $TMP/t | tail -n1; stat -c %a $TMP/t; findmnt -n -o OPTIONS $TMP/t"
+    assert_success
+    assert_line --index 0 --regexp '^ *1048576$'
+    assert_line --index 1 "755"
+    assert_line --index 2 --partial "nosuid"
+    assert_line --index 2 --partial "nodev"
+}
+
+# the kernel reads size=0 as "no limit", and so it does a size in the last
+# page below 2^64: neither is passed on
+@test "--tmpfs is never unlimited: 0 is the default size, and a size above the maximum is refused" {
+    require_fuse_backend
+    mkdir -p $TMP/t
+
+    run squashfs-mount --tmpfs=$TMP/t -- sh -c "df -B1 --output=size $TMP/t | tail -n1"
+    assert_success
+    default_size=$(echo $output)
+    [ "$default_size" -gt 0 ]
+
+    run squashfs-mount --tmpfs=$TMP/t:0 -- sh -c "df -B1 --output=size $TMP/t | tail -n1"
+    assert_success
+    [ "$(echo $output)" = "$default_size" ]
+
+    run squashfs-mount --tmpfs=$TMP/t:9223372036854775808 -- true
+    assert_failure
+    assert_output --partial "invalid --tmpfs size 9223372036854775808 for $TMP/t: the maximum is 9223372036854775807"
+    run squashfs-mount --tmpfs=$TMP/t:18446744073709551615 -- true
+    assert_failure
+    assert_output --partial "the maximum is 9223372036854775807"
+}
+
+# every mount point is created and opened below the root of the tmpfs, one
+# level at a time, whatever kind of mount goes on it
+@test "mount points several levels deep in a --tmpfs are created for every kind of mount" {
+    require_fuse_backend
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/t $TMP/bindsrc
+    touch $TMP/bindsrc/from-src
+
+    run squashfs-mount \
+        --tmpfs=$TMP/t,$TMP/t/a/b/tmp \
+        --sqfs=$SQFS:$TMP/t/a/b/image \
+        --bind-mount=$TMP/bindsrc:$TMP/t/a/c/bind \
+        -- sh -c "test -d $TMP/t/a/b/image/meta && test -e $TMP/t/a/c/bind/from-src && touch $TMP/t/a/b/tmp/file"
+    assert_success
+    # none of it on the host
+    [ -z "$(ls -A $TMP/t)" ]
+}
+
+# The stackinator build sandbox:
+#   squashfs-mount --bind-mount /dev/shm/store:/user-environment --tmpfs ~ -- <build>
+# what the build writes to /user-environment must outlive the sandbox, in the
+# bind source; what it writes to ~ must not reach the real home.
+@test "stackinator sandbox: writes to a --bind-mount persist, writes to a --tmpfs home do not" {
+    require_fuse_backend
+    mkdir -p $TMP/store $TMP/user-environment $TMP/home
+    echo host > $TMP/home/existing
+
+    run env HOME=$TMP/home squashfs-mount \
+        --bind-mount=$TMP/store:$TMP/user-environment \
+        --tmpfs=$TMP/home \
+        -- sh -c "echo built > $TMP/user-environment/out \
+                  && echo scratch > \$HOME/scratch \
+                  && test ! -e \$HOME/existing \
+                  && cat $TMP/user-environment/out"
+    assert_success
+    assert_output "built"
+
+    # after the sandbox: the write to the bind mount persists in its source,
+    [ "$(cat $TMP/store/out)" = "built" ]
+    # the host mount point is untouched,
+    [ ! -e $TMP/user-environment/out ]
+    # and the tmpfs home was thrown away, leaving the real one intact
+    [ ! -e $TMP/home/scratch ]
+    [ "$(cat $TMP/home/existing)" = "host" ]
 }

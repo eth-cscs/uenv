@@ -123,7 +123,9 @@ int main(int argc, char** argv, char** envp) {
                      "print version");
     builder
         .add_option("sqfs", &squashfs_mount_args::raw_mounts,
-                    "comma separated list of squashfs files to mount")
+                    "squashfs images to mount at DST: images with the same DST "
+                    "are stacked, with the last one on top")
+        .metavar("IMG:DST,...")
         .complete(argparse::completion::custom("mount_list"));
     builder
         .add_rest("commands", &squashfs_mount_args::commands,
@@ -179,22 +181,21 @@ int main(int argc, char** argv, char** envp) {
     uenv::init_log(console_log_level);
 
     //
-    // validate the mount points
+    // parse the mounts, then validate and order them
     //
 
-    uenv::mount_list mounts;
-    if (raw_mounts) {
-        // images that share a mount point are stacked with overlayfs, the
-        // last one given on top (see uenv::do_mount)
-        auto r = uenv::parse_and_validate_mounts(
-            *raw_mounts, /*allow_shared_mount_points=*/true);
-        if (!r) {
-            error_and_exit("{}", r.error());
-        }
-        mounts = r.value();
+    const auto request = uenv::parse_mount_request(raw_mounts);
+    if (!request) {
+        error_and_exit("{}", request.error());
     }
+    const auto plan = uenv::mount_plan::create(request.value(),
+                                               uenv::shared_mount_point::stack);
+    if (!plan) {
+        error_and_exit("{}", plan.error());
+    }
+    const auto plan_images = plan->images();
     const std::string uenv_mount_list =
-        fmt::format("{}", fmt::join(mounts, ","));
+        fmt::format("{}", fmt::join(plan_images, ","));
 
     spdlog::info("uenv_mount_list {}", uenv_mount_list);
     spdlog::info("commands ['{}']", fmt::join(*commands, "', '"));
@@ -207,8 +208,8 @@ int main(int argc, char** argv, char** envp) {
     // privilege is reclaimed, and it is these descriptors - not the paths -
     // that are bound to the loop devices further down.
     std::vector<uenv::opened_image> images;
-    if (!mounts.empty()) {
-        auto r = uenv::open_images(mounts);
+    if (!plan_images.empty()) {
+        auto r = uenv::open_images(plan.value());
         if (!r) {
             error_and_exit("{}", r.error());
         }
