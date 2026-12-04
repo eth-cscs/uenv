@@ -297,6 +297,31 @@ function teardown() {
     assert_output "hello tool"
 }
 
+@test "run mounts on the path that was given" {
+    mkdir -p $TMP/real/mnt
+    ln -s real $TMP/link
+    ln -s real/mnt $TMP/mnt-link
+
+    # a symlink on the way is kept, and a trailing separator is dropped, in
+    # every variable that has the mount point
+    run uenv --repo=$REPOS/apptool run --view=tool tool:$TMP/link/mnt/ -- \
+        sh -c 'echo "$UENV_MOUNT_LIST"; echo "$UENV_VIEW"; ls '$TMP/real/mnt
+    assert_success
+    assert_line --index 0 --regexp "squashfs:$TMP/link/mnt\$"
+    assert_line --index 1 --regexp "^$TMP/link/mnt:tool:"
+    assert_line "meta"
+
+    # a mount point that is a symlink is refused
+    run uenv --repo=$REPOS/apptool run tool:$TMP/mnt-link -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt-link is a symlink"
+
+    # one directory written in two ways is one mount point
+    run uenv --repo=$REPOS/apptool run tool:$TMP/link/mnt,app/42.0:v1:$TMP/real/mnt -- true
+    assert_failure
+    assert_output --partial "more than one image mounted at the mount point"
+}
+
 @test "start" {
     UENV_REPO_PATH=$REPOS/apptool
     export CLUSTER_NAME=arapiles

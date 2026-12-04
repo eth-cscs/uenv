@@ -10,11 +10,13 @@
 // bypasses exactly what is under test, so those cases skip.
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_all.hpp>
 #include <fmt/core.h>
@@ -22,6 +24,7 @@
 
 #include <uenv/mount.h>
 #include <uenv/mount_kernel.h>
+#include <util/defer.h>
 #include <util/fs.h>
 
 namespace fs = std::filesystem;
@@ -33,8 +36,13 @@ void write_image(const fs::path& path) {
     std::ofstream{path} << "hsqsx";
 }
 
-uenv::mount_list one_mount(const fs::path& sqfs, const fs::path& mount) {
-    return uenv::mount_list{uenv::mount_pair{.sqfs = sqfs, .mount = mount}};
+// a plan of `entries`, which have distinct destinations
+uenv::mount_plan plan_of(std::vector<uenv::mount_entry> entries) {
+    return uenv::impl::plan_from_entries(std::move(entries)).value();
+}
+
+uenv::mount_plan one_mount(const fs::path& sqfs, const fs::path& mount) {
+    return plan_of({uenv::mount_pair{.sqfs = sqfs, .mount = mount}});
 }
 
 } // namespace
@@ -45,18 +53,19 @@ TEST_CASE("open_images opens readable images", "[mount][kernel]") {
     auto second = root / "second.squashfs";
     write_image(first);
     write_image(second);
-    auto mount_a = util::make_temp_dir().value();
-    auto mount_b = util::make_temp_dir().value();
+    auto mount_root = util::make_temp_dir().value();
+    auto mount_a = mount_root / "a";
+    auto mount_b = mount_root / "b";
 
+    // given in the other order than they are mounted in
     auto images = uenv::open_images(
-        uenv::mount_list{uenv::mount_pair{.sqfs = first, .mount = mount_a},
-                         uenv::mount_pair{.sqfs = second, .mount = mount_b}});
+        plan_of({uenv::mount_pair{.sqfs = second, .mount = mount_b},
+                 uenv::mount_pair{.sqfs = first, .mount = mount_a}}));
     REQUIRE(images.has_value());
     REQUIRE(images->size() == 2);
 
-    // the order of the mount list is preserved: validate_mount_list has
-    // already sorted it so that a parent mount precedes anything nested
-    // inside it, and do_mount relies on that order.
+    // the images are in the order of the plan, which has a parent mount
+    // before anything nested inside it: do_mount relies on that order.
     REQUIRE(images->at(0).sqfs == first);
     REQUIRE(images->at(0).mount == mount_a);
     REQUIRE(images->at(1).sqfs == second);
@@ -125,6 +134,37 @@ TEST_CASE("open_images refuses an image that does not exist",
     REQUIRE(images.error().find("No such file") != std::string::npos);
 }
 
+// The image is opened inside slurmstepd by the Slurm plugin, and an open that
+// never returns leaves a step that Slurm can not clean up. Opening a FIFO for
+// reading blocks until it has a writer, so open_images must not wait for one.
+TEST_CASE("open_images refuses a FIFO without blocking", "[mount][kernel]") {
+    auto root = util::make_temp_dir().value();
+    auto fifo = root / "fifo.squashfs";
+    REQUIRE(mkfifo(fifo.c_str(), 0600) == 0);
+    auto mount = util::make_temp_dir().value();
+
+    // an open that blocks would hang the tests: stop them instead
+    alarm(30);
+    auto disarm = util::defer([]() { alarm(0); });
+
+    auto images = uenv::open_images(one_mount(fifo, mount));
+    REQUIRE(!images.has_value());
+    REQUIRE(images.error().find("is not a regular file") != std::string::npos);
+}
+
+TEST_CASE("open_images refuses a file that is not a squashfs image",
+          "[mount][kernel]") {
+    auto root = util::make_temp_dir().value();
+    auto file = root / "other.squashfs";
+    std::ofstream{file} << "not an image";
+    auto mount = util::make_temp_dir().value();
+
+    auto images = uenv::open_images(one_mount(file, mount));
+    REQUIRE(!images.has_value());
+    REQUIRE(images.error().find("not a valid squashfs file") !=
+            std::string::npos);
+}
+
 TEST_CASE("do_mount reports a mount point that can't be examined",
           "[mount][kernel]") {
     auto root = util::make_temp_dir().value();
@@ -145,8 +185,27 @@ TEST_CASE("do_mount reports a mount point that can't be examined",
     REQUIRE(result.error().find("File name too long") != std::string::npos);
 }
 
-TEST_CASE("parse_and_validate_mounts reports a permission error as such",
-          "[mount]") {
+TEST_CASE("open_images refuses --bind-mount and --tmpfs entries",
+          "[mount][kernel]") {
+    auto root = util::make_temp_dir().value();
+    auto sqfs = root / "image.squashfs";
+    write_image(sqfs);
+    auto mount = util::make_temp_dir().value();
+
+    const uenv::mount_pair image{.sqfs = sqfs, .mount = mount};
+
+    auto with_tmpfs = plan_of(
+        {image, uenv::tmpfs_mount{.mount = root, .size = std::nullopt}});
+    auto images = uenv::open_images(with_tmpfs);
+    REQUIRE(!images.has_value());
+    REQUIRE(images.error().find("not supported") != std::string::npos);
+
+    auto with_bind =
+        plan_of({image, uenv::bindmount_pair{.src = root, .dst = root}});
+    REQUIRE(!uenv::open_images(with_bind).has_value());
+}
+
+TEST_CASE("mount_plan::create reports a permission error as such", "[mount]") {
     if (geteuid() == 0) {
         SKIP("running as root: file modes are bypassed");
     }
@@ -156,8 +215,10 @@ TEST_CASE("parse_and_validate_mounts reports a permission error as such",
     fs::permissions(sqfs, fs::perms::none);
     auto mount = util::make_temp_dir().value();
 
-    auto mounts =
-        uenv::parse_and_validate_mounts(fmt::format("{}:{}", sqfs, mount));
+    auto mounts = uenv::mount_plan::create(
+        {.sqfs = {{.sqfs_path = sqfs.string(), .mount_path = mount.string()}},
+         .bind_mounts = {},
+         .tmpfs = {}});
     REQUIRE(!mounts.has_value());
     // an image the caller may not read is not the same thing as an image that
     // is not a regular file, and saying so sends users hunting for the wrong

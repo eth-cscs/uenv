@@ -16,6 +16,7 @@
 #include <site/site.h>
 #include <uenv/env.h>
 #include <uenv/meta.h>
+#include <uenv/mount.h>
 #include <uenv/parse.h>
 #include <uenv/print.h>
 #include <uenv/repository.h>
@@ -370,26 +371,31 @@ concretise_env(const std::vector<resolved_uenv>& input_uenvs,
         // - NOTE: maybe add the is_absolute test to mount.cpp
         // - NOTE: add the unique mount point test to mount.cpp
 
-        fs::path mount;
-        if (auto p = parse_path(mount_string)) {
-            mount = p.value();
-            if (auto r = util::check_dir(mount); !r) {
-                return unexpected(fmt::format("the mount point {} for {} {}",
-                                              mount, label_str, r.error()));
-            }
-            if (!mount.is_absolute()) {
-                return unexpected(fmt::format(
-                    "the mount point {} for {} must be an absolute path", mount,
-                    label_str));
-            }
-        } else {
+        const auto parsed_mount = parse_path(mount_string);
+        if (!parsed_mount) {
             return unexpected(
                 fmt::format("invalid mount point provided for {}: {}",
-                            label_str, p.error().message()));
+                            label_str, parsed_mount.error().message()));
+        }
+        if (!fs::path(parsed_mount.value()).is_absolute()) {
+            return unexpected(fmt::format(
+                "the mount point {} for {} must be an absolute path",
+                parsed_mount.value(), label_str));
+        }
+        // the path that squashfs-mount and the Slurm plugin will mount on
+        const auto destination = destination_path(parsed_mount.value());
+        if (!destination) {
+            return unexpected(
+                fmt::format("{}: {}", label_str, destination.error()));
+        }
+        const fs::path mount = destination.value();
+        if (auto r = open_mount_point(mount); !r) {
+            return unexpected(fmt::format("{}: {}", label_str, r.error()));
         }
         spdlog::info("{} will be mounted at {}", label_str, mount);
 
-        // check for unique mount points and squashfs images
+        // check for unique mount points and squashfs images: two paths that
+        // lead to one directory through a symlink are the same mount point
         {
             std::error_code canon_ec;
             const auto canonical_mount = fs::canonical(mount, canon_ec);
@@ -398,13 +404,12 @@ concretise_env(const std::vector<resolved_uenv>& input_uenvs,
                     "unable to resolve the mount point {} for {}: {}", mount,
                     label_str, canon_ec.message()));
             }
-            mount = canonical_mount;
-            if (used_mounts.count(mount)) {
+            if (used_mounts.count(canonical_mount)) {
                 return unexpected(fmt::format("more than one image mounted "
                                               "at the mount point '{}'",
                                               mount));
             }
-            used_mounts.insert(mount);
+            used_mounts.insert(canonical_mount);
 
             const auto canonical_sqfs = fs::canonical(info.sqfs_path, canon_ec);
             if (canon_ec) {

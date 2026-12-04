@@ -4,6 +4,7 @@
 
 - #203 [improvement] `fuse` cache directory listings
 - #202 [improvement] `kernel` mounting requests parallel squashfs decompression (`threads=multi`)
+- #201 [feature] `fuse` add `--tmpfs` and `--bind-mount` to `squashfs-mount`
 
 ## 10.2.1
 

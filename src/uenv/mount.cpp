@@ -3,12 +3,16 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
-#include <ranges>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/mount.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -16,202 +20,446 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/mount.h>
-#include <uenv/parse.h>
 #include <util/expected.h>
 #include <util/fs.h>
 
 namespace uenv {
 
-// A mount_description has string descriptions of the squashfs file path and
-// mount path taken from parsing a CLI argument or environment variable.
-// Convert this to a mount_pair by converting these to std::filesystem::path,
-// and validating that the squashfs file exists and can be read.
-// The existance of the mount points is not checked, because these need to be
-// checked when mounting.
-// Note: the squashfs validation here is advisory - it produces a fast, clear
-// error before anything is mounted. It is NOT security-relevant, because the
-// path can change between this check and the mount. The authoritative check is
-// performed on the exact fd that is bound to the loop device, in
-// attach_loop_device().
-// Both privileged kernel-backend callers (the setuid helper and the Slurm
-// plugin) run this function with the calling user's credentials, so every path
-// it touches, and every error message it produces, is limited to what that
-// user could have discovered for themselves. Do not move it back above a
-// privilege elevation: as root it becomes an existence/type/first-4-bytes
-// oracle for arbitrary paths.
+namespace {
+// The canonical form of the path of an image or a --bind-mount source. These
+// are taken from the host before anything is mounted, so their symlinks can be
+// resolved at once. A destination is not resolved: see destination_path.
+//   - absolute: a relative path is resolved against the working directory;
+//   - symlinks are replaced by their targets, as far along the path as it
+//     exists on disk. From the first component that does not exist, the
+//     rest is kept as written;
+//   - no "." or ".." components, and no trailing separator.
+//
+// For example, when
+//   - the working directory is /home/bob;
+//   - /scratch is a symlink to /mnt/scratch;
+//   - /mnt/scratch/new and /home/bob/missing do not exist;
+// the canonical forms are
+//   ./data/         ->  /home/bob/data
+//   /scratch/new/x  ->  /mnt/scratch/new/x
+//   ./missing/../b  ->  /home/bob/b
+util::expected<std::filesystem::path, std::string>
+canonical_path(const std::filesystem::path& p) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    // weakly_canonical alone leaves a relative path relative when its first
+    // component does not exist. The two errors are checked separately: an
+    // empty path is an error of absolute, and the second call resets ec.
+    const auto absolute = fs::absolute(p, ec);
+    if (ec) {
+        return util::unexpected{ec.message()};
+    }
+    auto result = fs::weakly_canonical(absolute, ec);
+    if (ec) {
+        return util::unexpected{ec.message()};
+    }
+    // weakly_canonical keeps a trailing separator when the end of the path
+    // does not exist: drop it, so that "/a/missing/" is "/a/missing"
+    if (!result.has_filename() && result != result.root_path()) {
+        result = result.parent_path();
+    }
+    return result;
+}
+
+// true if `inner` is a path below `outer`: /a/b is below /a, and /a is not
+// below /a
+bool is_below(const std::filesystem::path& inner,
+              const std::filesystem::path& outer) {
+    return inner != outer && util::is_child(inner, outer);
+}
+
+// Turn one --sqfs entry, as it was written, into a mount_pair: the image path
+// in canonical form and checked, and the mount point from destination_path.
+//
+// The image is checked by opening it: it must be a regular file that the
+// caller can read, and start with the squashfs magic number. This check is
+// here to give a clear error early. It is not what makes the mount safe,
+// because the file at that path can be replaced before a backend opens it.
+// The backends check again, on the descriptor that they go on to mount
+// (open_squashfs).
+//
+// This must run with the credentials of the calling user. As root, it would
+// tell a user whether any path exists, what type of file it is, and whether
+// it starts with "hsqs". Both privileged callers of the kernel backend (the
+// setuid helper and the Slurm plugin) call it before they elevate: keep it
+// there.
 util::expected<mount_pair, std::string>
 make_mount_pair(const mount_description& d) {
-    namespace fs = std::filesystem;
-
-    std::error_code ec{};
-    const auto mount = fs::weakly_canonical(fs::path(d.mount_path), ec);
-    if (ec) {
-        return util::unexpected{fmt::format("invalid mount point {} ({})",
-                                            d.mount_path, ec.message())};
+    const auto mount = destination_path(d.mount_path);
+    if (!mount) {
+        return util::unexpected{mount.error()};
     }
-
-    const auto sqfs = fs::weakly_canonical(fs::path(d.sqfs_path), ec);
-    if (ec) {
+    const auto sqfs = canonical_path(d.sqfs_path);
+    if (!sqfs) {
         return util::unexpected{
-            fmt::format("invalid squashfs {} ({})", d.sqfs_path, ec.message())};
+            fmt::format("invalid squashfs {} ({})", d.sqfs_path, sqfs.error())};
     }
 
-    // Distinguish "cannot look at it" from "is not a regular file". fs::status
-    // reports EACCES through `ec` and then is_regular_file(status) is false, so
-    // folding the two together would report a file the caller may not read - or
-    // whose directory they may not traverse - as "is not a regular file". That
-    // is now the ordinary outcome for an image the caller has no access to,
-    // because these checks run with the caller's credentials, so the
-    // diagnosis has to be accurate.
-    const auto status = fs::status(sqfs, ec);
-    if (ec) {
+    // Open the image and check it on the descriptor, which is then closed:
+    // the backends open the image again when they mount it. Give the reason
+    // for a failure: "unable to read" on its own sends users looking for a
+    // corrupt image when they have no permission to read it.
+    if (auto fd = open_squashfs(sqfs.value()); !fd) {
         return util::unexpected{fmt::format("unable to read squashfs {} ({})",
-                                            sqfs.string(), ec.message())};
-    }
-    if (!fs::is_regular_file(status)) {
-        return util::unexpected{fmt::format(
-            "invalid squashfs {} (is not a regular file)", sqfs.string())};
+                                            sqfs->string(), fd.error())};
     }
 
-    // A valid squashfs file contains the magic string "hsqs" in the first 4
-    // bytes. Use the error_code overload: the throwing one would terminate the
-    // setuid helper, which has no handler, if the file went away or became
-    // unreadable after the check above.
-    if (fs::file_size(sqfs, ec) < 4 || ec) {
-        return util::unexpected{fmt::format(
-            "unable to read squashfs {} (not a valid squashfs file)",
-            sqfs.string())};
-    }
-    // Note that a file the caller has no access to gets this far: its metadata
-    // is readable whenever the containing directory can be traversed, so it is
-    // the open below - not the checks above - that reports the refusal. Say
-    // why it failed: "unable to read" on its own sends users looking for a
-    // corrupt image rather than a permission problem.
-    errno = 0;
-    if (auto file = std::ifstream{sqfs, std::ios::binary}) {
-        std::array<char, 4> magic{};
-        file.read(reinterpret_cast<char*>(magic.data()), magic.size());
-
-        // Compare against little-endian 'hsqs'
-        if (!(magic[0] == 'h' && magic[1] == 's' && magic[2] == 'q' &&
-              magic[3] == 's')) {
-            return util::unexpected{fmt::format(
-                "unable to read squashfs {} (not a valid squashfs file)",
-                sqfs.string())};
-        }
-    } else {
-        const int open_errno = errno;
-        return util::unexpected{fmt::format(
-            "unable to read squashfs {}{}", sqfs.string(),
-            open_errno ? fmt::format(" ({})", strerror(open_errno)) : "")};
-    }
-
-    return mount_pair{.sqfs = sqfs, .mount = mount};
+    return mount_pair{.sqfs = sqfs.value(), .mount = mount.value()};
 }
 
-util::expected<std::vector<uenv::mount_pair>, std::string>
-validate_mount_list(const mount_list& input) {
+// Turn one --bind-mount entry, as it was written, into a bindmount_pair: the
+// source in canonical form, and the destination from destination_path.
+util::expected<bindmount_pair, std::string>
+make_bindmount_pair(const bindmount_description& d) {
+    auto dst = destination_path(d.dst);
+    if (!dst) {
+        return util::unexpected{dst.error()};
+    }
+    auto src = canonical_path(d.src);
+    if (!src) {
+        return util::unexpected{fmt::format("invalid bind-mount source {} ({})",
+                                            d.src, src.error())};
+    }
+    return bindmount_pair{.src = std::move(src.value()),
+                          .dst = std::move(dst.value())};
+}
+
+// The size of a --tmpfs in a plan, from the size that was written.
+//   no size, 0            ->  none: the default size of the kernel
+//   1 to max_tmpfs_size   ->  that size
+//   larger                ->  an error
+// No value is passed on that the kernel reads as "no limit": that is 0, and a
+// size so large that it wraps to 0 when the kernel rounds it up to a page.
+util::expected<std::optional<std::uint64_t>, std::string>
+tmpfs_size(const tmpfs_description& d) {
+    if (!d.size || d.size.value() == 0) {
+        return std::nullopt;
+    }
+    if (d.size.value() > max_tmpfs_size) {
+        return util::unexpected{
+            fmt::format("invalid --tmpfs size {} for {}: the maximum is {}",
+                        d.size.value(), d.mount, max_tmpfs_size)};
+    }
+    return d.size;
+}
+
+// the entries of `plan` that are a T (a mount_pair, for example), in the
+// order to mount them
+template <typename T> std::vector<T> entries_of(const mount_plan& plan) {
+    std::vector<T> result;
+    for (const auto& step : plan.steps()) {
+        if (std::holds_alternative<T>(step.entry)) {
+            result.push_back(std::get<T>(step.entry));
+        }
+    }
+    return result;
+}
+} // namespace
+
+util::expected<std::filesystem::path, std::string>
+destination_path(const std::string& text) {
     namespace fs = std::filesystem;
-
-    if (input.empty()) {
-        return input;
-    }
-
-    // Iterate over the mount points and verify whether they exist.
-    // There is a wrinkle: a mount point may be "inside" another mount
-    // point, and thus rely on the other mount first being mounted before it
-    // can be mounted. We first sort the mount entries so that they can be
-    // mounted like this, and only check for existance of "root" mounts that
-    // are not inside another mount.
-    //
-    // Note that we do not check for the existance of mount points that have
-    // to be provided by another mount. This would be very tricky, without
-    // starting to parse squashfs files and their meta data - WHICH WE DO NOT
-    // WANT TO DO BECAUSE THIS CODE RUNS IN THE PRIVILAGED HELPER.
-
-    std::vector<uenv::mount_pair> mounts{input};
-    std::sort(std::begin(mounts), std::end(mounts),
-              [](const auto& lhs, const auto& rhs) {
-                  return lhs.mount.compare(rhs.mount) < 0;
-              });
-
-    auto is_child = [](const fs::path& parent, const fs::path& child) -> bool {
-        auto rel = child.lexically_relative(parent);
-        return !rel.empty() && *rel.begin() != "..";
+    auto invalid = [&text](const std::string& reason) {
+        return util::unexpected{
+            fmt::format("invalid mount point {} ({})", text, reason)};
     };
-
-    auto mview = std::ranges::transform_view(
-        mounts, [](const auto& in) -> const fs::path& { return in.mount; });
-
-    // check whether there are two identical mount points.
-    // take advantage of the list being sorted.
-    if (auto it = std::adjacent_find(mview.begin(), mview.end());
-        it != mview.end()) {
-        return util::unexpected{fmt::format(
-            "the mount point {} is used to mount more than one squashfs", *it)};
+    std::error_code ec;
+    auto result = fs::absolute(fs::path(text), ec).lexically_normal();
+    if (ec) {
+        return invalid(ec.message());
+    }
+    if (!result.has_filename() && result != result.root_path()) {
+        result = result.parent_path();
     }
 
-    const auto b = std::begin(mview);
-    const auto e = std::cend(mview);
-
-    // Check that a mount point is an existing directory. The throwing
-    // overloads of std::filesystem must not be used here: a mount point
-    // that cannot be examined (EACCES on a parent, ENAMETOOLONG, a stale
-    // network file system) would terminate the process.
-    auto check_mount_point =
-        [](const fs::path& p) -> util::expected<void, std::string> {
-        if (auto r = util::check_dir(p); !r) {
-            return util::unexpected{
-                fmt::format("the mount path {} {}", p.string(), r.error())};
-        }
-        return {};
-    };
-
-    // check whether the first mount point exists
-    if (auto ok = check_mount_point(*b); !ok) {
-        return util::unexpected{ok.error()};
+    // Removing a ".." from the text names another directory when the ".."
+    // comes after a symlink: if /a/link is a symlink to /b/sub, then /a/link/..
+    // is /b, and not /a.
+    const auto written = canonical_path(text);
+    if (!written) {
+        return invalid(written.error());
     }
-    // iterate over the remaining mounts
-    for (auto c = b + 1; c != e; ++c) {
-        auto parent = std::find_if(
-            b, c, [&c, is_child](const auto& it) { return is_child(it, *c); });
-        if (parent == c) { // there is no parent
-            if (auto ok = check_mount_point(*c); !ok) {
-                return util::unexpected{ok.error()};
-            }
-        } else {
-            spdlog::warn("the mount {} is inside another mount {}", *c,
-                         *(c - 1));
-        }
+    const auto without_dots = canonical_path(result);
+    if (!without_dots) {
+        return invalid(without_dots.error());
     }
-
-    return mounts;
+    if (written.value() != without_dots.value()) {
+        return invalid("it has a '..' after a symlink");
+    }
+    return result;
 }
 
-util::expected<mount_list, std::string>
-validate_mount_descriptions(const std::vector<mount_description>& input) {
-    mount_list mounts;
-    for (auto desc : input) {
-        if (auto mount = uenv::make_mount_pair(desc); !mount) {
-            return util::unexpected{
-                fmt::format("invalid squashfs mount {}:{} - {}", desc.sqfs_path,
-                            desc.mount_path, mount.error())};
-        } else {
-            mounts.push_back(mount.value());
+util::expected<util::unique_fd, std::string>
+open_mount_point(const std::filesystem::path& dst) {
+    auto error = [&dst](std::string_view reason) {
+        return util::unexpected{
+            fmt::format("the mount point {} {}", dst.string(), reason)};
+    };
+    // with O_PATH and O_NOFOLLOW, the open of a symlink gives a descriptor of
+    // the symlink itself
+    util::unique_fd fd{::open(dst.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC)};
+    struct stat st = {};
+    if (!fd || ::fstat(fd.get(), &st) != 0) {
+        if (errno == ENOENT || errno == ENOTDIR) {
+            return error("does not exist");
+        }
+        return error(fmt::format("can't be accessed: {}", strerror(errno)));
+    }
+    if (S_ISLNK(st.st_mode)) {
+        return error("is a symlink");
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        return error("is not a directory");
+    }
+    return fd;
+}
+
+util::expected<made_mount, std::string>
+record_mount(const std::filesystem::path& dst) {
+    const auto root = open_mount_point(dst);
+    if (!root) {
+        return util::unexpected{root.error()};
+    }
+    struct stat st = {};
+    if (::fstat(root->get(), &st) != 0) {
+        return util::unexpected{
+            fmt::format("unable to examine the mount on {}: {}", dst.string(),
+                        strerror(errno))};
+    }
+    return made_mount{
+        .destination = dst, .device = st.st_dev, .inode = st.st_ino};
+}
+
+util::expected<void, std::string>
+check_visible(const std::vector<made_mount>& mounts) {
+    for (const auto& m : mounts) {
+        const auto now = record_mount(m.destination);
+        if (!now || now->device != m.device || now->inode != m.inode) {
+            return util::unexpected{fmt::format(
+                "the mount on {} is hidden by another requested mount, which "
+                "leads to the same place through a symlink: write the mount "
+                "points without symlinks",
+                m.destination.string())};
+        }
+    }
+    return {};
+}
+
+mount_kind kind_of(const mount_entry& entry) {
+    struct kind {
+        mount_kind operator()(const mount_pair&) const {
+            return mount_kind::sqfs;
+        }
+        mount_kind operator()(const bindmount_pair&) const {
+            return mount_kind::bind_mount;
+        }
+        mount_kind operator()(const tmpfs_mount&) const {
+            return mount_kind::tmpfs;
+        }
+    };
+    return std::visit(kind{}, entry);
+}
+
+const std::filesystem::path& destination_of(const mount_entry& entry) {
+    struct destination {
+        const std::filesystem::path& operator()(const mount_pair& m) const {
+            return m.mount;
+        }
+        const std::filesystem::path& operator()(const bindmount_pair& b) const {
+            return b.dst;
+        }
+        const std::filesystem::path& operator()(const tmpfs_mount& t) const {
+            return t.mount;
+        }
+    };
+    return std::visit(destination{}, entry);
+}
+
+// Sorting by destination is all that the order needs. A mount has to come
+// after the mount that its mount point is inside, and the sort puts /a before
+// /a/b: paths are compared one component at a time, so a path comes before
+// everything that is below it, with nothing else in between:
+//   /a  /a/b  /a/b/c  /a-b  /z
+//
+// Sources have no effect on the order. --bind-mount=/a/src:/b does not have
+// to wait for a mount on /a, because every image and bind source is taken
+// from the host before anything is mounted (capture_sources in
+// mount_rootless.cpp, open_images in mount_kernel.cpp).
+util::expected<mount_plan, std::string>
+impl::plan_from_entries(std::vector<mount_entry> entries) {
+    std::ranges::stable_sort(entries, {}, destination_of);
+
+    const auto duplicate =
+        std::ranges::adjacent_find(entries, {}, destination_of);
+    if (duplicate != entries.end()) {
+        return util::unexpected{
+            fmt::format("{} is the destination of more than one mount",
+                        destination_of(*duplicate).string())};
+    }
+
+    mount_plan plan;
+    // The entries that the current one is below, outermost first: the last one
+    // is its provider. An entry that the current one is not below is dropped,
+    // because the sort puts nothing that is below it any later.
+    std::vector<mount_entry> enclosing;
+    for (const auto& entry : entries) {
+        while (!enclosing.empty() &&
+               !is_below(destination_of(entry),
+                         destination_of(enclosing.back()))) {
+            enclosing.pop_back();
+        }
+        plan.steps_.push_back(
+            {.entry = entry,
+             .provider = enclosing.empty() ? std::nullopt
+                                           : std::optional{enclosing.back()}});
+        enclosing.push_back(entry);
+    }
+    return plan;
+}
+
+mount_list mount_plan::images() const {
+    return entries_of<mount_pair>(*this);
+}
+
+//
+// A step of mount_plan::create that the unit tests call directly. The tests
+// declare it: it is not part of the interface in mount.h.
+//
+namespace impl {
+
+// Check what can be checked on disk before anything is mounted: every mount
+// point on the host (open_mount_point), and every --bind-mount source, which
+// must be an existing directory. The error is the first check that fails.
+//
+// This is here to give a clear error early. The backends open every mount
+// point again when its turn comes. One that is inside another requested mount
+// can only be checked then.
+util::expected<void, std::string> check_mount_points(const mount_plan& plan) {
+    for (const auto& step : plan.steps()) {
+        if (step.provider) {
+            continue;
+        }
+        if (auto r = open_mount_point(destination_of(step.entry)); !r) {
+            return util::unexpected{r.error()};
         }
     }
 
-    return validate_mount_list(mounts);
+    // a bind-mount source is always the host's directory, also when it is
+    // inside another destination
+    for (const auto& b : entries_of<bindmount_pair>(plan)) {
+        if (auto r = util::check_dir(b.src); !r) {
+            return util::unexpected{fmt::format("the bind-mount source {} {}",
+                                                b.src.string(), r.error())};
+        }
+    }
+    return {};
 }
 
-util::expected<mount_list, std::string>
-parse_and_validate_mounts(const std::string& description) {
-    auto mount_descriptions = uenv::parse_mount_list(description);
-    if (!mount_descriptions) {
-        return util::unexpected{mount_descriptions.error().message()};
+} // namespace impl
+
+util::expected<mount_plan, std::string>
+mount_plan::create(const mount_request& request) {
+    const auto requested =
+        request.sqfs.size() + request.bind_mounts.size() + request.tmpfs.size();
+    if (requested > max_mounts) {
+        return util::unexpected{
+            fmt::format("{} mounts were requested: the maximum is {}",
+                        requested, max_mounts)};
     }
 
-    return validate_mount_descriptions(mount_descriptions.value());
+    std::vector<mount_entry> entries;
+    for (const auto& d : request.sqfs) {
+        auto m = make_mount_pair(d);
+        if (!m) {
+            return util::unexpected{
+                fmt::format("invalid squashfs mount {}:{} - {}", d.sqfs_path,
+                            d.mount_path, m.error())};
+        }
+        entries.push_back(std::move(m.value()));
+    }
+    for (const auto& d : request.bind_mounts) {
+        auto b = make_bindmount_pair(d);
+        if (!b) {
+            return util::unexpected{b.error()};
+        }
+        entries.push_back(std::move(b.value()));
+    }
+    for (const auto& d : request.tmpfs) {
+        auto size = tmpfs_size(d);
+        if (!size) {
+            return util::unexpected{size.error()};
+        }
+        auto mount = destination_path(d.mount);
+        if (!mount) {
+            return util::unexpected{mount.error()};
+        }
+        entries.push_back(tmpfs_mount{.mount = std::move(mount.value()),
+                                      .size = size.value()});
+    }
+
+    auto plan = impl::plan_from_entries(std::move(entries));
+    if (!plan) {
+        return util::unexpected{plan.error()};
+    }
+    if (auto r = impl::check_mount_points(plan.value()); !r) {
+        return util::unexpected{r.error()};
+    }
+    return plan;
+}
+
+util::expected<void, std::string> check_squashfs_fd(int fd) {
+    struct stat st = {};
+    if (::fstat(fd, &st) != 0) {
+        return util::unexpected{std::string{strerror(errno)}};
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return util::unexpected{std::string{"is not a regular file"}};
+    }
+
+    // a squashfs image starts with the magic number "hsqs"
+    constexpr std::string_view squashfs_magic{"hsqs"};
+    std::array<char, 4> magic{};
+    ssize_t n = 0;
+    do {
+        n = ::pread(fd, magic.data(), magic.size(), 0);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        return util::unexpected{std::string{strerror(errno)}};
+    }
+    if (n != static_cast<ssize_t>(magic.size()) ||
+        std::string_view{magic.data(), magic.size()} != squashfs_magic) {
+        return util::unexpected{std::string{"not a valid squashfs file"}};
+    }
+    return {};
+}
+
+util::expected<util::unique_fd, std::string>
+open_squashfs(const std::filesystem::path& path, int flags) {
+    // O_NONBLOCK: the open of a FIFO for reading returns at once instead of
+    // waiting for a writer. It has no effect on the open of a regular file.
+    // O_NOCTTY: a terminal does not become the controlling terminal.
+    util::unique_fd fd{::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK |
+                                                O_NOCTTY | flags)};
+    if (!fd) {
+        return util::unexpected{std::string{strerror(errno)}};
+    }
+    if (auto r = check_squashfs_fd(fd.get()); !r) {
+        return util::unexpected{r.error()};
+    }
+
+    // O_NONBLOCK was for the open: the descriptor is a regular file's, and is
+    // handed on as an ordinary blocking one
+    const int status_flags = ::fcntl(fd.get(), F_GETFL);
+    if (status_flags < 0 ||
+        ::fcntl(fd.get(), F_SETFL, status_flags & ~O_NONBLOCK) != 0) {
+        return util::unexpected{std::string{strerror(errno)}};
+    }
+    return fd;
 }
 
 util::expected<void, std::string> mount(std::optional<std::string> source,
