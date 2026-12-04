@@ -250,19 +250,15 @@ do_mount(const std::vector<opened_image>& images) {
         return {};
     }
 
+    std::vector<made_mount> made;
     for (auto& entry : images) {
         std::string mount_point = entry.mount;
         std::string squashfs_file = entry.sqfs;
 
-        // Check the mount point exists inside the mount loop, because the
-        // mount point may have been created inside a previous mount.
-        // This runs in the Slurm plugin as well as the setuid helper, so it
-        // must not throw: an exception would terminate slurmstepd.
-        std::error_code ec;
-        if (!std::filesystem::is_directory(mount_point, ec)) {
-            return util::unexpected(fmt::format(
-                "the mount point {} is not a valid path: {}", mount_point,
-                ec ? ec.message() : "not a directory"));
+        // Check the mount point inside the mount loop, because it may be
+        // provided by a previous mount.
+        if (auto r = open_mount_point(entry.mount); !r) {
+            return util::unexpected(r.error());
         }
 
         auto loop = attach_loop_device(entry.fd.get(), squashfs_file);
@@ -305,9 +301,15 @@ do_mount(const std::vector<opened_image>& images) {
                 "failed to mount {} at {} via {}: {}{}", squashfs_file,
                 mount_point, loop->path, strerror(saved_errno), hint));
         }
+
+        auto m = record_mount(entry.mount);
+        if (!m) {
+            return util::unexpected(m.error());
+        }
+        made.push_back(std::move(m.value()));
     }
 
-    return {};
+    return check_visible(made);
 }
 
 } // namespace uenv

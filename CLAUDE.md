@@ -314,27 +314,41 @@ There is no runtime switch between them.
   source is a detached `open_tree(OPEN_TREE_CLONE)` copy. A bind source inside
   an `--sqfs` destination is therefore the *host's* directory, not the
   image's. Because of that, the mount order is just the lexical order of the
-  destinations, and a mount point inside a bind can be checked on the host up
-  front (both in `uenv::mount_plan::create()`). This needs
-  Linux 5.12 or later (`mount_setattr`).
+  destinations (`uenv::mount_plan::create()`). This needs Linux 5.12 or later
+  (`mount_setattr`).
 
-  Every mount on this backend is made on a descriptor of its mount point,
-  never on a path (`apply_mounts()` in `mount_rootless.cpp`). A mount point
-  on the host is opened by the plan's path. One inside another requested
-  mount is opened from the root of that mount, one name at a time with
-  `O_NOFOLLOW` (`open_inside()`), because the plan can not see inside a mount
-  that does not exist yet: a symlink there is an error, not followed. A bind
-  uses `move_mount()`, a tmpfs the new mount API (`fsopen`/`fsmount`), and a
-  squashfuse daemon calls `fchdir()` to the descriptor and mounts on `"."`.
-  Do not change any of them back to a path: the mount would then go wherever
-  a symlink in an image or in a bind source points. The kernel backend still
+  Every mount on this backend is made on a descriptor of its mount point
+  (`apply_mounts()` in `mount_rootless.cpp`): a bind uses `move_mount()`, a
+  tmpfs the new mount API (`fsopen`/`fsmount`), and a squashfuse daemon calls
+  `fchdir()` to the descriptor and mounts on `"."`. The mount points inside a
+  `--tmpfs` are created on the descriptor from `fsmount()`, before the tmpfs is
+  attached, so that nothing can be created anywhere else. The kernel backend
   mounts on a path.
+
+  **A destination is the path that was requested.** `destination_path()`
+  (`src/uenv/mount.h`) makes it absolute and tidies the text, and nothing
+  resolves its symlinks: where they lead depends on the mounts that are made
+  first. Do not canonicalise a destination, in the plan or in a frontend. With
+  `--tmpfs=/x --bind-mount=/src:/x/data`, that would follow a symlink on the
+  host at `/x/data`, which the tmpfs hides. Sources are the opposite: they are
+  taken from the host before any mount, and are canonicalised.
+
+  Both backends then apply the same checks, with functions from `mount.h`:
+
+  - `open_mount_point()`, when the turn of a mount comes: the mount point
+    exists, is a directory, and is not a symlink. A symlink earlier in the
+    path is followed, on the host and inside another mount. The plan makes the
+    same check early for the mount points on the host.
+  - `record_mount()` after each mount, and `check_visible()` after the last:
+    every destination still shows its own mount. The order comes from the text
+    of the destinations, so with `/s -> /mnt/s`, a mount on `/s` is made after
+    one on `/mnt/s/x`, and hides it. This check is what makes that an error.
 
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or
   `UENV_MOUNT_LIST` into a `mount_request`: paths as written, nothing
   examined. `uenv::mount_plan::create()` (`src/uenv/mount.h`) turns that into a
-  `mount_plan`: canonical paths, validated, with the order to mount in. Raw
+  `mount_plan`: absolute paths, validated, with the order to mount in. Raw
   strings never reach `mount.cpp`, and nothing but a `mount_plan` reaches a
   backend. The kernel backend only produces requests with `--sqfs` entries,
   and `open_images()` refuses a plan that has any other kind.

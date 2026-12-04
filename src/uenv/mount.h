@@ -51,10 +51,12 @@ struct mount_request {
 //
 // mounts that are ready to be mounted
 //
-// Every path is in canonical form: absolute (a relative path is resolved
-// against the working directory), lexically normal, with symlinks in the part
-// that exists resolved, and without a trailing separator. That is the one
-// spelling that paths are compared in by the functions below.
+// Every path is absolute (a relative path is resolved against the working
+// directory), without "." or ".." components or a trailing separator.
+// - The sources (`sqfs`, `src`) are taken from the host before anything is
+//   mounted, and their symlinks are resolved.
+// - The destinations (`mount`, `dst`) are the paths that were requested: see
+//   destination_path.
 //
 
 struct mount_pair {
@@ -111,6 +113,21 @@ struct mount_step {
     std::optional<mount_entry> provider;
 };
 
+// The path to mount on, for a destination that was written as `text`: the same
+// path made absolute, without "." or ".." components or a trailing separator.
+// In /home/bob:
+//   ./a/../b/  ->  /home/bob/b
+//
+// Symlinks are kept. Where they lead depends on the mounts that are made first:
+// with --tmpfs=/x --bind-mount=/src:/x/data, the path /x/data is a directory in
+// the tmpfs, whatever it is on the host. So they are followed by the kernel,
+// when the mount point is opened (open_mount_point).
+//
+// A ".." after a symlink is an error, because removing it names another
+// directory.
+util::expected<std::filesystem::path, std::string>
+destination_path(const std::string& text);
+
 class mount_plan;
 
 namespace impl {
@@ -128,13 +145,13 @@ plan_from_entries(std::vector<mount_entry> entries);
 //
 // A plan with steps can only come from mount_plan::create, so every
 // mount_plan has these properties:
-// - every path is in canonical form;
+// - every path has the form described above;
 // - every squashfs image has been checked: it is a regular file that the
 //   caller can read, and it starts with the squashfs magic number;
-// - every mount point and bind-mount source that can be checked before
-//   mounting is an existing directory. A mount point inside a --sqfs or
-//   --tmpfs destination is provided by that mount, and can not be checked
-//   before it is mounted;
+// - every bind-mount source, and every mount point that is not inside another
+//   destination, is an existing directory. A mount point inside another
+//   destination is provided by that mount, and can not be checked before it is
+//   mounted;
 // - no two steps have the same destination;
 // - the steps are sorted by destination, which puts a directory before
 //   everything below it:
@@ -196,6 +213,40 @@ util::expected<void, std::string> check_squashfs_fd(int fd);
 // that are in effect: see mount_plan::create.
 util::expected<util::unique_fd, std::string>
 open_squashfs(const std::filesystem::path& path, int flags = 0);
+
+//
+// for the backends, when they make the mounts of a plan
+//
+
+// Open the directory to mount on, in the tree as the mounts made so far have
+// left it. The descriptor is an O_PATH one.
+//
+// A symlink earlier in the path is followed, but `dst` itself must be an
+// existing directory, and not a symlink to one. The error names the path.
+util::expected<util::unique_fd, std::string>
+open_mount_point(const std::filesystem::path& dst);
+
+// A mount that has been made, and the directory that its destination showed
+// directly afterwards: the root of the mount.
+struct made_mount {
+    std::filesystem::path destination;
+    dev_t device;
+    ino_t inode;
+};
+
+// call this directly after mounting on `dst`
+util::expected<made_mount, std::string>
+record_mount(const std::filesystem::path& dst);
+
+// Check that every destination still shows the mount that was made on it. Call
+// this when all mounts of a plan have been made.
+//
+// The steps of a plan are ordered by the text of the destinations, which does
+// not show that two paths lead to one place. When /s is a symlink to /mnt/s,
+// a plan with /mnt/s/x and /s mounts on /mnt/s/x first, and the mount on /s
+// then hides it.
+util::expected<void, std::string>
+check_visible(const std::vector<made_mount>& mounts);
 
 /// wrapper to `mount` from `sys/mount.h`
 util::expected<void, std::string> mount(std::optional<std::string> source,

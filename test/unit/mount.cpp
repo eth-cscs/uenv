@@ -767,11 +767,11 @@ TEST_CASE("mount_plan::create: canonical paths", "[mount]") {
     fs::remove_all(tmpdir);
 }
 
-// A destination that is written inside another destination is a path in the
-// tree that the other mount provides: symlinks on the host are not resolved
-// in the part of it that is inside.
-TEST_CASE("mount_plan::create: symlinks and nested destinations", "[mount]") {
+// A destination in a plan is the path that was written: no symlink on the host
+// is followed, whether or not the destination is inside another one.
+TEST_CASE("mount_plan::create: symlinks in destinations", "[mount]") {
     namespace fs = std::filesystem;
+    using Catch::Matchers::ContainsSubstring;
     using uenv::mount_kind;
     using D = std::vector<fs::path>;
     using K = std::vector<mount_kind>;
@@ -783,32 +783,22 @@ TEST_CASE("mount_plan::create: symlinks and nested destinations", "[mount]") {
     fs::create_symlink("../elsewhere/data", tmpdir / "x" / "data");
     fs::create_symlink("elsewhere", tmpdir / "link");
 
-    // a symlink on the host is resolved for a destination on the host
+    // a symlink on the way to a mount point is kept
     {
         auto plan = plan_mounts({}, {}, dir + "/link/data");
         REQUIRE(plan);
-        REQUIRE(destinations(*plan) == D{tmpdir / "elsewhere" / "data"});
+        REQUIRE(destinations(*plan) == D{tmpdir / "link" / "data"});
     }
+    // a mount point on the host that is itself a symlink is refused
     {
         auto plan = plan_mounts({}, dir + "/src:" + dir + "/x/data");
-        REQUIRE(plan);
-        REQUIRE(destinations(*plan) == D{tmpdir / "elsewhere" / "data"});
+        REQUIRE(!plan);
+        REQUIRE(plan.error() ==
+                fmt::format("the mount point {}/x/data is a symlink", dir));
+        REQUIRE(!plan_mounts({}, {}, dir + "/link/"));
     }
-    // and for the part of a destination that leads to another destination
-    {
-        auto plan = plan_mounts({}, dir + "/src:" + dir + "/link/data/new",
-                                dir + "/elsewhere/data");
-        REQUIRE(plan);
-        REQUIRE(destinations(*plan) ==
-                D{tmpdir / "elsewhere" / "data",
-                  tmpdir / "elsewhere" / "data" / "new"});
-        REQUIRE(kinds(*plan) == K{mount_kind::tmpfs, mount_kind::bind_mount});
-        REQUIRE(bind_of_source(*plan, tmpdir / "src") ==
-                tmpdir / "elsewhere" / "data" / "new");
-    }
-    // but not inside another destination: x/data is a directory in the
-    // tmpfs on x, whatever x/data is on the host. Either order on the command
-    // line.
+    // inside another destination, x/data is a directory in the tmpfs on x,
+    // whatever it is on the host. Either order on the command line.
     {
         auto plan =
             plan_mounts({}, dir + "/src:" + dir + "/x/data", dir + "/x");
@@ -821,104 +811,126 @@ TEST_CASE("mount_plan::create: symlinks and nested destinations", "[mount]") {
                                 dir + "/x/data/deeper:1," + dir + "/x/data:2," +
                                     dir + "/x:3");
         REQUIRE(plan);
-        REQUIRE(destinations(*plan) == D{tmpdir / "x", tmpdir / "x" / "data",
-                                         tmpdir / "x" / "data" / "deeper"});
         REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "x" / "data" / "deeper");
         REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "x" / "data");
         REQUIRE(tmpfs_of_size(*plan, 3) == tmpdir / "x");
     }
-    // the directory that the symlink points to is then not a destination: an
-    // entry there is a separate mount, and still resolved on the host
+    // two spellings of one directory are two destinations in the plan: the
+    // backends find that one hides the other (check_visible)
     {
-        auto plan = plan_mounts({}, {},
-                                dir + "/x/data/y:1," + dir + "/x:2," + dir +
-                                    "/link/data/y:3");
-        REQUIRE(plan);
-        REQUIRE(destinations(*plan) == D{tmpdir / "elsewhere" / "data" / "y",
-                                         tmpdir / "x",
-                                         tmpdir / "x" / "data" / "y"});
-        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "x" / "data" / "y");
-        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "x");
-        REQUIRE(tmpfs_of_size(*plan, 3) == tmpdir / "elsewhere" / "data" / "y");
-    }
-    // ".." leaves a destination again
-    {
-        auto plan = plan_mounts(
-            {}, {}, dir + "/x:1," + dir + "/x/data/../../link/data:2");
+        auto plan =
+            plan_mounts({}, {}, dir + "/link/data," + dir + "/elsewhere/data");
         REQUIRE(plan);
         REQUIRE(destinations(*plan) ==
-                D{tmpdir / "elsewhere" / "data", tmpdir / "x"});
-        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "x");
-        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "elsewhere" / "data");
+                D{tmpdir / "elsewhere" / "data", tmpdir / "link" / "data"});
     }
+    // the same spelling twice is a duplicate
+    REQUIRE(!plan_mounts({}, {},
+                         dir + "/x," + dir + "/x/data," + dir + "/x/data/"));
+
+    // the source of a bind mount is resolved on the host
+    {
+        auto plan = plan_mounts({}, dir + "/x/data:" + dir + "/src");
+        REQUIRE(plan);
+        REQUIRE(bind_of_source(*plan, tmpdir / "elsewhere" / "data") ==
+                tmpdir / "src");
+    }
+
+    // ".." after a directory is removed. After a symlink it is an error: the
+    // text without it names another directory (link/.. is dir, but
+    // x/data/.. is elsewhere, and not x)
     {
         auto plan = plan_mounts({}, {}, dir + "/x," + dir + "/x/a/../b");
         REQUIRE(plan);
         REQUIRE(destinations(*plan) == D{tmpdir / "x", tmpdir / "x" / "b"});
-    }
-    // the same destination spelled through the symlink and directly
-    REQUIRE(
-        !plan_mounts({}, {}, dir + "/link/data," + dir + "/elsewhere/data"));
-    REQUIRE(!plan_mounts({}, {},
-                         dir + "/x," + dir + "/x/data," + dir + "/x/data/"));
-
-    // destinations that are not written one below the other are each
-    // resolved on the host
-    {
-        fs::create_directories(tmpdir / "a");
-        fs::create_directories(tmpdir / "b");
-        fs::create_symlink("../b", tmpdir / "a" / "l");
-        fs::create_symlink("../a", tmpdir / "b" / "m");
-        auto plan = plan_mounts({}, {}, dir + "/a/l:1," + dir + "/b/m:2");
+        plan = plan_mounts({}, {}, dir + "/link/../src");
         REQUIRE(plan);
-        REQUIRE(destinations(*plan) == D{tmpdir / "a", tmpdir / "b"});
-        REQUIRE(tmpfs_of_size(*plan, 1) == tmpdir / "b");
-        REQUIRE(tmpfs_of_size(*plan, 2) == tmpdir / "a");
-    }
+        REQUIRE(destinations(*plan) == D{tmpdir / "src"});
 
-    // A ".." after a symlink: the text with the ".." removed names another
-    // directory, so it does not decide what the destination is below.
-    {
-        fs::create_directories(tmpdir / "p" / "data");
-        fs::create_directories(tmpdir / "q" / "sub");
-        fs::create_symlink("../q/sub", tmpdir / "p" / "link");
-        // p/link/.. is q, not p: p/data is not inside the tmpfs
-        auto outer = plan_mounts({}, dir + "/src:" + dir + "/p/data",
-                                 dir + "/p/link/..");
-        REQUIRE(outer);
-        REQUIRE(describe(*outer) ==
-                std::vector<std::string>{"bind-mount " + dir + "/p/data",
-                                         "tmpfs " + dir + "/q"});
-        REQUIRE(!outer->steps().at(0).provider);
-        REQUIRE(!outer->steps().at(1).provider);
-        // either order on the command line
-        outer = plan_mounts({}, {}, dir + "/p/data:1," + dir + "/p/link/..:2");
-        REQUIRE(outer);
-        REQUIRE(tmpfs_of_size(*outer, 1) == tmpdir / "p" / "data");
-        REQUIRE(tmpfs_of_size(*outer, 2) == tmpdir / "q");
-        // p/link/../new is q/new: inside a tmpfs on q, where it does not have
-        // to exist, and not inside a tmpfs on p
-        auto inner =
-            plan_mounts({}, dir + "/src:" + dir + "/p/link/../new", dir + "/q");
-        REQUIRE(inner);
-        REQUIRE(describe(*inner) ==
-                std::vector<std::string>{"tmpfs " + dir + "/q",
-                                         "bind-mount " + dir + "/q/new"});
-        REQUIRE(inner->steps().at(1).provider);
-        REQUIRE(!plan_mounts({}, dir + "/src:" + dir + "/p/link/../new",
-                             dir + "/p"));
-        // the same directory written both ways is a duplicate
-        REQUIRE(!plan_mounts({}, {}, dir + "/p/link/..," + dir + "/q"));
-        // a ".." that is not after a symlink changes nothing: p/data/../new
-        // is p/new, inside the tmpfs on p
-        auto plain =
-            plan_mounts({}, dir + "/src:" + dir + "/p/data/../new", dir + "/p");
-        REQUIRE(plain);
-        REQUIRE(bind_of_source(*plain, tmpdir / "src") == tmpdir / "p" / "new");
-        REQUIRE(plain->steps().at(1).provider);
+        for (const std::string path : {"/x/data/..", "/x/data/../new"}) {
+            plan = plan_mounts({}, {}, dir + path);
+            REQUIRE(!plan);
+            REQUIRE_THAT(
+                plan.error(),
+                ContainsSubstring("invalid mount point " + dir + path));
+            REQUIRE_THAT(plan.error(),
+                         ContainsSubstring("'..' after a symlink"));
+        }
     }
 
     fs::remove_all(tmpdir);
+}
+
+TEST_CASE("destination_path", "[mount]") {
+    namespace fs = std::filesystem;
+    REQUIRE(uenv::destination_path("/").value() == "/");
+    REQUIRE(uenv::destination_path("/absent-a/b//c/").value() ==
+            "/absent-a/b/c");
+    REQUIRE(uenv::destination_path("/absent-a/./b/../c").value() ==
+            "/absent-a/c");
+    REQUIRE(uenv::destination_path("absent-a").value() ==
+            fs::current_path() / "absent-a");
+    REQUIRE(!uenv::destination_path(""));
+}
+
+TEST_CASE("open_mount_point", "[mount]") {
+    namespace fs = std::filesystem;
+    const auto dir = util::make_temp_dir().value();
+    fs::create_directories(dir / "real" / "sub");
+    fs::create_symlink("real", dir / "link");
+    fs::create_symlink("absent", dir / "dangling");
+    std::ofstream{dir / "file"} << "x";
+
+    REQUIRE(uenv::open_mount_point(dir / "real"));
+    // a symlink earlier in the path is followed
+    REQUIRE(uenv::open_mount_point(dir / "link" / "sub"));
+
+    auto error = [&dir](const std::string& name) {
+        auto fd = uenv::open_mount_point(dir / name);
+        REQUIRE(!fd);
+        return fd.error();
+    };
+    auto expected = [&dir](const std::string& name, const std::string& reason) {
+        return fmt::format("the mount point {}/{} {}", dir.string(), name,
+                           reason);
+    };
+    REQUIRE(error("link") == expected("link", "is a symlink"));
+    REQUIRE(error("dangling") == expected("dangling", "is a symlink"));
+    REQUIRE(error("file") == expected("file", "is not a directory"));
+    REQUIRE(error("absent") == expected("absent", "does not exist"));
+    REQUIRE(error("file/sub") == expected("file/sub", "does not exist"));
+}
+
+// A mount that is hidden is a destination that shows another directory than it
+// did. Here that is done by renaming directories, which needs no mounts.
+TEST_CASE("check_visible", "[mount]") {
+    namespace fs = std::filesystem;
+    using Catch::Matchers::ContainsSubstring;
+    const auto dir = util::make_temp_dir().value();
+    fs::create_directories(dir / "a");
+    fs::create_directories(dir / "b");
+
+    const std::vector<uenv::made_mount> made{
+        uenv::record_mount(dir / "a").value(),
+        uenv::record_mount(dir / "b").value()};
+    REQUIRE(uenv::check_visible({}));
+    REQUIRE(uenv::check_visible(made));
+
+    // another directory in its place
+    fs::rename(dir / "b", dir / "moved");
+    fs::create_directories(dir / "b");
+    auto r = uenv::check_visible(made);
+    REQUIRE(!r);
+    REQUIRE_THAT(r.error(),
+                 ContainsSubstring("the mount on " + (dir / "b").string() +
+                                   " is hidden"));
+    // nothing in its place
+    fs::remove(dir / "b");
+    REQUIRE(!uenv::check_visible(made));
+    fs::rename(dir / "moved", dir / "b");
+    REQUIRE(uenv::check_visible(made));
+
+    REQUIRE(!uenv::record_mount(dir / "absent"));
 }
 
 // Destinations are compared as written: the order and the duplicate check
@@ -975,19 +987,6 @@ TEST_CASE("mount_plan::create: order and duplicates", "[mount]") {
     // two images at the same mount point
     REQUIRE(
         !plan_mounts(fmt::format("{0}:{1}/a,{0}:{1}/a/", sqfs.string(), dir)));
-
-    // a symlinked spelling: "<base>/link/a" is "<base>/real/a" when
-    // link -> real, for a --sqfs mount point and a --tmpfs alike
-    {
-        std::filesystem::create_directories(base / "real" / "a");
-        std::filesystem::create_directory_symlink("real", base / "link");
-        REQUIRE(plan_mounts(sqfs.string() + ":" + dir + "/link/a"));
-        REQUIRE(!plan_mounts(sqfs.string() + ":" + dir + "/link/a", {},
-                             dir + "/real/a"));
-        // and the other way round
-        REQUIRE(!plan_mounts(sqfs.string() + ":" + dir + "/real/a", {},
-                             dir + "/link/a"));
-    }
 
     // the images are sorted by mount point, whatever order they were given
     // in, and the order covers every entry
@@ -1204,44 +1203,11 @@ TEST_CASE("check_mount_points", "[mount]") {
                                    {{exists / "in-image", std::nullopt}}));
     }
 
-    // a mount point inside a --bind-mount is the path below its source on
-    // the host, so it is checked, and never created
-    {
-        std::filesystem::remove_all(src / "in-source");
-        auto r = check_mount_points({}, {{src, exists}},
-                                    {{exists / "in-source", std::nullopt}});
-        REQUIRE(!r);
-        REQUIRE(r.error() ==
-                fmt::format("the mount point {} is inside "
-                            "the --bind-mount {}:{}, where {} does not exist",
-                            (exists / "in-source").string(), src.string(),
-                            exists.string(), (src / "in-source").string()));
-        // the reason is the one check_dir gives, not always "does not exist"
-        std::ofstream(src / "in-source").close();
-        r = check_mount_points({}, {{src, exists}},
-                               {{exists / "in-source", std::nullopt}});
-        REQUIRE(!r);
-        REQUIRE(r.error() ==
-                fmt::format("the mount point {} is inside the --bind-mount "
-                            "{}:{}, where {} is not a directory",
-                            (exists / "in-source").string(), src.string(),
-                            exists.string(), (src / "in-source").string()));
-        std::filesystem::remove(src / "in-source");
-        std::filesystem::create_directories(src / "in-source");
-        REQUIRE(check_mount_points({}, {{src, exists}},
-                                   {{exists / "in-source", std::nullopt}}));
-        // only the innermost provider counts: a --tmpfs inside the bind
-        // provides what is below it
-        REQUIRE(check_mount_points(
-            {mount_pair{.sqfs = "/img.squashfs",
-                        .mount = exists / "in-source/new"}},
-            {{src, exists}}, {{exists / "in-source", std::nullopt}}));
-        // and the provider is the bind, not the host path it covers
-        std::filesystem::create_directories(exists / "host-only");
-        REQUIRE(!check_mount_points({}, {{src, exists}},
-                                    {{exists / "host-only", std::nullopt}}));
-        std::filesystem::remove_all(src / "in-source");
-    }
+    // nor is one inside a --bind-mount: the backend finds that it is missing
+    // when it opens it, and does not create it
+    REQUIRE(check_mount_points({}, {{src, exists}},
+                               {{exists / "in-source", std::nullopt}}));
+    REQUIRE(!std::filesystem::exists(src / "in-source"));
 
     // but the provider itself has to exist
     REQUIRE(!check_mount_points({}, {{src, missing / "new"}},

@@ -664,7 +664,23 @@ hello app"
     assert_output --partial "is the destination of more than one mount"
 }
 
-@test "a symlinked spelling does not hide a duplicate destination" {
+# The order of the mounts is decided by the text of the mount points. Two
+# paths that lead to the same place through a symlink can put the parent after
+# the child, or hide a duplicate: one mount would hide the other.
+
+@test "two images on one mount point, through a symlink, are refused" {
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/real/mnt
+    ln -s real $TMP/link
+
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/link/mnt,$SQFS_PATH/tool.squashfs:$TMP/real/mnt \
+        -- true
+    assert_failure
+    assert_output --partial "the mount on $TMP/link/mnt is hidden by another requested mount"
+}
+
+@test "a --sqfs and a --tmpfs on one mount point, through a symlink, are refused" {
     require_fuse_backend
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     mkdir -p $TMP/real/mnt
@@ -675,7 +691,51 @@ hello app"
         --tmpfs=$TMP/real/mnt \
         -- true
     assert_failure
-    assert_output --partial "is the destination of more than one mount"
+    assert_output --partial "is hidden by another requested mount"
+}
+
+@test "a parent written through a symlink never hides a mount inside it" {
+    require_fuse_backend
+    mkdir -p $TMP/m/s/sub $TMP/bindsrc
+    touch $TMP/bindsrc/from-src
+    # one symlink sorts before $TMP/m, and one after it
+    ln -s m $TMP/a
+    ln -s m $TMP/z
+
+    # the parent sorts last: it is mounted on top of the bind
+    run squashfs-mount --tmpfs=$TMP/z/s --bind-mount=$TMP/bindsrc:$TMP/m/s/sub -- true
+    assert_failure
+    assert_output --partial "the mount on $TMP/m/s/sub is hidden by another requested mount"
+
+    # the parent sorts first: sub is not written inside it, so it is not
+    # created in the tmpfs
+    run squashfs-mount --tmpfs=$TMP/a/s --bind-mount=$TMP/bindsrc:$TMP/m/s/sub -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/m/s/sub does not exist"
+
+    # the same spelling for both
+    for link in a z; do
+        run squashfs-mount --tmpfs=$TMP/$link/s --bind-mount=$TMP/bindsrc:$TMP/$link/s/sub \
+            -- test -e $TMP/m/s/sub/from-src
+        assert_success
+    done
+}
+
+@test "a mount point on the host can be below a symlink, but not be one" {
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/real/mnt
+    ln -s real $TMP/link
+    ln -s real/mnt $TMP/mnt-link
+
+    run squashfs-mount --sqfs=$SQFS:$TMP/link/mnt \
+        -- sh -c "test -d $TMP/link/mnt/meta && test -d $TMP/real/mnt/meta && echo \$UENV_MOUNT_LIST"
+    assert_success
+    # the mount point is reported as it was written
+    assert_output --partial "tool.squashfs:$TMP/link/mnt"
+
+    run squashfs-mount --sqfs=$SQFS:$TMP/mnt-link -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt-link is a symlink"
 }
 
 # A --tmpfs is empty and always writable: a mount point nested in it does not
@@ -748,7 +808,7 @@ hello app"
         --tmpfs=$TMP/bind-provider/new \
         -- true
     assert_failure
-    assert_output --partial "the mount point $TMP/bind-provider/new is inside the --bind-mount $TMP/bindsrc:$TMP/bind-provider"
+    assert_output --partial "the mount point $TMP/bind-provider/new does not exist (inside the mount on $TMP/bind-provider)"
     [ ! -e $TMP/bindsrc/new ]
 }
 
@@ -778,25 +838,21 @@ hello app"
     assert_success
 }
 
-@test "a --tmpfs written with '..' after a symlink does not capture a mount point beside the symlink" {
-    require_fuse_backend
-    mkdir -p $TMP/a/data $TMP/b/sub $TMP/bindsrc
+@test "a mount point with '..' after a symlink is refused" {
+    mkdir -p $TMP/a $TMP/b/sub
     ln -s ../b/sub $TMP/a/link
-    touch $TMP/bindsrc/from-src $TMP/b/host-file
 
-    # $TMP/a/link/.. is $TMP/b, not $TMP/a: the tmpfs covers $TMP/b, and
-    # $TMP/a/data is a directory on the host, outside the tmpfs
+    # $TMP/a/link/.. is $TMP/b, and not $TMP/a
     run squashfs-mount \
-        --tmpfs=$TMP/a/link/.. \
-        --bind-mount=$TMP/bindsrc:$TMP/a/data \
-        -- sh -c "test -e $TMP/a/data/from-src && test ! -e $TMP/b/host-file && test ! -e $TMP/b/data"
-    assert_success
+        --sqfs=$SQFS_LIB/apptool/standalone/tool.squashfs:$TMP/a/link/.. \
+        -- true
+    assert_failure
+    assert_output --partial "invalid mount point $TMP/a/link/.. (it has a '..' after a symlink)"
 }
 
-# A mount point inside another requested mount is opened when its turn comes,
-# without following a symlink: the mount would otherwise land on the target of
-# the symlink, which can be outside the mount that it was written inside.
-@test "a mount point inside a --bind-mount can not be reached through a symlink" {
+# The same rule as on the host: a mount point inside another requested mount can
+# be below a symlink, but not be one.
+@test "a mount point inside a --bind-mount can be below a symlink, but not be one" {
     require_fuse_backend
     SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
     mkdir -p $TMP/bindsrc/real $TMP/other/sub $TMP/dst
@@ -811,13 +867,14 @@ hello app"
     assert_failure
     assert_output --partial "$TMP/dst/link is a symlink"
 
-    # the symlink is on the way to the mount point
+    # the symlink is on the way to the mount point: the path that was written
+    # shows the tmpfs
     run squashfs-mount --bind-mount=$TMP/bindsrc:$TMP/dst --tmpfs=$TMP/dst/link/sub \
-        -- touch $TMP/dst/link/sub/leaked
-    assert_failure
-    assert_output --partial "$TMP/dst/link is a symlink"
+        -- sh -c "touch $TMP/dst/link/sub/new && findmnt -n -o FSTYPE --target $TMP/dst/link/sub"
+    assert_success
+    assert_output "tmpfs"
 
-    # nothing was mounted on the target of the symlink, or written to it
+    # nothing was written to the target of the symlink on the host
     [ -z "$(ls -A $TMP/other/sub)" ]
     [ "$(ls -A $TMP/other)" = "sub" ]
 
@@ -827,7 +884,27 @@ hello app"
     assert_success
 }
 
-@test "a mount point inside a squashfs image can not be reached through a symlink" {
+@test "an image inside an image can be mounted below a symlink, but not on one" {
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    mkdir -p $TMP/tree/real/sub $TMP/mnt
+    ln -s real $TMP/tree/link
+    mksquashfs $TMP/tree $TMP/links.squashfs -quiet -no-progress > /dev/null
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$SQFS:$TMP/mnt/link -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt/link is a symlink"
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$SQFS:$TMP/mnt/link/sub \
+        -- test -d $TMP/mnt/link/sub/meta
+    assert_success
+
+    run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$SQFS:$TMP/mnt/absent -- true
+    assert_failure
+    assert_output --partial "the mount point $TMP/mnt/absent does not exist"
+}
+
+@test "a mount point inside a squashfs image can not be a symlink" {
     require_fuse_backend
     command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
     mkdir -p $TMP/tree/real $TMP/other $TMP/mnt $TMP/bindsrc
