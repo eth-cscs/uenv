@@ -89,7 +89,8 @@ int main(int argc, char** argv, char** envp) {
                      "join namespaces of tasks on the same node");
     builder
         .add_option("sqfs", &squashfs_mount_args::raw_mounts,
-                    "squashfs images to mount at DST")
+                    "squashfs images to mount at DST: images with the same DST "
+                    "are stacked, with the last one on top")
         .metavar("IMG:DST,...")
         .complete(argparse::completion::custom("mount_list"));
     builder
@@ -176,7 +177,8 @@ int main(int argc, char** argv, char** envp) {
     }
     // a mount point on the host must exist; one inside a --tmpfs is created
     // when it is mounted on.
-    const auto plan = uenv::mount_plan::create(request.value());
+    const auto plan = uenv::mount_plan::create(request.value(),
+                                               uenv::shared_mount_point::stack);
     if (!plan) {
         error_and_exit("{}", plan.error());
     }

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <optional>
 #include <string>
@@ -22,6 +23,7 @@
 #include <fmt/std.h>
 extern "C" {
 #include <squashfuse/ll.h>
+#include <squashfuse/stat.h>
 }
 #include <spdlog/spdlog.h>
 
@@ -270,7 +272,89 @@ void uenv_ll_op_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off,
     sqfs_ll_op_readdir(req, ino, size, off, fi);
 }
 
-fuse_lowlevel_ops make_fuse_lowlevel_options() {
+//
+// The layers of a stack report every file as owned by the caller.
+//
+// The kernel does not check the modes of the files in a fuse mount, but
+// overlayfs does. The only user that exists in the user namespace in which the
+// image is mounted is the caller, who is root there. With the owners that are
+// in the image, a file with mode 0600 could not be read through the overlay by
+// anybody, not even by the user who built the image. The caller can read the
+// whole image, so this gives no access that they do not have.
+//
+
+const double layer_timeout = std::numeric_limits<double>::max();
+
+// the attributes of `inode`, owned by root in the user namespace of the mount
+sqfs_err layer_stat(sqfs_ll* ll, sqfs_inode* inode, struct stat* st) {
+    const auto err = sqfs_stat(&ll->fs, inode, st);
+    st->st_uid = 0;
+    st->st_gid = 0;
+    return err;
+}
+
+// sqfs_ll_op_getattr with the attributes from layer_stat
+void layer_ll_op_getattr(fuse_req_t req, fuse_ino_t ino,
+                         struct fuse_file_info*) {
+    sqfs_ll_i lli;
+    if (sqfs_ll_iget(req, &lli, ino) != SQFS_OK) {
+        return; // sqfs_ll_iget already replied
+    }
+    struct stat st = {};
+    if (layer_stat(lli.ll, &lli.inode, &st) != SQFS_OK) {
+        fuse_reply_err(req, ENOENT);
+        return;
+    }
+    st.st_ino = ino;
+    fuse_reply_attr(req, &st, layer_timeout);
+}
+
+// sqfs_ll_op_lookup with the attributes from layer_stat
+void layer_ll_op_lookup(fuse_req_t req, fuse_ino_t parent, const char* name) {
+    sqfs_ll_i lli;
+    if (sqfs_ll_iget(req, &lli, parent) != SQFS_OK) {
+        return; // sqfs_ll_iget already replied
+    }
+    if (!S_ISDIR(lli.inode.base.mode)) {
+        fuse_reply_err(req, ENOTDIR);
+        return;
+    }
+
+    sqfs_name namebuf;
+    sqfs_dir_entry entry;
+    bool found = false;
+    sqfs_dentry_init(&entry, namebuf);
+    if (sqfs_dir_lookup(&lli.ll->fs, &lli.inode, name, strlen(name), &entry,
+                        &found) != SQFS_OK) {
+        fuse_reply_err(req, EIO);
+        return;
+    }
+
+    // a reply with inode 0 is "not found", which the kernel caches
+    fuse_entry_param reply = {};
+    reply.attr_timeout = layer_timeout;
+    reply.entry_timeout = layer_timeout;
+    if (found) {
+        sqfs_inode inode;
+        if (sqfs_inode_get(&lli.ll->fs, &inode, sqfs_dentry_inode(&entry)) !=
+            SQFS_OK) {
+            fuse_reply_err(req, ENOENT);
+            return;
+        }
+        if (layer_stat(lli.ll, &inode, &reply.attr) != SQFS_OK) {
+            fuse_reply_err(req, EIO);
+            return;
+        }
+        reply.ino = lli.ll->ino_register(lli.ll, &entry);
+        reply.attr.st_ino = reply.ino;
+    }
+    fuse_reply_entry(req, &reply);
+}
+
+// what an image is mounted as: on its own, or as a layer of a stack
+enum class image_role { single, layer };
+
+fuse_lowlevel_ops make_fuse_lowlevel_options(image_role role) {
     fuse_lowlevel_ops options;
     memset(&options, 0, sizeof(fuse_lowlevel_ops));
 
@@ -289,6 +373,11 @@ fuse_lowlevel_ops make_fuse_lowlevel_options() {
     options.forget = sqfs_ll_op_forget;
     options.statfs = stfs_ll_op_statfs;
 
+    if (role == image_role::layer) {
+        options.getattr = layer_ll_op_getattr;
+        options.lookup = layer_ll_op_lookup;
+    }
+
     return options;
 }
 
@@ -300,9 +389,10 @@ fuse_lowlevel_ops make_fuse_lowlevel_options() {
 // requested mounts.
 struct captured_step {
     uenv::mount_step step;
-    // the open image of a --sqfs entry, or a detached copy of the source of
-    // a --bind-mount entry. A --tmpfs entry has no source.
-    util::unique_fd source;
+    // The open image of a --sqfs entry, one for each image of a stack, or a
+    // detached copy of the source of a --bind-mount entry. A --tmpfs entry has
+    // no source.
+    std::vector<util::unique_fd> sources;
 };
 
 // every step of a plan, in the order to mount them
@@ -312,8 +402,10 @@ using captured_sources = std::vector<captured_step>;
 // return to where `sources` is owned (its unique_fds are not destroyed there).
 void close_sources(const captured_sources& sources, int keep = -1) {
     for (const auto& s : sources) {
-        if (s.source && s.source.get() != keep) {
-            ::close(s.source.get());
+        for (const auto& fd : s.sources) {
+            if (fd && fd.get() != keep) {
+                ::close(fd.get());
+            }
         }
     }
 }
@@ -368,7 +460,8 @@ util::expected<sqfs_ll*, std::string> sqfs_ll_open_fd(int fd) {
 // caller: the caller owns the mount's lifetime.
 util::expected<pid_t, std::string>
 do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
-                 int image, int mount_point, bool fuse_single_threaded) {
+                 int image, int mount_point, bool fuse_single_threaded,
+                 image_role role) {
     spdlog::trace("do_sqfs_ll_mount");
 
     // the child process starts fuse, and informs this process via a pipe when
@@ -404,7 +497,7 @@ do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
         fuse_args args{.argc = 2, .argv = fuse_argv.data(), .allocated = 0};
 
         // define squashfs file system operations
-        auto sqfs_ll_ops = make_fuse_lowlevel_options();
+        auto sqfs_ll_ops = make_fuse_lowlevel_options(role);
 
         // fuse_daemonize() unconditionally clobbers fds 0-2: the image was
         // opened at a descriptor above them (see capture_sources)
@@ -513,14 +606,14 @@ struct mount_job {
 // Open a squashfs image, so that a --tmpfs or --bind-mount that is mounted
 // before it can not hide it from the fuse daemon.
 util::expected<util::unique_fd, std::string>
-capture_source(const uenv::mount_pair& m) {
+open_image(const std::filesystem::path& sqfs) {
     // checked on the descriptor that the fuse daemon reads, and opened
     // without blocking if the path names a FIFO
-    auto image = uenv::open_squashfs(m.sqfs);
+    auto image = uenv::open_squashfs(sqfs);
     if (!image) {
         return util::unexpected(
             fmt::format("unable to open the squashfs image {}: {}",
-                        m.sqfs.string(), image.error()));
+                        sqfs.string(), image.error()));
     }
     util::unique_fd fd = std::move(image.value());
     // keep it clear of fds 0-2, which fuse_daemonize() clobbers
@@ -529,7 +622,7 @@ capture_source(const uenv::mount_pair& m) {
         if (fd.get() < 0) {
             return util::unexpected(
                 fmt::format("unable to open the squashfs image {}: {}",
-                            m.sqfs.string(), strerror(errno)));
+                            sqfs.string(), strerror(errno)));
         }
     }
     return fd;
@@ -539,7 +632,7 @@ capture_source(const uenv::mount_pair& m) {
 // directory with its host submounts, but without any --sqfs, --tmpfs or
 // --bind-mount. The copy is made nosuid, recursively.
 util::expected<util::unique_fd, std::string>
-capture_source(const uenv::bindmount_pair& b) {
+copy_bind_source(const uenv::bindmount_pair& b) {
     // AT_RECURSIVE: a mount inherited from the parent namespace is locked
     // to its submounts, and can only be copied together with them
     util::unique_fd fd(
@@ -565,22 +658,40 @@ capture_source(const uenv::bindmount_pair& b) {
     return fd;
 }
 
-util::expected<util::unique_fd, std::string>
-capture_source(const uenv::image_stack& s) {
-    return util::unexpected(
-        fmt::format("more than one squashfs image at {} is not supported by "
-                    "the fuse mount backend",
-                    s.mount.string()));
-}
+// The sources of one entry of a plan (see captured_step).
+struct capture_entry {
+    using result = util::expected<std::vector<util::unique_fd>, std::string>;
 
-// a tmpfs has no source
-util::expected<util::unique_fd, std::string>
-capture_source(const uenv::tmpfs_mount&) {
-    return util::unique_fd{};
-}
+    result operator()(const uenv::mount_pair& m) const {
+        return all(std::vector{m.sqfs}, open_image);
+    }
+    result operator()(const uenv::image_stack& s) const {
+        return all(s.sqfs, open_image);
+    }
+    result operator()(const uenv::bindmount_pair& b) const {
+        return all(std::vector{b}, copy_bind_source);
+    }
+    result operator()(const uenv::tmpfs_mount&) const {
+        return {};
+    }
+
+  private:
+    template <typename T, typename F>
+    static result all(const std::vector<T>& sources, const F& capture) {
+        std::vector<util::unique_fd> fds;
+        for (const auto& source : sources) {
+            auto fd = capture(source);
+            if (!fd) {
+                return util::unexpected(fd.error());
+            }
+            fds.push_back(std::move(fd.value()));
+        }
+        return fds;
+    }
+};
 
 // Take the source of every step of `req.plan` from the host, as it was before
-// anything was mounted, for apply_mounts() (see the capture_source functions
+// anything was mounted, for apply_mounts() (see open_image and copy_bind_source
 // above). So this must be called after unshare_mount_map_root() and before
 // any mount. Inside the user namespace this process has no more access to the
 // host's files than the calling user.
@@ -588,13 +699,11 @@ util::expected<captured_sources, std::string>
 capture_sources(const mount_job& req) {
     captured_sources sources;
     for (const auto& step : req.plan.steps()) {
-        auto source =
-            std::visit([](const auto& entry) { return capture_source(entry); },
-                       step.entry);
-        if (!source) {
-            return util::unexpected(source.error());
+        auto fds = std::visit(capture_entry{}, step.entry);
+        if (!fds) {
+            return util::unexpected(fds.error());
         }
-        sources.push_back({.step = step, .source = std::move(source.value())});
+        sources.push_back({.step = step, .sources = std::move(fds.value())});
     }
     return sources;
 }
@@ -726,26 +835,52 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
 
         switch (uenv::kind_of(entry)) {
         case uenv::mount_kind::sqfs: {
-            auto pid = do_sqfs_ll_mount(
-                std::get<uenv::mount_pair>(entry), sources, s.source.get(),
-                mount_point->get(), req.fuse_single_threaded);
+            auto pid =
+                do_sqfs_ll_mount(std::get<uenv::mount_pair>(entry), sources,
+                                 s.sources.front().get(), mount_point->get(),
+                                 req.fuse_single_threaded, image_role::single);
             if (!pid) {
                 return fail(pid.error());
             }
             daemons.push_back(*pid);
             break;
         }
-        case uenv::mount_kind::sqfs_stack:
-            // refused by capture_source
-            return fail(
-                fmt::format("unable to stack images at {}", dst.string()));
+        case uenv::mount_kind::sqfs_stack: {
+            const auto& stack = std::get<uenv::image_stack>(entry);
+            auto mount_layer = [&](std::size_t i, const std::string& path)
+                -> util::expected<void, std::string> {
+                const util::unique_fd layer{
+                    ::open(path.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+                if (!layer) {
+                    return util::unexpected(
+                        fmt::format("unable to open the directory of a layer "
+                                    "at {}: {}",
+                                    dst.string(), strerror(errno)));
+                }
+                auto pid = do_sqfs_ll_mount(
+                    {.sqfs = stack.sqfs[i], .mount = stack.mount}, sources,
+                    s.sources[i].get(), layer.get(), req.fuse_single_threaded,
+                    image_role::layer);
+                if (!pid) {
+                    return util::unexpected(pid.error());
+                }
+                daemons.push_back(*pid);
+                return {};
+            };
+            if (auto r = uenv::mount_stack(dst, mount_point->get(),
+                                           stack.sqfs.size(), mount_layer);
+                !r) {
+                return fail(r.error());
+            }
+            break;
+        }
         case uenv::mount_kind::bind_mount: {
             const auto& bind = std::get<uenv::bindmount_pair>(entry);
             spdlog::trace("move_mount({}, {})", bind.src.string(),
                           bind.dst.string());
-            if (::move_mount(s.source.get(), "", mount_point->get(), "",
-                             MOVE_MOUNT_F_EMPTY_PATH |
-                                 MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+            if (::move_mount(
+                    s.sources.front().get(), "", mount_point->get(), "",
+                    MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
                 return fail(fmt::format("bind mount {} at {} failed: {}",
                                         bind.src.string(), bind.dst.string(),
                                         strerror(errno)));

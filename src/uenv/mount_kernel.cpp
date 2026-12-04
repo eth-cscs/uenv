@@ -13,7 +13,6 @@
 #include <linux/loop.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
-#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -249,7 +248,7 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
 
 // Attach `image` to a loop device and mount it read-only at `target`: the mount
 // point of the image, or the directory of a layer in the staging area of
-// mount_overlay.
+// mount_stack.
 util::expected<void, std::string> mount_squashfs(const opened_image& image,
                                                  const std::string& target) {
     const std::string squashfs_file = image.sqfs;
@@ -297,132 +296,6 @@ util::expected<void, std::string> mount_squashfs(const opened_image& image,
     return {};
 }
 
-// Mount a new tmpfs on the directory that the descriptor `mount_point` is open
-// on. Only root can enter it. Returns a descriptor of its root.
-util::expected<util::unique_fd, std::string> mount_staging(int mount_point) {
-    auto error = [](const char* what) {
-        return util::unexpected(fmt::format("{}: {}", what, strerror(errno)));
-    };
-    util::unique_fd fs{::fsopen("tmpfs", FSOPEN_CLOEXEC)};
-    if (!fs) {
-        return error("fsopen");
-    }
-    if (::fsconfig(fs.get(), FSCONFIG_SET_STRING, "mode", "0700", 0) != 0 ||
-        ::fsconfig(fs.get(), FSCONFIG_SET_STRING, "size", "1m", 0) != 0 ||
-        ::fsconfig(fs.get(), FSCONFIG_CMD_CREATE, nullptr, nullptr, 0) != 0) {
-        return error("fsconfig");
-    }
-    util::unique_fd staging{
-        ::fsmount(fs.get(), FSMOUNT_CLOEXEC,
-                  MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)};
-    if (!staging) {
-        return error("fsmount");
-    }
-    if (::move_mount(staging.get(), "", mount_point, "",
-                     MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
-        return error("move_mount");
-    }
-    return staging;
-}
-
-// Mount two or more images as one read-only overlayfs, with the last image of
-// `images` on top, on the directory that the descriptor `mount_point` is open
-// on.
-//
-// overlayfs takes its layers as paths, so each image has to be mounted
-// somewhere before the overlay can be created. That is done in a tmpfs on the
-// mount point itself, which needs no other directory on the host:
-//
-//  1. mount a tmpfs, the staging area, on the mount point;
-//  2. mount each image i on the directory i of the staging area;
-//  3. mount the overlay on the directory "overlay" of the staging area, and
-//     make a detached copy of that mount;
-//  4. detach the staging area, with everything mounted in it: the overlay keeps
-//     private references to its layers, and with them the AUTOCLEAR loop
-//     devices, alive;
-//  5. attach the copy of the overlay to the mount point.
-//
-// The user can own the mount point and the directories above it, and can rename
-// or replace them at any time. So root never resolves the path of the mount
-// point here: every path starts at the descriptor of the staging area. If the
-// user removes the mount point, the kernel detaches what is mounted on it, and
-// the next step fails.
-//
-// The staging area is in the private mount namespace, and is detached on every
-// path out of this function.
-util::expected<void, std::string>
-mount_overlay(std::span<const opened_image> images, int mount_point) {
-    const std::string target = images.front().mount;
-    auto error = [&target](const char* what) {
-        return util::unexpected(fmt::format("unable to stack images at {}: {}: "
-                                            "{}",
-                                            target, what, strerror(errno)));
-    };
-    spdlog::trace("mount_overlay: stacking {} images at {}", images.size(),
-                  target);
-
-    auto staging = mount_staging(mount_point);
-    if (!staging) {
-        return util::unexpected(
-            fmt::format("unable to stack images at {}: staging area: {}",
-                        target, staging.error()));
-    }
-    const auto root = fmt::format("/proc/self/fd/{}", staging->get());
-    auto unstage =
-        util::defer([&root] { ::umount2(root.c_str(), MNT_DETACH); });
-
-    // lowerdir lists the layers top first: the last image is on top. The
-    // layer paths are fixed, so they need no escaping.
-    std::string lowerdir;
-    for (std::size_t i = 0; i < images.size(); ++i) {
-        const auto name = std::to_string(i);
-        if (::mkdirat(staging->get(), name.c_str(), 0700) != 0) {
-            return error("mkdir");
-        }
-        const auto layer = fmt::format("{}/{}", root, name);
-        if (auto r = mount_squashfs(images[i], layer); !r) {
-            return r;
-        }
-        lowerdir = lowerdir.empty() ? layer : layer + ":" + lowerdir;
-    }
-
-    // An image can have the extended attributes with which overlayfs marks a
-    // directory as a renamed one, or a file as meta data without content. A
-    // layer is an image that a user built, not the upper layer of another
-    // overlay, so these are not followed.
-    //
-    // mount(2) takes up to a page of options. fsconfig would limit lowerdir to
-    // 255 characters.
-    const auto options =
-        fmt::format("redirect_dir=nofollow,metacopy=off,lowerdir={}", lowerdir);
-    if (::mkdirat(staging->get(), "overlay", 0700) != 0) {
-        return error("mkdir");
-    }
-    if (::mount("overlay", fmt::format("{}/overlay", root).c_str(), "overlay",
-                MS_RDONLY | MS_NOSUID | MS_NODEV, options.c_str()) != 0) {
-        return error(errno == EINVAL
-                         ? "overlay (the kernel log has the overlayfs reason)"
-                         : "overlay");
-    }
-    const util::unique_fd overlay{::open_tree(
-        staging->get(), "overlay", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC)};
-    if (!overlay) {
-        return error("open_tree");
-    }
-
-    unstage.release();
-    if (::umount2(root.c_str(), MNT_DETACH) != 0) {
-        return error("unable to detach the staging area");
-    }
-    if (::move_mount(overlay.get(), "", mount_point, "",
-                     MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
-        return error("move_mount");
-    }
-    spdlog::trace("mount_overlay: overlay mounted at {}", target);
-
-    return {};
-}
-
 } // namespace
 
 util::expected<void, std::string>
@@ -448,8 +321,13 @@ do_mount(const std::vector<opened_image>& images) {
             return util::unexpected(mount_point.error());
         }
 
-        if (auto r = run.size() == 1 ? mount_squashfs(run.front(), destination)
-                                     : mount_overlay(run, mount_point->get());
+        if (auto r = run.size() == 1
+                         ? mount_squashfs(run.front(), destination)
+                         : mount_stack(
+                               destination, mount_point->get(), run.size(),
+                               [&run](std::size_t i, const std::string& layer) {
+                                   return mount_squashfs(run[i], layer);
+                               });
             !r) {
             return r;
         }

@@ -20,6 +20,7 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/mount.h>
+#include <util/defer.h>
 #include <util/expected.h>
 #include <util/fs.h>
 
@@ -510,6 +511,114 @@ open_squashfs(const std::filesystem::path& path, int flags) {
         return util::unexpected{std::string{strerror(errno)}};
     }
     return fd;
+}
+
+namespace {
+// Mount a new tmpfs on the directory that the descriptor `mount_point` is open
+// on. Only root can enter it. Returns a descriptor of its root.
+util::expected<util::unique_fd, std::string> mount_staging(int mount_point) {
+    auto error = [](const char* what) {
+        return util::unexpected(fmt::format("{}: {}", what, strerror(errno)));
+    };
+    util::unique_fd fs{::fsopen("tmpfs", FSOPEN_CLOEXEC)};
+    if (!fs) {
+        return error("fsopen");
+    }
+    if (::fsconfig(fs.get(), FSCONFIG_SET_STRING, "mode", "0700", 0) != 0 ||
+        ::fsconfig(fs.get(), FSCONFIG_SET_STRING, "size", "1m", 0) != 0 ||
+        ::fsconfig(fs.get(), FSCONFIG_CMD_CREATE, nullptr, nullptr, 0) != 0) {
+        return error("fsconfig");
+    }
+    util::unique_fd staging{
+        ::fsmount(fs.get(), FSMOUNT_CLOEXEC,
+                  MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC)};
+    if (!staging) {
+        return error("fsmount");
+    }
+    if (::move_mount(staging.get(), "", mount_point, "",
+                     MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+        return error("move_mount");
+    }
+    return staging;
+}
+} // namespace
+
+util::expected<void, std::string>
+mount_stack(const std::filesystem::path& destination, int mount_point,
+            std::size_t layers, const mount_layer_fn& mount_layer) {
+    auto error = [&destination](const char* what) {
+        return util::unexpected(
+            fmt::format("unable to stack images at {}: {}: {}",
+                        destination.string(), what, strerror(errno)));
+    };
+    spdlog::trace("mount_stack: {} images at {}", layers, destination);
+
+    auto staging = mount_staging(mount_point);
+    if (!staging) {
+        return util::unexpected(
+            fmt::format("unable to stack images at {}: staging area: {}",
+                        destination.string(), staging.error()));
+    }
+    const auto root = fmt::format("/proc/self/fd/{}", staging->get());
+    auto unstage =
+        util::defer([&root] { ::umount2(root.c_str(), MNT_DETACH); });
+
+    // lowerdir lists the layers top first: the last image is on top. The
+    // layer paths are fixed, so they need no escaping.
+    std::string lowerdir;
+    for (std::size_t i = 0; i < layers; ++i) {
+        const auto name = std::to_string(i);
+        if (::mkdirat(staging->get(), name.c_str(), 0700) != 0) {
+            return error("mkdir");
+        }
+        const auto layer = fmt::format("{}/{}", root, name);
+        if (auto r = mount_layer(i, layer); !r) {
+            return r;
+        }
+        // overlayfs copies the mode of the root of a layer from the inode that
+        // the kernel has in memory. For a fuse mount that is a directory
+        // without any permissions, until the first time that its attributes
+        // are requested: the user would not be able to enter the overlay.
+        struct stat st = {};
+        if (::stat(layer.c_str(), &st) != 0) {
+            return error("unable to examine a layer");
+        }
+        lowerdir = lowerdir.empty() ? layer : layer + ":" + lowerdir;
+    }
+
+    // An image can have the extended attributes with which overlayfs marks a
+    // directory as a renamed one, or a file as meta data without content. A
+    // layer is an image that a user built, not the upper layer of another
+    // overlay, so these are not followed.
+    //
+    // mount(2) takes up to a page of options. fsconfig would limit lowerdir to
+    // 255 characters.
+    const auto options =
+        fmt::format("redirect_dir=nofollow,metacopy=off,lowerdir={}", lowerdir);
+    if (::mkdirat(staging->get(), "overlay", 0700) != 0) {
+        return error("mkdir");
+    }
+    if (::mount("overlay", fmt::format("{}/overlay", root).c_str(), "overlay",
+                MS_RDONLY | MS_NOSUID | MS_NODEV, options.c_str()) != 0) {
+        return error(errno == EINVAL
+                         ? "overlay (the kernel log has the overlayfs reason)"
+                         : "overlay");
+    }
+    const util::unique_fd overlay{::open_tree(
+        staging->get(), "overlay", OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC)};
+    if (!overlay) {
+        return error("open_tree");
+    }
+
+    unstage.release();
+    if (::umount2(root.c_str(), MNT_DETACH) != 0) {
+        return error("unable to detach the staging area");
+    }
+    if (::move_mount(overlay.get(), "", mount_point, "",
+                     MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_EMPTY_PATH) != 0) {
+        return error("move_mount");
+    }
+    return {};
 }
 
 util::expected<void, std::string> mount(std::optional<std::string> source,

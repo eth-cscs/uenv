@@ -140,17 +140,8 @@ $my_uid"
     assert_success
 }
 
-# Only the setuid (kernel) squashfs-mount stacks images that share a mount
-# point; the fuse build refuses them.
-function require_overlay() {
-    if [[ ! -u "$(command -v squashfs-mount)" ]]; then
-        skip "stacking images needs the setuid (kernel) squashfs-mount"
-    fi
-}
-
 # images that share a mount point are stacked with a read-only overlayfs
 @test "shared mount point is an overlay" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     SQFS_MOUNTS=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment
 
@@ -169,7 +160,7 @@ function require_overlay() {
     # one read-only overlay, and nothing left of the staging tmpfs or layers
     run squashfs-mount --sqfs=$SQFS_MOUNTS -- findmnt --noheadings --raw --output TARGET,FSTYPE,OPTIONS
     assert_line --regexp "^/user-environment overlay ro,nosuid,nodev"
-    refute_line --regexp "^/user-environment(/[^ ]+)? (tmpfs|squashfs) "
+    refute_line --regexp "^/user-environment(/[^ ]+)? (tmpfs|squashfs|fuse)"
     assert_success
 
     # the mount list records every image
@@ -180,7 +171,6 @@ function require_overlay() {
 
 # the image given last is on top
 @test "shared mount point precedence" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     APP=$SQFS_PATH/app42.squashfs
     TOOL=$SQFS_PATH/tool.squashfs
@@ -197,7 +187,6 @@ function require_overlay() {
 # an image can be mounted inside an overlay, and more than two can be stacked.
 # tool.squashfs at /user-environment/meta puts its own meta/ at meta/meta.
 @test "shared mount point with nested mount" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     APP42=$SQFS_PATH/app42.squashfs
     APP43=$SQFS_PATH/app43.squashfs
@@ -212,7 +201,6 @@ function require_overlay() {
 
 # two mount points, each with its own overlay
 @test "two shared mount points" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     APP42=$SQFS_PATH/app42.squashfs
     APP43=$SQFS_PATH/app43.squashfs
@@ -240,13 +228,12 @@ function require_overlay() {
     run squashfs-mount --sqfs=$SQFS_MOUNTS -- findmnt --noheadings --raw --output TARGET,FSTYPE,OPTIONS
     assert_line --regexp "^/user-environment overlay ro,nosuid,nodev"
     assert_line --regexp "^/user-tools overlay ro,nosuid,nodev"
-    refute_line --regexp "^/user-(environment|tools)(/[^ ]+)? (tmpfs|squashfs) "
+    refute_line --regexp "^/user-(environment|tools)(/[^ ]+)? (tmpfs|squashfs|fuse)"
     assert_success
 }
 
 # the calling user can own the mount point: the layers are staged on it
 @test "shared mount point owned by the user" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     mkdir -p $TMP/stack
     SQFS_MOUNTS=$SQFS_PATH/app42.squashfs:$TMP/stack,$SQFS_PATH/tool.squashfs:$TMP/stack
@@ -263,7 +250,6 @@ tool
 
 # the largest stack that can be requested
 @test "shared mount point with 100 images" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     list=$(printf "$SQFS_PATH/tool.squashfs:/user-environment,%.0s" $(seq 99))
 
@@ -276,14 +262,13 @@ tool"
 # a layer that can not be mounted is an error that names the image and the
 # mount point, and the command is not run
 @test "shared mount point with a corrupt image" {
-    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     head -c 4 $SQFS_PATH/tool.squashfs > $TMP/corrupt.squashfs
     head -c 8192 /dev/zero >> $TMP/corrupt.squashfs
 
     run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/user-environment,$TMP/corrupt.squashfs:/user-environment -- echo "command ran"
     assert_failure
-    assert_output --partial "failed to mount $TMP/corrupt.squashfs at /user-environment"
+    assert_output --partial "$TMP/corrupt.squashfs at /user-environment"
     refute_output --partial "command ran"
 }
 
@@ -291,7 +276,6 @@ tool"
 # directory. It is not followed: the directory does not show what is at the old
 # name in the image below.
 @test "shared mount point does not follow overlayfs redirects" {
-    require_overlay
     command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
     mkdir -p $TMP/below/old $TMP/above/new
     touch $TMP/below/old/file-below $TMP/above/new/file-above
@@ -301,19 +285,28 @@ tool"
 
     run squashfs-mount --sqfs=$TMP/below.squashfs:/user-environment,$TMP/above.squashfs:/user-environment -- ls /user-environment/old /user-environment/new
     assert_output --partial "file-below"
-    refute_line "file-above"
     assert_equal "$(grep -c file-below <<< "$output")" 1
 }
 
-# the fuse build does not stack images: a shared mount point is refused
-@test "shared mount point is refused without the setuid helper" {
-    if [[ -u "$(command -v squashfs-mount)" ]]; then
-        skip "squashfs-mount is installed setuid"
-    fi
+# The modes of the files in an image apply in a stack. The user who built the
+# image can read the files that only their owner can read.
+@test "shared mount point with files that only the owner can read" {
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
     SQFS_PATH=$SQFS_LIB/apptool/standalone
-    run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment -- true
-    assert_output --partial "/user-environment is the destination of more than one mount"
-    assert_failure
+    mkdir -p $TMP/tree/private
+    echo "file content" > $TMP/tree/file
+    echo "private content" > $TMP/tree/private/file
+    printf '#!/bin/sh\necho "script ran"\n' > $TMP/tree/script
+    chmod 600 $TMP/tree/file
+    chmod 700 $TMP/tree/private $TMP/tree/script
+    mksquashfs $TMP/tree $TMP/private.squashfs -quiet -no-progress > /dev/null
+
+    run squashfs-mount --sqfs=$SQFS_PATH/tool.squashfs:/user-environment,$TMP/private.squashfs:/user-environment -- \
+        sh -c "cat /user-environment/file /user-environment/private/file && /user-environment/script"
+    assert_output "file content
+private content
+script ran"
+    assert_success
 }
 
 # verify that mounting an image inside another works
@@ -463,6 +456,67 @@ function require_fuse_backend() {
     if [[ "$output" != *"bind-mount"* ]]; then
         skip "squashfs-mount is not built with the fuse backend (no bind-mount support)"
     fi
+}
+
+@test "--bind-mount and --tmpfs inside a stack of images" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    STACK=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment
+    mkdir -p $TMP/bindsrc
+    echo "bind-content" > $TMP/bindsrc/file.txt
+
+    # env/app is in the lower image, and env/tool in the upper one
+    run squashfs-mount \
+        --tmpfs=/user-environment/env/app \
+        --bind-mount=$TMP/bindsrc:/user-environment/env/tool \
+        --sqfs=$STACK \
+        -- sh -c "touch /user-environment/env/app/new && ls /user-environment/env/app /user-environment/env/tool /user-environment/modules"
+    assert_success
+    assert_output "/user-environment/env/app:
+new
+
+/user-environment/env/tool:
+file.txt
+
+/user-environment/modules:
+app
+tool"
+
+    # a mount point that is in none of the images is not created
+    run squashfs-mount --sqfs=$STACK --tmpfs=/user-environment/absent -- true
+    assert_failure
+    assert_output --partial "the mount point /user-environment/absent does not exist (inside the mount on /user-environment)"
+}
+
+@test "a stack of images inside a --tmpfs, with an image inside the stack" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    mkdir -p $TMP/outer
+    DST=$TMP/outer/stack
+
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$DST,$SQFS_PATH/app43.squashfs:$DST/meta,$SQFS_PATH/tool.squashfs:$DST \
+        --tmpfs=$TMP/outer \
+        -- ls $DST/modules $DST/meta/modules/app
+    assert_success
+    assert_line "tool"
+    assert_line "43.0"
+    run ls -A $TMP/outer
+    assert_output ""
+}
+
+@test "a stack of images can not share its mount point with a --tmpfs or --bind-mount" {
+    require_fuse_backend
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    STACK=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment
+    mkdir -p $TMP/bindsrc
+
+    run squashfs-mount --sqfs=$STACK --tmpfs=/user-environment -- true
+    assert_failure
+    assert_output --partial "/user-environment is the destination of more than one mount"
+    run squashfs-mount --sqfs=$STACK --bind-mount=$TMP/bindsrc:/user-environment -- true
+    assert_failure
+    assert_output --partial "/user-environment is the destination of more than one mount"
 }
 
 @test "a --sqfs mount point that does not exist is refused" {

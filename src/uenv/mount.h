@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -277,6 +278,39 @@ record_mount(const std::filesystem::path& dst);
 // then hides it.
 util::expected<void, std::string>
 check_visible(const std::vector<made_mount>& mounts);
+
+// Mount the image of layer `layer` on the directory `path`.
+using mount_layer_fn = std::function<util::expected<void, std::string>(
+    std::size_t layer, const std::string& path)>;
+
+// Mount two or more images as one read-only overlayfs on the directory that the
+// descriptor `mount_point` is open on. `mount_layer` is called for each of the
+// `layers` images in turn, and the last one is on top. `destination` is only
+// for error messages.
+//
+// overlayfs takes its layers as paths, so each image has to be mounted
+// somewhere before the overlay can be created. That is done in a tmpfs on the
+// mount point itself, which needs no other directory on the host:
+//
+//  1. mount a tmpfs, the staging area, on the mount point;
+//  2. mount each image i on the directory i of the staging area;
+//  3. mount the overlay on the directory "overlay" of the staging area, and
+//     make a detached copy of that mount;
+//  4. detach the staging area, with everything mounted in it: the overlay keeps
+//     private references to its layers;
+//  5. attach the copy of the overlay to the mount point.
+//
+// The user can own the mount point and the directories above it, and can rename
+// or replace them at any time, and the kernel backend calls this as root. So
+// the path of the mount point is never resolved here: every path starts at the
+// descriptor of the staging area. If the user removes the mount point, the
+// kernel detaches what is mounted on it, and the next step fails.
+//
+// The mount namespace must have been unshared. The staging area is detached on
+// every path out of this function.
+util::expected<void, std::string>
+mount_stack(const std::filesystem::path& destination, int mount_point,
+            std::size_t layers, const mount_layer_fn& mount_layer);
 
 /// wrapper to `mount` from `sys/mount.h`
 util::expected<void, std::string> mount(std::optional<std::string> source,

@@ -298,23 +298,6 @@ There is no runtime switch between them.
   a hook Slurm itself invokes as root, so `uenv::do_mount()` is called
   directly with the privilege the plugin already has. Neither path opens the
   image with that privilege — see the next section.
-
-  The setuid helper (only — the Slurm plugin and `uenv run/start` still
-  reject it) accepts several images at the same mount point
-  (`--sqfs=A:/ue,B:/ue`), and `do_mount()` stacks them as one read-only
-  overlayfs with the image given **last on top**. The helper asks for this with
-  `shared_mount_point::stack` when it creates the `mount_plan`; the default is
-  to refuse a shared mount point.
-
-  overlayfs takes its layers as paths, so `mount_overlay()` stages them, in the
-  unshared mount namespace, in a root-only tmpfs mounted on the target itself.
-  The overlay is mounted in there too, and copied as a detached mount
-  (`open_tree(OPEN_TREE_CLONE)`). Then the tmpfs is detached, and the copy is
-  attached to the target with `move_mount()`. The user can own the target and
-  replace it at any time, so root opens it once, and then only uses that
-  descriptor and paths below the descriptor of the tmpfs
-  (`/proc/self/fd/<n>/...`). Do not replace those with paths below the target.
-  The oldest system this has to work on is SLES 15.6 (Linux 6.4, glibc 2.38).
 - **`fuse`**: mounts via `squashfuse_ll` inside a fresh user + mount
   namespace, entirely unprivileged — no setuid bit needed
   (`src/uenv/mount_rootless.cpp`). Since Slurm can co-locate several tasks
@@ -360,6 +343,41 @@ There is no runtime switch between them.
     every destination still shows its own mount. The order comes from the text
     of the destinations, so with `/s -> /mnt/s`, a mount on `/s` is made after
     one on `/mnt/s/x`, and hides it. This check is what makes that an error.
+
+  **Images that share a mount point are stacked**, on both backends:
+  `--sqfs=A:/ue,B:/ue` mounts one read-only overlayfs with the image given
+  **last on top**. Only `squashfs-mount` does this so far, by creating its
+  `mount_plan` with `shared_mount_point::stack`. The default is to refuse a
+  shared mount point, which is what the Slurm plugin and `uenv run/start` do.
+
+  `uenv::mount_stack()` (`src/uenv/mount.cpp`) does the work for both backends,
+  which only provide the function that mounts one layer. overlayfs takes its
+  layers as paths, so they are staged, in the unshared mount namespace, in a
+  root-only tmpfs mounted on the target itself. The overlay is mounted in there
+  too, and copied as a detached mount (`open_tree(OPEN_TREE_CLONE)`). Then the
+  tmpfs is detached, and the copy is attached to the target with
+  `move_mount()`. Three details look optional and are not:
+
+  - The user can own the target and replace it at any time, and the kernel
+    backend does this as root. So the target is opened once, and after that only
+    that descriptor and paths below the descriptor of the tmpfs
+    (`/proc/self/fd/<n>/...`) are used. Do not replace those with paths below
+    the target.
+  - The `stat()` of every layer before the overlay is mounted. overlayfs copies
+    the mode of a layer's root from the inode in memory, which for a new fuse
+    mount has no permissions until its attributes are first requested. Without
+    the `stat()` the user gets `EACCES` for everything in the overlay.
+  - The overlay is mounted with `mount(2)`, because `fsconfig()` limits a string,
+    and so the list of layers, to 255 characters.
+
+  The oldest system this has to work on is SLES 15.6 (Linux 6.4, glibc 2.38).
+
+  overlayfs checks the modes of the files in an image, which the kernel does not
+  do for a plain fuse mount. So on the fuse backend, the daemon of a layer
+  reports every file as owned by the caller (`image_role::layer` in
+  `mount_rootless.cpp`). With the owners in the image, nobody could read a
+  `0600` file through the overlay: no uid but the caller's is mapped in the
+  namespace.
 
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or

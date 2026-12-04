@@ -36,6 +36,32 @@ function teardown() {
         'rm -f /dev/shm/uenv-run* /dev/shm/sem.uenv-run*' >/dev/null 2>&1 || true
 }
 
+# $TMP/leader-exit.sh: the leader returns at once, and every other rank uses the
+# mount some time later
+function write_leader_exit_script() {
+    cat >$TMP/leader-exit.sh <<'EOF'
+#!/bin/bash
+mnt=${UENV_MOUNT_LIST##*:}
+# the leader is the rank whose command still owns the forked squashfuse daemon
+role=follower
+if ps -eo ppid=,comm= | awk -v me=$$ '$2=="squashfs-mount" && $1==me{f=1}END{exit !f}'; then
+    role=leader
+fi
+if [[ $role == leader ]]; then
+    echo "LEADER rank=${SLURM_PROCID} exiting immediately"
+    exit 0
+fi
+# outlive the leader, then keep using the mount
+sleep 5
+if out=$(ls -1 "$mnt" 2>&1) && [[ -n $out ]]; then
+    echo "FOLLOWER rank=${SLURM_PROCID} ok nfiles=$(echo "$out" | wc -l)"
+else
+    echo "FOLLOWER rank=${SLURM_PROCID} lost [${out//$'\n'/ }]"
+fi
+EOF
+    chmod +x $TMP/leader-exit.sh
+}
+
 @test "--join mounts once and every task shares it" {
     run $SRUN -n4 uenv run --join $IMG -- \
         bash -c 'mp=${UENV_MOUNT_LIST##*:}; echo "SEEN $(stat -c %d $mp) $(ls -1 $mp | wc -l)"'
@@ -94,33 +120,40 @@ function teardown() {
     # The leader is an arbitrary rank. If the squashfuse daemons were tied to
     # its command instead of to the supervisor, the leader returning first
     # would leave every other rank with "Transport endpoint is not connected".
-    cat >$TMP/leader-exit.sh <<'EOF'
-#!/bin/bash
-mnt=${UENV_MOUNT_LIST##*:}
-# the leader is the rank whose command still owns the forked squashfuse daemon
-role=follower
-if ps -eo ppid=,comm= | awk -v me=$$ '$2=="squashfs-mount" && $1==me{f=1}END{exit !f}'; then
-    role=leader
-fi
-if [[ $role == leader ]]; then
-    echo "LEADER rank=${SLURM_PROCID} exiting immediately"
-    exit 0
-fi
-# outlive the leader, then keep using the mount
-sleep 5
-if out=$(ls -1 "$mnt" 2>&1) && [[ -n $out ]]; then
-    echo "FOLLOWER rank=${SLURM_PROCID} ok nfiles=$(echo "$out" | wc -l)"
-else
-    echo "FOLLOWER rank=${SLURM_PROCID} lost [${out//$'\n'/ }]"
-fi
-EOF
-    chmod +x $TMP/leader-exit.sh
+    write_leader_exit_script
 
     run $SRUN -n4 uenv run --join $IMG -- $TMP/leader-exit.sh
     assert_success
     [ "$(echo "$output" | grep -c '^LEADER ')" -eq 1 ]
     [ "$(echo "$output" | grep -c '^FOLLOWER .* ok ')" -eq 3 ]
     refute_output --partial "Transport endpoint"
+}
+
+@test "--join shares a stack of images, also when the leader exits first" {
+    # every image of the stack has its own squashfuse daemon: they all have to
+    # outlive the leader
+    local lib=$SQFS_LIB/apptool/standalone
+    local stack=$lib/app42.squashfs:/user-environment,$lib/app43.squashfs:/user-environment,$lib/tool.squashfs:/user-environment
+
+    run $SRUN -n4 squashfs-mount --join --sqfs=$stack -- \
+        bash -c 'echo "SEEN $(stat -c %d /user-environment) $(echo /user-environment/modules/*/*)"'
+    assert_success
+    # four tasks, with the same mount and the files of all three images
+    [ "$(echo "$output" | grep -c '^SEEN ')" -eq 4 ]
+    [ "$(echo "$output" | grep '^SEEN ' | sort -u | wc -l)" -eq 1 ]
+    assert_output --partial "/modules/app/42.0"
+    assert_output --partial "/modules/app/43.0"
+    assert_output --partial "/modules/tool/"
+
+    write_leader_exit_script
+    run $SRUN -n4 squashfs-mount --join --sqfs=$stack -- $TMP/leader-exit.sh
+    assert_success
+    [ "$(echo "$output" | grep -c '^LEADER ')" -eq 1 ]
+    [ "$(echo "$output" | grep -c '^FOLLOWER .* ok ')" -eq 3 ]
+    refute_output --partial "Transport endpoint"
+
+    run $SRUN -n1 bash -c 'pgrep -x squashfs-mount || echo NO_DAEMONS'
+    assert_output --partial "NO_DAEMONS"
 }
 
 @test "--join releases the mount once the step ends" {
