@@ -304,15 +304,17 @@ There is no runtime switch between them.
   (`--sqfs=A:/ue,B:/ue`), and `do_mount()` stacks them as one read-only
   overlayfs with the image given **last on top**. The helper asks for this with
   `shared_mount_point::stack` when it creates the `mount_plan`; the default is
-  to refuse a shared mount point. Inside the unshared
-  mount namespace, the layers are staged on a private tmpfs mounted at
-  `/.squashfs-mount-scratch`. The overlay is then mounted on the target with a
-  plain `mount(2)`, and the tmpfs is detached, because overlay keeps private
-  references to its layers. That directory must exist, root-owned and not
-  writable by group or others: the RPM, `meson install` and CI create it, and
-  the helper checks it (`check_scratch()`) and refuses otherwise. Do not stage
-  the layers in a user-writable directory such as `/dev/shm/$USER`: root would
-  be mounting on paths the user can redirect.
+  to refuse a shared mount point.
+
+  overlayfs takes its layers as paths, so `mount_overlay()` stages them, in the
+  unshared mount namespace, in a root-only tmpfs mounted on the target itself.
+  The overlay is mounted in there too, and copied as a detached mount
+  (`open_tree(OPEN_TREE_CLONE)`). Then the tmpfs is detached, and the copy is
+  attached to the target with `move_mount()`. The user can own the target and
+  replace it at any time, so root opens it once, and then only uses that
+  descriptor and paths below the descriptor of the tmpfs
+  (`/proc/self/fd/<n>/...`). Do not replace those with paths below the target.
+  The oldest system this has to work on is SLES 15.6 (Linux 6.4, glibc 2.38).
 - **`fuse`**: mounts via `squashfuse_ll` inside a fresh user + mount
   namespace, entirely unprivileged — no setuid bit needed
   (`src/uenv/mount_rootless.cpp`). Since Slurm can co-locate several tasks
@@ -338,7 +340,7 @@ There is no runtime switch between them.
   `fchdir()` to the descriptor and mounts on `"."`. The mount points inside a
   `--tmpfs` are created on the descriptor from `fsmount()`, before the tmpfs is
   attached, so that nothing can be created anywhere else. The kernel backend
-  mounts on a path.
+  mounts a single image on a path, and a stack of images on a descriptor.
 
   **A destination is the path that was requested.** `destination_path()`
   (`src/uenv/mount.h`) makes it absolute and tidies the text, and nothing

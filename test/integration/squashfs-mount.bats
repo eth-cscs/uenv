@@ -141,15 +141,10 @@ $my_uid"
 }
 
 # Only the setuid (kernel) squashfs-mount stacks images that share a mount
-# point; the fuse build refuses them. The layers are staged on
-# /.squashfs-mount-scratch, which has to be created as root (the RPM and CI
-# do).
+# point; the fuse build refuses them.
 function require_overlay() {
     if [[ ! -u "$(command -v squashfs-mount)" ]]; then
         skip "stacking images needs the setuid (kernel) squashfs-mount"
-    fi
-    if [ ! -d /.squashfs-mount-scratch ]; then
-        skip "create the overlay staging directory: sudo mkdir /.squashfs-mount-scratch"
     fi
 }
 
@@ -174,8 +169,7 @@ function require_overlay() {
     # one read-only overlay, and nothing left of the staging tmpfs or layers
     run squashfs-mount --sqfs=$SQFS_MOUNTS -- findmnt --noheadings --raw --output TARGET,FSTYPE,OPTIONS
     assert_line --regexp "^/user-environment overlay ro,nosuid,nodev"
-    refute_line --regexp "^/user-environment(/[0-9]+)? (tmpfs|squashfs) "
-    refute_line --regexp "^/\\.squashfs-mount-scratch"
+    refute_line --regexp "^/user-environment(/[^ ]+)? (tmpfs|squashfs) "
     assert_success
 
     # the mount list records every image
@@ -216,8 +210,7 @@ function require_overlay() {
     assert_success
 }
 
-# two mount points, each with its own overlay: the staging directory is reused
-# for the second overlay once the first is mounted and its staging detached
+# two mount points, each with its own overlay
 @test "two shared mount points" {
     require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
@@ -247,22 +240,69 @@ function require_overlay() {
     run squashfs-mount --sqfs=$SQFS_MOUNTS -- findmnt --noheadings --raw --output TARGET,FSTYPE,OPTIONS
     assert_line --regexp "^/user-environment overlay ro,nosuid,nodev"
     assert_line --regexp "^/user-tools overlay ro,nosuid,nodev"
-    refute_line --regexp "^/\\.squashfs-mount-scratch"
+    refute_line --regexp "^/user-(environment|tools)(/[^ ]+)? (tmpfs|squashfs) "
     assert_success
 }
 
-# without the staging directory, a shared mount point is a clear error
-@test "shared mount point without staging directory" {
-    if [[ ! -u "$(command -v squashfs-mount)" ]]; then
-        skip "stacking images needs the setuid (kernel) squashfs-mount"
-    fi
-    if [ -e /.squashfs-mount-scratch ]; then
-        skip "/.squashfs-mount-scratch exists"
-    fi
+# the calling user can own the mount point: the layers are staged on it
+@test "shared mount point owned by the user" {
+    require_overlay
     SQFS_PATH=$SQFS_LIB/apptool/standalone
-    run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/user-environment,$SQFS_PATH/tool.squashfs:/user-environment -- true
-    assert_output --partial "needs the root-owned directory /.squashfs-mount-scratch"
+    mkdir -p $TMP/stack
+    SQFS_MOUNTS=$SQFS_PATH/app42.squashfs:$TMP/stack,$SQFS_PATH/tool.squashfs:$TMP/stack
+
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c "ls $TMP/stack/modules && grep -c ' $TMP/stack' /proc/self/mountinfo"
+    assert_success
+    assert_output "app
+tool
+1"
+    # nothing is written to the directory itself
+    run ls -A $TMP/stack
+    assert_output ""
+}
+
+# the largest stack that can be requested
+@test "shared mount point with 100 images" {
+    require_overlay
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    list=$(printf "$SQFS_PATH/tool.squashfs:/user-environment,%.0s" $(seq 99))
+
+    run squashfs-mount --sqfs=$list$SQFS_PATH/app42.squashfs:/user-environment -- ls /user-environment/modules
+    assert_output "app
+tool"
+    assert_success
+}
+
+# a layer that can not be mounted is an error that names the image and the
+# mount point, and the command is not run
+@test "shared mount point with a corrupt image" {
+    require_overlay
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    head -c 4 $SQFS_PATH/tool.squashfs > $TMP/corrupt.squashfs
+    head -c 8192 /dev/zero >> $TMP/corrupt.squashfs
+
+    run squashfs-mount --sqfs=$SQFS_PATH/app42.squashfs:/user-environment,$TMP/corrupt.squashfs:/user-environment -- echo "command ran"
     assert_failure
+    assert_output --partial "failed to mount $TMP/corrupt.squashfs at /user-environment"
+    refute_output --partial "command ran"
+}
+
+# An image can have the attribute with which overlayfs marks a renamed
+# directory. It is not followed: the directory does not show what is at the old
+# name in the image below.
+@test "shared mount point does not follow overlayfs redirects" {
+    require_overlay
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
+    mkdir -p $TMP/below/old $TMP/above/new
+    touch $TMP/below/old/file-below $TMP/above/new/file-above
+    mksquashfs $TMP/below $TMP/below.squashfs -all-root -quiet -no-progress > /dev/null
+    mksquashfs $TMP/above $TMP/above.squashfs -all-root -quiet -no-progress \
+        -p 'new x trusted.overlay.redirect=/old' > /dev/null
+
+    run squashfs-mount --sqfs=$TMP/below.squashfs:/user-environment,$TMP/above.squashfs:/user-environment -- ls /user-environment/old /user-environment/new
+    assert_output --partial "file-below"
+    refute_line "file-above"
+    assert_equal "$(grep -c file-below <<< "$output")" 1
 }
 
 # the fuse build does not stack images: a shared mount point is refused

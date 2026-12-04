@@ -2,7 +2,7 @@
 
 ## 10.2.2
 
-- [feature] `kernel` `squashfs-mount` stacks images that have the same mount point with overlayfs: the last one is on top. This needs the root-owned directory `/.squashfs-mount-scratch`, which the RPM creates
+- [feature] `kernel` `squashfs-mount` stacks images that have the same mount point with overlayfs: the last one is on top.
 - #203 [improvement] `fuse` cache directory listings
 - #202 [improvement] `kernel` mounting requests parallel squashfs decompression (`threads=multi`)
 - #201 [feature] `fuse` add `--tmpfs` and `--bind-mount` to `squashfs-mount`
