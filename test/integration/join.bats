@@ -189,6 +189,36 @@ EOF
     [ "$(echo "$output" | grep -c '^ALIVE')" -eq 4 ]
 }
 
+@test "--join does not hold the output of the command open" {
+    # the supervisor and the daemons live until the step ends: $(...) would wait
+    # for them if they kept a write end of its pipe, as stdout or as any other
+    # descriptor
+    local lib=$SQFS_LIB/apptool/standalone
+    local stack=$lib/app42.squashfs:/user-environment,$lib/tool.squashfs:/user-environment
+    export stack
+    run timeout 20 $SRUN -n4 bash -c '
+        out=$(squashfs-mount --join --sqfs=$stack -- echo hello 2>&1 9>&1)
+        echo "CAPTURED $out"'
+    assert_success
+    [ "$(echo "$output" | grep -c '^CAPTURED hello$')" -eq 4 ]
+}
+
+@test "--join works when the standard descriptors are closed" {
+    # the descriptors that uenv opens are then 0, 1 and 2, which the daemons
+    # point at /dev/null
+    local lib=$SQFS_LIB/apptool/standalone
+    local stack=$lib/app42.squashfs:/user-environment,$lib/tool.squashfs:/user-environment
+    export stack
+    export OUT=$TMP/closed
+    run $SRUN -n4 bash -c '
+        squashfs-mount --join --sqfs=$stack -- \
+            cp /user-environment/meta/env.json $OUT.$SLURM_PROCID <&- >&- 2>&-'
+    assert_success
+    for rank in 0 1 2 3; do
+        [ -s $OUT.$rank ]
+    done
+}
+
 @test "--join releases the mount once the step ends" {
     # The supervisor outlives every rank's command; what ends it is
     # slurmstepd's SIGKILL sweep of the step's cgroup. If that stopped

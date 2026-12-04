@@ -35,6 +35,10 @@ pid_t ready_fork::parent_pid() const {
     return parent_pid_;
 }
 
+int ready_fork::ready_fd() const {
+    return write_fd_;
+}
+
 expected<void, std::string> ready_fork::die_with_parent(int sig) {
     if (::prctl(PR_SET_PDEATHSIG, sig) != 0) {
         return unexpected(

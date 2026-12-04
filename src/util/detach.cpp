@@ -4,10 +4,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <string>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -39,17 +43,53 @@ expected<void, std::string> redirect_to_null(std::initializer_list<int> fds) {
     return {};
 }
 
-void close_fds_from(int first) {
+expected<void, std::string> reserve_standard_fds() {
+    for (int fd : {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO}) {
+        if (::fcntl(fd, F_GETFD) >= 0) {
+            continue;
+        }
+        // open returns the lowest descriptor that is free, which is `fd`
+        if (::open("/dev/null", O_RDWR | O_CLOEXEC) != fd) {
+            return unexpected(
+                fmt::format("unable to open /dev/null as descriptor {}: {}", fd,
+                            strerror(errno)));
+        }
+    }
+    return {};
+}
+
+namespace {
+// close the descriptors `first` to `last`, inclusive
+void close_fd_range(int first, int last) {
+    if (first > last) {
+        return;
+    }
     // close_range(2) is not wrapped by glibc before 2.34, and needs Linux 5.9
 #ifdef SYS_close_range
-    if (::syscall(SYS_close_range, static_cast<unsigned>(first), ~0u, 0u) ==
-        0) {
+    if (::syscall(SYS_close_range, static_cast<unsigned>(first),
+                  static_cast<unsigned>(last), 0u) == 0) {
         return;
     }
 #endif
-    for (long fd = first, max = ::sysconf(_SC_OPEN_MAX); fd < max; ++fd) {
+    const long max = std::min<long>(last, ::sysconf(_SC_OPEN_MAX) - 1);
+    for (long fd = first; fd <= max; ++fd) {
         ::close(static_cast<int>(fd));
     }
+}
+} // namespace
+
+void close_fds_from(int first) {
+    close_fd_range(first, std::numeric_limits<int>::max());
+}
+
+void close_fds_except(std::vector<int> keep) {
+    std::ranges::sort(keep);
+    int first = 0;
+    for (int fd : keep) {
+        close_fd_range(first, fd - 1);
+        first = std::max(first, fd + 1);
+    }
+    close_fds_from(first);
 }
 
 void spawn_detached(const std::function<void()>& work,

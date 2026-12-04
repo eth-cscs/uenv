@@ -4,6 +4,7 @@
 #include <functional>
 #include <initializer_list>
 #include <string>
+#include <vector>
 
 #include <util/expected.h>
 
@@ -13,8 +14,16 @@ namespace util {
 // error, the descriptors before the one that failed have been redirected.
 expected<void, std::string> redirect_to_null(std::initializer_list<int> fds);
 
+// Open /dev/null on each of the standard descriptors (0, 1 and 2) that is
+// closed, so that no file that is opened later gets one of these numbers. They
+// are close-on-exec: a command that is exec'd still finds them closed.
+expected<void, std::string> reserve_standard_fds();
+
 // close every descriptor from `first` up
 void close_fds_from(int first);
+
+// close every descriptor that is not in `keep`
+void close_fds_except(std::vector<int> keep);
 
 // Run `work` in a detached grandchild of this process, and return without
 // waiting for it. Used to do slow work (a network request) on behalf of a

@@ -52,6 +52,10 @@ class ready_fork {
     // will never be sent.
     expected<void, std::string> die_with_parent(int sig);
 
+    // child-side; the descriptor that notify_ready() writes to, for a child
+    // that closes the descriptors it does not need.
+    int ready_fd() const;
+
     // child-side; call exactly once, right before entering the "serve
     // forever" loop, only once setup has fully succeeded. Returns an error
     // if the write to the parent fails (e.g. the parent has already died

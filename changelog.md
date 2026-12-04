@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- [fix] `fuse` the output of a command started with `--join` can be captured with `$(...)`: the mount daemons no longer hold it open
 - #208 [fix] `fuse` a signal to the process group of a command that handles it no longer ends the mount
 - #207 [security] `kernel` mount points are looked up with the credentials of the user.
 - #200 [feature] `squashfs-mount` stacks images that have the same mount point with overlayfs.
