@@ -861,6 +861,41 @@ TEST_CASE("mount_plan::create: symlinks in destinations", "[mount]") {
     fs::remove_all(tmpdir);
 }
 
+TEST_CASE("mount_plan::create: the number of mounts", "[mount]") {
+    namespace fs = std::filesystem;
+    const auto dir = util::make_temp_dir().value();
+    REQUIRE(uenv::max_mounts == 100);
+
+    // a --tmpfs on `dir`, with other mounts inside it
+    auto request = [&dir](std::size_t nbind, std::size_t ntmpfs) {
+        uenv::mount_request r;
+        r.tmpfs.push_back({dir.string(), std::nullopt});
+        for (std::size_t i = 0; i < nbind; ++i) {
+            r.bind_mounts.push_back(
+                {dir.string(), fmt::format("{}/b{}", dir.string(), i)});
+        }
+        for (std::size_t i = 0; i < ntmpfs; ++i) {
+            r.tmpfs.push_back(
+                {fmt::format("{}/t{}", dir.string(), i), std::nullopt});
+        }
+        return r;
+    };
+
+    auto plan = uenv::mount_plan::create(request(50, 49));
+    REQUIRE(plan);
+    REQUIRE(plan->steps().size() == 100u);
+
+    // every kind counts, and the number is checked before any path: the image
+    // does not exist
+    auto too_many = request(50, 49);
+    too_many.sqfs.push_back({(dir / "absent").string(), dir.string()});
+    plan = uenv::mount_plan::create(too_many);
+    REQUIRE(!plan);
+    REQUIRE(plan.error() == "101 mounts were requested: the maximum is 100");
+
+    fs::remove_all(dir);
+}
+
 TEST_CASE("destination_path", "[mount]") {
     namespace fs = std::filesystem;
     REQUIRE(uenv::destination_path("/").value() == "/");

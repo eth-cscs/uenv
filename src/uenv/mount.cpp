@@ -364,6 +364,14 @@ util::expected<void, std::string> check_mount_points(const mount_plan& plan) {
 
 util::expected<mount_plan, std::string>
 mount_plan::create(const mount_request& request) {
+    const auto requested =
+        request.sqfs.size() + request.bind_mounts.size() + request.tmpfs.size();
+    if (requested > max_mounts) {
+        return util::unexpected{
+            fmt::format("{} mounts were requested: the maximum is {}",
+                        requested, max_mounts)};
+    }
+
     std::vector<mount_entry> entries;
     for (const auto& d : request.sqfs) {
         auto m = make_mount_pair(d);

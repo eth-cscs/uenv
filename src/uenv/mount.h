@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <limits>
@@ -47,6 +48,12 @@ struct mount_request {
     std::vector<bindmount_description> bind_mounts;
     std::vector<tmpfs_description> tmpfs;
 };
+
+// The most mounts that one request can have, of all kinds together. This is far
+// more than a uenv or a build sandbox needs. Every image takes a loop device or
+// a fuse daemon, and the Slurm plugin of the kernel backend mounts inside
+// slurmstepd.
+inline constexpr std::size_t max_mounts = 100;
 
 //
 // mounts that are ready to be mounted
@@ -166,7 +173,8 @@ class mount_plan {
     // a plan with nothing to mount
     mount_plan() = default;
 
-    // Turn the mounts that were requested into the mounts to perform.
+    // Turn the mounts that were requested into the mounts to perform. More than
+    // max_mounts is an error, before any path is examined.
     //
     // The same function serves both mount backends. The kernel backend has
     // no --bind-mount or --tmpfs, so its requests only have sqfs entries.

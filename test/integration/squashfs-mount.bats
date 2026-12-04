@@ -150,6 +150,15 @@ $my_uid"
 }
 
 # verify that mounting an image inside another works
+@test "more than 100 mounts are refused" {
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    list=$(printf "$SQFS:/user-environment/%d," $(seq 101))
+
+    run squashfs-mount --sqfs=$list -- true
+    assert_failure
+    assert_output --partial "101 mounts were requested: the maximum is 100"
+}
+
 @test "recursive mount" {
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     SQFS=$SQFS_PATH/tool.squashfs
