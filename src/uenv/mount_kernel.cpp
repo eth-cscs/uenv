@@ -270,6 +270,8 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
 // Attach `image` to a loop device and mount it read-only at `target`: the mount
 // point of the image, or the directory of a layer in the staging area of
 // mount_stack. `destination` is the mount point of the step, for messages.
+// This runs as root, so `target` is always a path below /proc/self/fd, and
+// never one that the user can change.
 util::expected<void, std::string>
 mount_squashfs(const opened_image& image,
                const std::filesystem::path& destination,
@@ -319,43 +321,57 @@ mount_squashfs(const opened_image& image,
     return {};
 }
 
+// The result of `work`, an expected with a std::string error, when it is run
+// with the identity of `user` (see util::run_as_user).
+template <typename F>
+auto as_user(const util::user_ids& user, F&& work) -> decltype(work()) {
+    decltype(work()) result = util::unexpected(std::string{"not run"});
+    if (auto r = util::run_as_user(user, [&] { result = work(); }); !r) {
+        return util::unexpected(r.error());
+    }
+    return result;
+}
+
 } // namespace
 
 util::expected<void, std::string>
-do_mount(const std::vector<opened_step>& steps) {
+do_mount(const std::vector<opened_step>& steps, const util::user_ids& user) {
     std::vector<made_mount> made;
     for (const auto& step : steps) {
         // Check the mount point inside the mount loop, because it may be
         // provided by a previous mount.
         const auto& destination = step.mount;
-        const auto mount_point = open_mount_point(destination);
+        const auto mount_point =
+            as_user(user, [&] { return open_mount_point(destination); });
         if (!mount_point) {
             return util::unexpected(mount_point.error());
         }
 
-        // a single image directly, several as an overlay
+        // a single image directly, several as an overlay. Mount on the
+        // directory that the user could reach, not on the path.
         const auto& images = step.images;
-        if (auto r =
-                images.size() == 1
-                    ? mount_squashfs(images.front(), destination, destination)
-                    : mount_stack(destination, mount_point->get(),
-                                  images.size(),
-                                  [&](std::size_t i, const std::string& layer) {
-                                      return mount_squashfs(images[i],
-                                                            destination, layer);
-                                  });
+        if (auto r = images.size() == 1
+                         ? mount_squashfs(images.front(), destination,
+                                          fmt::format("/proc/self/fd/{}",
+                                                      mount_point->get()))
+                         : mount_stack(
+                               destination, mount_point->get(), images.size(),
+                               [&](std::size_t i, const std::string& layer) {
+                                   return mount_squashfs(images[i], destination,
+                                                         layer);
+                               });
             !r) {
             return r;
         }
 
-        auto m = record_mount(destination);
+        auto m = as_user(user, [&] { return record_mount(destination); });
         if (!m) {
             return util::unexpected(m.error());
         }
         made.push_back(std::move(m.value()));
     }
 
-    return check_visible(made);
+    return as_user(user, [&] { return check_visible(made); });
 }
 
 } // namespace uenv

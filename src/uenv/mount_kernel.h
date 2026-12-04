@@ -10,6 +10,7 @@
 
 #include <uenv/mount.h>
 #include <util/expected.h>
+#include <util/privilege.h>
 #include <util/unique_fd.h>
 
 namespace uenv {
@@ -57,9 +58,15 @@ open_images(const mount_plan& plan);
 ///
 /// A step with one image is mounted directly. The images of a step with more
 /// than one are mounted as one read-only overlayfs, with the last one on top.
+///
+/// `user` is the user that the images are mounted for. The mounts are made as
+/// root, and every mount point is looked up with the identity of `user`: a path
+/// can lead anywhere on the host through a symlink in an image, and as root the
+/// error would tell the user what is in a directory that they can't enter.
+///
 /// NOTE: the mount namespace must have been unshared before calling this
 /// function.
 util::expected<void, std::string>
-do_mount(const std::vector<opened_step>& steps);
+do_mount(const std::vector<opened_step>& steps, const util::user_ids& user);
 
 } // namespace uenv

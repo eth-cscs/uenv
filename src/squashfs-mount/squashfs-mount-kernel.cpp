@@ -219,7 +219,8 @@ int main(int argc, char** argv, char** envp) {
     // mount the squashfs images with the kernel squashfs driver:
     //  * become the real root user and unshare the mount namespace, so that
     //    the images can be mounted;
-    //  * attach each image to a loop device and mount it with mount(2);
+    //  * attach each image to a loop device and mount it with mount(2), on a
+    //    mount point that is looked up with the caller's authority;
     //  * drop back to the calling user and disallow gaining new privileges.
     //
     if (!images.empty()) {
@@ -234,7 +235,9 @@ int main(int argc, char** argv, char** envp) {
         if (auto r = uenv::unshare_mount_namespace(); !r) {
             error_and_exit("{}", r.error());
         }
-        if (auto r = uenv::do_mount(images); !r) {
+        if (auto r = uenv::do_mount(
+                images, {.id = caller->real, .groups = caller->groups});
+            !r) {
             error_and_exit("mount failed {}", r.error());
         }
         // the mounts hold their own references to the backing files now: after

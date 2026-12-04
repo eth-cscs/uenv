@@ -323,7 +323,8 @@ There is no runtime switch between them.
   `fchdir()` to the descriptor and mounts on `"."`. The mount points inside a
   `--tmpfs` are created on the descriptor from `fsmount()`, before the tmpfs is
   attached, so that nothing can be created anywhere else. The kernel backend
-  mounts a single image on a path, and a stack of images on a descriptor.
+  also mounts on a descriptor, through `/proc/self/fd`, which it opens as the
+  calling user.
 
   **A destination is the path that was requested.** `destination_path()`
   (`src/uenv/mount.h`) makes it absolute and tidies the text, and nothing
@@ -425,6 +426,16 @@ inside the same unprivileged window at both sites. That is deliberate and must
 not be moved back above the elevation: as root, its `weakly_canonical`, open,
 `fstat` and magic-read sequence is an existence/type/first-4-bytes oracle for
 arbitrary paths.
+
+The same goes for the mount points. `mount_plan::create()` can only check the
+ones that are on the host; one that is inside an image exists when that image is
+mounted, which is after the elevation. An image is made by the user, and a
+symlink in it can lead anywhere: with `link -> /root` in an image on `/ue`, a
+mount on `/ue/link/x` would tell whether `/root/x` exists, and mount on it. So
+`do_mount()` takes the user's identity, and makes every lookup of a mount point
+(`open_mount_point()`, `record_mount()`, `check_visible()`) with
+`util::run_as_user()`. The mount is then made on the descriptor. Do not give
+`mount(2)` the path of a mount point, and do not look one up as root.
 
 Every open of a user-named image goes through `uenv::open_squashfs()`
 (`src/uenv/mount.cpp`): the check in `mount_plan::create()`, `open_images()`, and
