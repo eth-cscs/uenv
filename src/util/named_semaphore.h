@@ -18,8 +18,9 @@ namespace util {
 // A POSIX named semaphore.
 //
 // Closing and unlinking are separate operations: every peer closes its own
-// handle when it is destroyed, but only the last peer out should unlink the
-// name, so unlink() is explicit rather than automatic.
+// handle when the object is destroyed, but only one peer should unlink the
+// name, once every peer has opened it, so unlink() is explicit rather than
+// automatic.
 class named_semaphore {
   public:
     named_semaphore() = default;

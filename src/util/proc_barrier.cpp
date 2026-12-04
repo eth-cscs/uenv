@@ -31,31 +31,68 @@ constexpr std::chrono::seconds barrier_timeout{30};
 class proc_barrier_impl {
   public:
     struct shared_state {
-        // guards leader_pid/procs_remaining, and doubles as the "followers
-        // wait here until the leader is ready" gate: held by the leader from
-        // create() to ready(), and re-taken around the decrement in end().
-        // Robust, so a peer that dies while holding it is reported to the
-        // next lock() instead of wedging every future peer on this tag.
+        // guards the other members, and doubles as the "followers wait here
+        // until the leader is ready" gate: held by the leader from create() to
+        // ready(). Robust, so a leader that dies while holding it is reported
+        // to the next lock() instead of wedging every future peer on this tag.
         robust_mutex setup;
+        // 0 until ready() has succeeded: a follower that gets the mutex and
+        // finds 0 knows that the leader has failed
         pid_t leader_pid;
         unsigned long long leader_start_time;
-        int procs_remaining;
     };
 
-    proc_barrier_impl(bool is_leader, int nprocs, bool holds_setup,
-                      named_semaphore bootstrap, named_semaphore done,
+    proc_barrier_impl(bool is_leader, int nprocs, named_semaphore bootstrap,
+                      named_semaphore followers,
                       shared_mapping<shared_state> shared)
-        : is_leader(is_leader), nprocs(nprocs), holds_setup(holds_setup),
-          bootstrap(std::move(bootstrap)), done(std::move(done)),
+        : is_leader(is_leader), nprocs(nprocs), holds_setup(is_leader),
+          bootstrap(std::move(bootstrap)), followers(std::move(followers)),
           shared(std::move(shared)) {
+    }
+
+    // Leader only. Wait until every follower has posted `followers`.
+    util::expected<void, std::string> wait_followers() {
+        for (int i = 0; i < nprocs - 1; ++i) {
+            if (auto r = followers.wait(barrier_timeout); !r) {
+                return r;
+            }
+        }
+        return {};
+    }
+
+    // Leader only, before create() returns. Wait until every follower has
+    // joined, and remove the names. Every follower has opened all the objects
+    // by then, and none of them can leave before the leader unlocks `setup`.
+    //
+    // When a follower does not join in time, the names are left in place: it
+    // could still arrive, and would otherwise become the leader of a new
+    // barrier that nobody else joins.
+    util::expected<void, std::string> close_entry() {
+        if (auto r = wait_followers(); !r) {
+            return util::unexpected(
+                fmt::format("proc_barrier: not all of the {} peers joined: {}",
+                            nprocs, r.error()));
+        }
+        // The shared memory first. If the leader is killed between these calls,
+        // the semaphores that are left have their initial values again, and can
+        // be used by the next barrier. The shared memory can't.
+        if (auto r = shared.unlink(); !r) {
+            return r;
+        }
+        if (auto r = bootstrap.unlink(); !r) {
+            return r;
+        }
+        return followers.unlink();
     }
 
     bool is_leader;
     int nprocs;
-    bool ended = false;
     bool holds_setup;
-    named_semaphore bootstrap; // only used during create(); unlinked in end()
-    named_semaphore done;      // followers post, the leader waits
+    named_semaphore bootstrap; // only used during create()
+    // Posted by each follower when it has joined, and again when it is done. No
+    // follower can post the second time before the leader has waited for all of
+    // the first ones, in close_entry().
+    named_semaphore followers;
     shared_mapping<shared_state> shared;
 };
 
@@ -65,18 +102,19 @@ using shared_state = proc_barrier_impl::shared_state;
 
 // Reported by every peer that finds the barrier dead, whichever way it
 // finds out: EOWNERDEAD for the first one to lock() after the leader died,
-// ENOTRECOVERABLE for all the rest.
+// ENOTRECOVERABLE for all the rest, and no leader pid if the leader reported an
+// error of its own.
 constexpr auto barrier_failed =
-    "proc_barrier: the leader died before finishing setup; the "
+    "proc_barrier: the leader failed before finishing setup; the "
     "barrier has failed";
 
 // Called by whichever peer's setup.lock() discovers the leader died holding
-// it. Does NOT unlink the shm/semaphore objects: a not-yet-arrived peer could
+// it. Does NOT unlink the shm/semaphore objects, which are still there if the
+// leader died before every peer had joined: a not-yet-arrived peer could
 // otherwise win the create_exclusive() race and become a bogus second
 // leader. They are deliberately abandoned in /dev/shm instead -- same
-// accepted trade-off as bootstrap being left held in create() above, but for
-// a later failure point (the leader died after create() succeeded, not
-// during it).
+// accepted trade-off as bootstrap being left held in create() below, but for
+// a later failure point (the leader died after its election, not during it).
 std::string fail_after_owner_death(robust_mutex& setup) {
     setup.unlock();
     return barrier_failed;
@@ -96,20 +134,17 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
     // sized: shm_open(O_EXCL) alone picks the leader, but a follower must not
     // open_existing()/mmap() the segment before the leader has finished
     // ftruncate()-ing and initialising it. Not needed again once every peer
-    // has passed through this function once, but kept around (and unlinked)
-    // alongside the other IPC objects since there is no cheaper safe point to
-    // retire it at (see the "why keep it if it's dead weight" discussion).
+    // has passed through this function once, and unlinked together with the
+    // other IPC objects when the leader knows that they have.
     auto bootstrap =
         named_semaphore::open(fmt::format("/uenv-run_sem-{}", tag), 1);
     if (!bootstrap) {
         return util::unexpected(bootstrap.error());
     }
-    // Counts how many peers have finished acting on the leader; posted once
-    // by each follower, waited on by the leader.
-    auto done =
+    auto followers =
         named_semaphore::open(fmt::format("/uenv-run_sem_ready-{}", tag), 0);
-    if (!done) {
-        return util::unexpected(done.error());
+    if (!followers) {
+        return util::unexpected(followers.error());
     }
     if (auto r = bootstrap->wait(barrier_timeout); !r) {
         return util::unexpected(r.error());
@@ -138,7 +173,6 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
 
     const bool is_leader = created->has_value();
     shared_mapping<shared_state> shared;
-    bool holds_setup = false;
     if (is_leader) {
         spdlog::trace("barrier: set as leader PID {}", getpid());
         shared = std::move(**created);
@@ -149,11 +183,6 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
         if (!locked) {
             return util::unexpected(locked.error());
         }
-        holds_setup = true;
-        // seed the peer count here rather than in ready(), so that a leader
-        // that fails before it gets that far still leaves a count the
-        // remaining peers can decrement to zero and clean up behind.
-        shared->procs_remaining = nprocs;
         shared->leader_pid = 0;
         if (auto r = bootstrap->post(); !r) {
             return util::unexpected(r.error());
@@ -166,6 +195,11 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
         }
         shared = std::move(*opened);
         if (auto r = bootstrap->post(); !r) {
+            return util::unexpected(r.error());
+        }
+
+        // this peer has opened everything that it needs by name
+        if (auto r = followers->post(); !r) {
             return util::unexpected(r.error());
         }
 
@@ -183,14 +217,25 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
         if (*locked == robust_mutex::owner_state::unrecoverable) {
             return util::unexpected(barrier_failed);
         }
+        const bool leader_failed = shared->leader_pid == 0;
         if (auto r = shared->setup.unlock(); !r) {
             return util::unexpected(r.error());
         }
+        if (leader_failed) {
+            return util::unexpected(barrier_failed);
+        }
     }
 
-    return proc_barrier{std::make_unique<proc_barrier_impl>(
-        is_leader, nprocs, holds_setup, std::move(*bootstrap), std::move(*done),
+    proc_barrier barrier{std::make_unique<proc_barrier_impl>(
+        is_leader, nprocs, std::move(*bootstrap), std::move(*followers),
         std::move(shared))};
+    if (is_leader) {
+        // on error, the destructor of `barrier` releases the followers
+        if (auto r = barrier.impl_->close_entry(); !r) {
+            return util::unexpected(r.error());
+        }
+    }
+    return barrier;
 }
 
 proc_barrier::proc_barrier(std::unique_ptr<proc_barrier_impl> impl)
@@ -200,13 +245,14 @@ proc_barrier::proc_barrier(std::unique_ptr<proc_barrier_impl> impl)
 proc_barrier::proc_barrier(proc_barrier&&) noexcept = default;
 proc_barrier& proc_barrier::operator=(proc_barrier&&) noexcept = default;
 
-// Leaves the coordinated section if the caller did not. The IPC handles
-// themselves are closed by impl_'s members.
+// A leader that still holds `setup` has failed: release the followers, which
+// find no leader pid. The IPC handles themselves are closed by impl_'s members.
 proc_barrier::~proc_barrier() {
-    if (impl_ && !impl_->ended) {
-        if (auto r = end(); !r) {
-            spdlog::warn("barrier: end failed during cleanup: {}", r.error());
-        }
+    if (!impl_ || !impl_->holds_setup) {
+        return;
+    }
+    if (auto r = impl_->shared->setup.unlock(); !r) {
+        spdlog::warn("barrier: cleanup failed: {}", r.error());
     }
 }
 
@@ -243,10 +289,8 @@ proc_barrier::ready(std::optional<pid_t> pid) {
 
 // Leader only. Block until every follower has called signal_done().
 util::expected<void, std::string> proc_barrier::wait_peers() {
-    for (int i = 0; i < impl_->nprocs - 1; ++i) {
-        if (auto r = impl_->done.wait(barrier_timeout); !r) {
-            return r;
-        }
+    if (auto r = impl_->wait_followers(); !r) {
+        return r;
     }
     spdlog::trace("barrier: all peers done");
     return {};
@@ -254,65 +298,7 @@ util::expected<void, std::string> proc_barrier::wait_peers() {
 
 // Follower only. Signal that this peer is done acting on the leader.
 util::expected<void, std::string> proc_barrier::signal_done() {
-    return impl_->done.post();
-}
-
-// Leave the coordinated section. Called by every peer (leader and followers)
-// once fully done with the barrier. This is the protocol half of the teardown:
-// the handles are closed by the destructors of impl_'s members, so an error
-// here leaks nothing.
-util::expected<void, std::string> proc_barrier::end() {
-    if (impl_->ended) {
-        return {};
-    }
-    // set before doing anything, so that neither a failure below nor the
-    // destructor can run the protocol a second time.
-    impl_->ended = true;
-
-    if (!impl_->holds_setup) {
-        auto locked = impl_->shared->setup.lock();
-        if (!locked) {
-            return util::unexpected(locked.error());
-        }
-        if (*locked == robust_mutex::owner_state::previous_owner_died) {
-            return util::unexpected(
-                fail_after_owner_death(impl_->shared->setup));
-        }
-        if (*locked == robust_mutex::owner_state::unrecoverable) {
-            return util::unexpected(barrier_failed);
-        }
-        impl_->holds_setup = true;
-    }
-
-    impl_->shared->procs_remaining--;
-    spdlog::trace("barrier: {} peers left excluding myself",
-                  impl_->shared->procs_remaining);
-
-    if (impl_->shared->procs_remaining <= 0) {
-        spdlog::trace("barrier: cleaning up IPC resources");
-        if (impl_->shared->procs_remaining != 0) {
-            return util::unexpected(
-                fmt::format("barrier: expected 0 peers left but found {}",
-                            impl_->shared->procs_remaining));
-        }
-        if (auto r = impl_->bootstrap.unlink(); !r) {
-            return r;
-        }
-        if (auto r = impl_->done.unlink(); !r) {
-            return r;
-        }
-        if (auto r = impl_->shared.unlink(); !r) {
-            return r;
-        }
-    }
-
-    if (auto r = impl_->shared->setup.unlock(); !r) {
-        return r;
-    }
-    impl_->holds_setup = false;
-
-    spdlog::trace("barrier: done");
-    return {};
+    return impl_->followers.post();
 }
 
 } // namespace util

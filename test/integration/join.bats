@@ -219,6 +219,33 @@ EOF
     done
 }
 
+@test "--join can be repeated in one step, also when a rank is slow" {
+    # the barrier has the same name every time: a fast rank must not find the
+    # objects of the barrier that a slow rank has not joined, or not left
+    export IMG
+    run timeout 60 $SRUN -n4 bash -c '
+        for round in $(seq 8); do
+            if [ $((round % 4)) = $SLURM_PROCID ]; then
+                sleep 0.3
+            fi
+            uenv run --join $IMG -- true && echo "DONE"
+        done'
+    assert_success
+    [ "$(echo "$output" | grep -c '^DONE')" -eq 32 ]
+
+    run $SRUN -n1 bash -c 'ls /dev/shm/*uenv-run* 2>/dev/null || echo NO_IPC'
+    assert_output --partial "NO_IPC"
+}
+
+@test "--join works when /dev/shm is hidden by one of the mounts" {
+    run $SRUN -n2 squashfs-mount --join --tmpfs=/dev/shm -- echo DONE
+    assert_success
+    [ "$(echo "$output" | grep -c '^DONE')" -eq 2 ]
+
+    run $SRUN -n1 bash -c 'ls /dev/shm/*uenv-run* 2>/dev/null || echo NO_IPC'
+    assert_output --partial "NO_IPC"
+}
+
 @test "--join releases the mount once the step ends" {
     # The supervisor outlives every rank's command; what ends it is
     # slurmstepd's SIGKILL sweep of the step's cgroup. If that stopped

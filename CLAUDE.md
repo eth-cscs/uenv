@@ -618,14 +618,26 @@ because what the mount should die with differs.
 uses to elect one mount leader among the Slurm tasks sharing a node
 (`src/uenv/mount_rootless.cpp`). It's built from POSIX IPC objects named
 after a `tag` string: two named semaphores (`bootstrap`, serializing the
-leader-election race; `done`, counting followers finished acting on the
-leader) plus one POSIX shared-memory segment holding a `robust_mutex`
+leader-election race; `followers`, which each follower posts when it has joined
+and again when it has finished acting on the leader) plus one POSIX
+shared-memory segment holding a `robust_mutex`
 (`src/util/robust_mutex.h`, `PTHREAD_PROCESS_SHARED | PTHREAD_MUTEX_ROBUST`)
-and the peer count/leader pid. `tag` and the peer count (`nprocs`) are always
+and the leader pid. `tag` and the peer count (`nprocs`) are always
 derived together from the same source (`uenv::local_join_context()` in
 `src/uenv/join_context.h`, scoped to `SLURM_JOBID`-`SLURM_STEPID`) — a tag
 must never be paired with a peer count computed some other way, or unrelated
 groups can collide on the same IPC names.
+
+**A tag is used again when a step runs `squashfs-mount --join` more than once**,
+for example in a script that every rank runs. So no peer may leave a barrier
+before every peer has joined it and its names are gone: a fast rank would find
+the objects of the barrier that a slower rank is still in, and take that rank's
+place. The leader enforces this in `proc_barrier::create()`, which returns to it
+only when every follower has joined and it has unlinked the names. The followers
+are released later, by `ready()`. It is also done before anything is mounted,
+because a `--tmpfs` or `--bind-mount` can hide `/dev/shm`. Do not move the unlink
+to the last peer that leaves. (A rank can't run two `--join` commands at the same
+time: nothing tells the two apart.)
 
 **The governing correctness rule for this whole subsystem: if any one peer
 fails while the barrier is still being set up, the entire rendezvous must
@@ -670,10 +682,12 @@ as a leak to close.
 
 The accepted cost of both mechanisms is abandoned `/dev/shm` objects
 (semaphores + the shared-memory segment) for a tag whose barrier failed this
-way, plus up to `barrier_timeout` of latency. This is bounded, not an
-unbounded leak: a tag is scoped to one job/step and is never reused within a
-job, so nothing ever looks the abandoned names up again; at CSCS specifically
-the Slurm prologue clears `/dev/shm` before every job, bounding it further.
+way, plus up to `barrier_timeout` of latency. A later `--join` in the same step
+then fails too. This is bounded, not an unbounded leak: a tag is scoped to one
+job step, so nothing looks the abandoned names up after the step; at CSCS
+specifically the Slurm prologue clears `/dev/shm` before every job, bounding it
+further. A failure after every peer has joined, such as a mount error or a
+leader that is killed while it mounts, leaves nothing behind.
 
 ### Dependencies
 

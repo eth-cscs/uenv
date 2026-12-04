@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- #210 [fix] `fuse` a second `--join` in the same job step failed when one rank was slower than the others; `--join` also failed when a mount hid `/dev/shm`
 - #209 [fix] `fuse` the output of a command started with `--join` can be captured with `$(...)`: the mount daemons no longer hold it open
 - #208 [fix] `fuse` a signal to the process group of a command that handles it no longer ends the mount
 - #207 [security] `kernel` mount points are looked up with the credentials of the user.
