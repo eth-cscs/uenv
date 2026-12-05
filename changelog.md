@@ -1,16 +1,17 @@
 # Changelog
 
-## 10.2.2
+## 10.3.0
 
-- [feature] `squashfs-mount` stacks images that have the same mount point with overlayfs: the last one is on top.
+- #200 [feature] `squashfs-mount` stacks images that have the same mount point with overlayfs.
+- #205 [improvement] `fuse` mount images read-only
 - #203 [improvement] `fuse` cache directory listings
 - #202 [improvement] `kernel` mounting requests parallel squashfs decompression (`threads=multi`)
 - #201 [feature] `fuse` add `--tmpfs` and `--bind-mount` to `squashfs-mount`
+- #199 [fix] a moved `defer` keeps whether it was released
 
 ## 10.2.1
 
 - #198 [improvement] remove cscs site-specific default repo location
-- #197 [fix] slurm: do not drain nodes when a uenv can't be mounted
 - #197 [fix] slurm: do not drain nodes when a uenv can't be mounted
 - #193 [improvement] update list of unsecure env vars that are removed by setuid
 - #192 [fix] improve robustness of file system error handling
