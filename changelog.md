@@ -2,8 +2,8 @@
 
 ## 10.3.0
 
-- [fix] `fuse` a signal to the process group of a command that handles it no longer ends the mount
-- [security] `kernel` mount points are looked up with the credentials of the user: a symlink in an image could be used to find out what is in directories that only root can enter, and the Slurm plugin could not mount on a directory that the user reaches through a supplementary group on root-squashed NFS
+- #208 [fix] `fuse` a signal to the process group of a command that handles it no longer ends the mount
+- #207 [security] `kernel` mount points are looked up with the credentials of the user.
 - #200 [feature] `squashfs-mount` stacks images that have the same mount point with overlayfs.
 - #205 [improvement] `fuse` mount images read-only
 - #203 [improvement] `fuse` cache directory listings
