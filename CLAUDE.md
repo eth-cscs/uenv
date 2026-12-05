@@ -553,15 +553,30 @@ because what the mount should die with differs.
     task that forked it is the point;
   - it must **never** `setsid()` or otherwise leave the cgroup it was forked
     into, since that cgroup is the entire termination mechanism;
-  - it **ignores `SIGTERM`/`SIGINT`/`SIGHUP`**. On a time limit or `scancel`,
-    Slurm signals every process in the cgroup and *then* gives the ranks
-    `KillWait` seconds to shut down cleanly; a supervisor that died on that
-    signal would pull the mount out from under ranks that are still flushing or
-    checkpointing.
+  - it **blocks every signal**. On a time limit or `scancel`, Slurm signals
+    every process in the cgroup and *then* gives the ranks `KillWait` seconds to
+    shut down cleanly; a supervisor that died on that signal would pull the
+    mount out from under ranks that are still flushing or checkpointing.
 
-  It also detaches stdio once the mounts are up, so a process outliving the
-  ranks can never hold the step's stdout/stderr pipes open. Mount failures are
-  reported before that point.
+  The squashfuse daemons also block every signal, on both paths
+  (`block_signals()` in `mount_rootless.cpp`), and their `PDEATHSIG` is
+  `SIGKILL`. They are in the process group of the command, which can handle or
+  ignore a signal that is sent to the whole group and go on to use the mount.
+  So do not install libfuse's signal handlers (`fuse_set_signal_handlers()`):
+  they end the daemon on `SIGTERM`, `SIGINT` and `SIGHUP`.
+
+  The blocked signals and the `SIGKILL` death signal belong together: with a
+  `PDEATHSIG` that can be blocked, the daemons would outlive their command. As a
+  result, only `SIGKILL` ends a daemon or the supervisor: `kill <pid>` without
+  `-9` has no effect, which matters to anyone cleaning up a stuck mount by hand.
+  `SIGSTOP` can't be blocked, so it still stops them, and every access to the
+  mount waits until `SIGCONT`. This also keeps a solo mount alive through the
+  `SIGTERM` that Slurm sends every process in the step at a time limit, while
+  the task writes a checkpoint.
+
+  The supervisor also detaches stdio once the mounts are up, so a process
+  outliving the ranks can never hold the step's stdout/stderr pipes open. Mount
+  failures are reported before that point.
 
   A step with only `--tmpfs`/`--bind-mount` and no `--sqfs` forks no
   supervisor: the leader mounts in-process, because kernel mounts live as long

@@ -233,6 +233,22 @@ util::expected<void, std::string> lock_down(const bool dumps_allowed) {
     _exit(1);
 }
 
+// Block every signal that can be blocked, in a process that serves a mount: the
+// mount has to last as long as the command that uses it. The process is in the
+// process group of the command, and so it gets every signal that is sent to the
+// group, also one that the command handles or ignores (a checkpoint signal, or
+// the hangup of a closed terminal). Only SIGKILL ends it: from PDEATHSIG, or
+// from slurmstepd.
+//
+// Threads and processes that are created after the call inherit the mask.
+static void block_signals() {
+    sigset_t all;
+    sigfillset(&all);
+    if (sigprocmask(SIG_SETMASK, &all, nullptr) != 0) {
+        child_fail(fmt::format("unable to block signals: {}", strerror(errno)));
+    }
+}
+
 namespace {
 
 // The image is read-only, so directory handles carry no state worth a round
@@ -467,13 +483,11 @@ do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
     // the child process starts fuse, and informs this process via a pipe when
     // the image is mounted
     auto pid = util::fork_and_wait_ready([&](util::ready_fork& rf) {
-        // kill the fuse process when the parent exits
-        if (auto ok = rf.die_with_parent(SIGHUP); !ok) {
+        // only the exit of the parent ends this process
+        block_signals();
+        if (auto ok = rf.die_with_parent(SIGKILL); !ok) {
             child_fail(ok.error());
         }
-
-        // do not listen for SIGINT (ctrl+c)
-        signal(SIGINT, SIG_IGN);
 
         // hold no image or bind source other than this daemon's own
         close_sources(sources, image);
@@ -512,41 +526,30 @@ do_sqfs_ll_mount(const mount_pair& entry, const captured_sources& sources,
                                               sizeof(sqfs_ll_ops), ll);
             if (sqfs_ret == SQFS_OK) {
                 if (sqfs_ll_daemonize(true /*foreground*/) != -1) {
-                    // setup signal handlers and enter fuse_session_loop
-                    if (fuse_set_signal_handlers(ch.session) != -1) {
-                        // inform parent process that sqfs has been mounted with
-                        // signal handlers in place
-                        if (auto ok = rf.notify_ready(); !ok) {
-                            child_fail(ok.error());
-                        }
-
-                        int err;
-                        if (!fuse_single_threaded) {
-                            fuse_loop_config config{.clone_fd = 1,
-                                                    .max_idle_threads = 10};
-                            err = fuse_session_loop_mt(ch.session, &config);
-                        } else {
-                            err = fuse_session_loop(ch.session);
-                        }
-                        // nonzero means the loop faulted (e.g. a
-                        // pthread_create failure under a node's
-                        // thread/process limits, an I/O error on
-                        // /dev/fuse) rather than the ordinary
-                        // PDEATHSIG-turned-SIGHUP/unmount shutdown, which
-                        // returns 0. Nothing waits on this child's exit
-                        // status, so this log -- not the exit code -- is
-                        // what's actually observable.
-                        if (err != 0) {
-                            spdlog::warn(
-                                "fuse session loop exited with an error: {}",
-                                err);
-                        }
-
-                        fuse_remove_signal_handlers(ch.session);
-                    } else {
-                        child_fail("set signal handlers failed.");
+                    // inform parent process that sqfs has been mounted
+                    if (auto ok = rf.notify_ready(); !ok) {
+                        child_fail(ok.error());
                     }
 
+                    // This process is normally killed inside the loop. The
+                    // loop returns 0 when the image is unmounted.
+                    int err;
+                    if (!fuse_single_threaded) {
+                        fuse_loop_config config{.clone_fd = 1,
+                                                .max_idle_threads = 10};
+                        err = fuse_session_loop_mt(ch.session, &config);
+                    } else {
+                        err = fuse_session_loop(ch.session);
+                    }
+                    // nonzero means the loop faulted (e.g. a pthread_create
+                    // failure under a node's thread/process limits, an I/O
+                    // error on /dev/fuse). Nothing waits on this child's exit
+                    // status, so this log -- not the exit code -- is what's
+                    // actually observable.
+                    if (err != 0) {
+                        spdlog::warn(
+                            "fuse session loop exited with an error: {}", err);
+                    }
                 } else {
                     child_fail("daemonize failed");
                 }
@@ -926,13 +929,11 @@ apply_mounts(const mount_job& req, const captured_sources& sources) {
     // lifetime is therefore the step's lifetime on this node. So never
     // setsid() or otherwise leave that cgroup.
     //
-    // Ignore the signals Slurm sends the step first: on a time limit or
+    // Block the signals Slurm sends the step first: on a time limit or
     // scancel it signals the whole cgroup, then gives the ranks KillWait
     // seconds to shut down. Dying on that SIGTERM would unmount under ranks
     // that are still flushing or checkpointing.
-    signal(SIGINT, SIG_IGN);
-    signal(SIGTERM, SIG_IGN);
-    signal(SIGHUP, SIG_IGN);
+    block_signals();
 
     auto daemons = apply_mounts(req, sources);
     if (!daemons) {

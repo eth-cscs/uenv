@@ -309,6 +309,46 @@ script ran"
     assert_success
 }
 
+@test "the mounts survive a signal that the command handles" {
+    # a signal to the process group also reaches the squashfuse daemons of the
+    # fuse backend. If one ends them, the command gets "Transport endpoint is not
+    # connected" for every file that is not in the page cache.
+    lib=$SQFS_LIB/apptool/standalone
+    single=$lib/tool.squashfs:/user-environment
+    stack=$lib/app42.squashfs:/user-environment,$single
+    for mounts in $single $stack; do
+        for signal in TERM HUP INT QUIT USR1 USR2 ALRM; do
+            # setsid: a process group with only this command in it
+            run setsid --wait squashfs-mount --sqfs=$mounts -- bash -c "
+                trap 'echo got $signal' $signal
+                kill -$signal 0
+                sleep 0.2
+                cat /user-environment/meta/env.json > /dev/null && echo alive"
+            assert_success
+            assert_output --partial "got $signal"
+            assert_output --partial "alive"
+        done
+    done
+}
+
+@test "the squashfuse daemons end with the command" {
+    require_fuse_backend
+    lib=$SQFS_LIB/apptool/standalone
+    stack=$lib/app42.squashfs:/user-environment,$lib/tool.squashfs:/user-environment
+    run squashfs-mount --sqfs=$stack -- bash -c 'pgrep -P $$ -x squashfs-mount'
+    assert_success
+    [ "${#lines[@]}" -eq 2 ]
+    for pid in "${lines[@]}"; do
+        for _ in $(seq 50); do
+            # an orphan that has ended can stay as a zombie in a container
+            state=$(ps -o stat= -p $pid) || break
+            [[ "$state" != Z* ]] || break
+            sleep 0.1
+        done
+        [[ -z "$state" || "$state" == Z* ]]
+    done
+}
+
 # verify that mounting an image inside another works
 @test "more than 100 mounts are refused" {
     SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs

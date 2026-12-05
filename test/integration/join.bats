@@ -156,6 +156,39 @@ EOF
     assert_output --partial "NO_DAEMONS"
 }
 
+@test "--join keeps the mount alive when a rank signals its process group" {
+    # the supervisor and the daemons are in the process group of the ranks. Give
+    # every rank the time to set its traps before the first signal.
+    run $SRUN -n4 uenv run --join $IMG -- bash -c '
+        mnt=${UENV_MOUNT_LIST##*:}
+        signals="TERM HUP INT QUIT USR1 USR2 ALRM"
+        trap : $signals
+        sleep 1
+        for signal in $signals; do
+            kill -$signal 0
+        done
+        sleep 1
+        cat $mnt/meta/env.json > /dev/null && echo "ALIVE"'
+    assert_success
+    [ "$(echo "$output" | grep -c '^ALIVE')" -eq 4 ]
+
+    # a stack has one daemon for each image: read a file of each of them
+    local lib=$SQFS_LIB/apptool/standalone
+    local stack=$lib/app42.squashfs:/user-environment,$lib/tool.squashfs:/user-environment
+    run $SRUN -n4 squashfs-mount --join --sqfs=$stack -- bash -c '
+        signals="TERM HUP INT QUIT USR1 USR2 ALRM"
+        trap : $signals
+        sleep 1
+        for signal in $signals; do
+            kill -$signal 0
+        done
+        sleep 1
+        /user-environment/env/app/bin/app > /dev/null &&
+            /user-environment/env/tool/bin/tool > /dev/null && echo "ALIVE"'
+    assert_success
+    [ "$(echo "$output" | grep -c '^ALIVE')" -eq 4 ]
+}
+
 @test "--join releases the mount once the step ends" {
     # The supervisor outlives every rank's command; what ends it is
     # slurmstepd's SIGKILL sweep of the step's cgroup. If that stopped
