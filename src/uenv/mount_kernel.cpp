@@ -212,8 +212,15 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         if (loop_fd < 0) {
-            return util::unexpected(
-                fmt::format("open {}: {}", loopdev, strerror(errno)));
+            const int err = errno;
+            // the kernel made the device, but nothing made its node: in a
+            // container, /dev is often a copy of the host's /dev at the time
+            // the container started
+            return util::unexpected(fmt::format(
+                "open {}: {}{}", loopdev, strerror(err),
+                err == ENOENT ? " (the device node was not created: is /dev "
+                                "a devtmpfs, or is this a container?)"
+                              : ""));
         }
         auto close_loop = util::defer([loop_fd] { close(loop_fd); });
 
