@@ -28,15 +28,16 @@ util::expected<void, std::string> check_mount_points(const mount_plan& plan);
 
 namespace {
 // from the values of --sqfs, --bind-mount and --tmpfs to the mounts to perform
-util::expected<uenv::mount_plan, std::string>
-plan_mounts(const std::optional<std::string>& sqfs,
-            const std::optional<std::string>& bind_mounts = {},
-            const std::optional<std::string>& tmpfs = {}) {
+util::expected<uenv::mount_plan, std::string> plan_mounts(
+    const std::optional<std::string>& sqfs,
+    const std::optional<std::string>& bind_mounts = {},
+    const std::optional<std::string>& tmpfs = {},
+    uenv::shared_mount_point shared = uenv::shared_mount_point::refuse) {
     auto request = uenv::parse_mount_request(sqfs, bind_mounts, tmpfs);
     if (!request) {
         return util::unexpected{request.error()};
     }
-    return uenv::mount_plan::create(request.value());
+    return uenv::mount_plan::create(request.value(), shared);
 }
 
 // the entries for a plan, from one list for each kind of mount
@@ -110,6 +111,8 @@ std::string describe(const uenv::mount_entry& entry) {
     switch (uenv::kind_of(entry)) {
     case uenv::mount_kind::sqfs:
         return "sqfs " + destination;
+    case uenv::mount_kind::sqfs_stack:
+        return "sqfs-stack " + destination;
     case uenv::mount_kind::bind_mount:
         return "bind-mount " + destination;
     case uenv::mount_kind::tmpfs:
@@ -292,6 +295,62 @@ TEST_CASE("validate_mounts", "[mount]") {
     }
 }
 
+TEST_CASE("validate_mounts shared mount points", "[mount]") {
+    auto sqfs_root = util::make_temp_dir().value();
+    auto sqfs_1 = sqfs_root / "sqfs1.squashfs";
+    auto sqfs_2 = sqfs_root / "sqfs2.squashfs";
+    auto sqfs_3 = sqfs_root / "sqfs3.squashfs";
+    for (auto f : {sqfs_1, sqfs_2, sqfs_3}) {
+        std::ofstream{f} << "hsqsx";
+    }
+    auto mount = util::make_temp_dir().value();
+    auto mount_x = mount / "x";
+    auto mount_y = mount / "y";
+    std::filesystem::create_directory(mount_x);
+    std::filesystem::create_directory(mount_y);
+
+    auto stack = [](const std::string& sqfs) {
+        return plan_mounts(sqfs, {}, {}, uenv::shared_mount_point::stack);
+    };
+
+    // a mount point is the same one however it is written
+    const auto shared = fmt::format("{}:{},{}:{},{}:{}/", sqfs_3, mount_y,
+                                    sqfs_2, mount_x, sqfs_1, mount_x);
+
+    SECTION("rejected by default") {
+        auto result = plan_mounts(shared);
+        REQUIRE(!result);
+        REQUIRE_THAT(result.error(),
+                     Catch::Matchers::ContainsSubstring(
+                         "is the destination of more than one mount"));
+    }
+
+    SECTION("allowed on request, keeping the order given") {
+        auto result = stack(shared);
+        REQUIRE(result);
+        REQUIRE(kinds(*result) == std::vector{uenv::mount_kind::sqfs_stack,
+                                              uenv::mount_kind::sqfs});
+        const auto images = result->images();
+        REQUIRE(images.size() == 3);
+        // sorted by mount point; images that share one keep their order
+        REQUIRE(images.at(0).sqfs == sqfs_2);
+        REQUIRE(images.at(0).mount == mount_x);
+        REQUIRE(images.at(1).sqfs == sqfs_1);
+        REQUIRE(images.at(1).mount == mount_x);
+        REQUIRE(images.at(2).sqfs == sqfs_3);
+        REQUIRE(images.at(2).mount == mount_y);
+    }
+
+    SECTION("a shared mount point must still exist") {
+        auto missing = mount_x / "missing";
+        auto result =
+            stack(fmt::format("{}:{},{}:{}", sqfs_1, missing, sqfs_2, missing));
+        REQUIRE(!result);
+        REQUIRE_THAT(result.error(),
+                     Catch::Matchers::ContainsSubstring("does not exist"));
+    }
+}
+
 TEST_CASE("plan_from_entries", "[mount]") {
     using uenv::bindmount_pair;
     using uenv::mount_pair;
@@ -414,12 +473,136 @@ TEST_CASE("plan_from_entries", "[mount]") {
         REQUIRE(plan);
         REQUIRE(plan->steps().empty());
         REQUIRE(plan->images().empty());
+        REQUIRE(!plan->has_images());
         REQUIRE(uenv::mount_plan{}.steps().empty());
+        REQUIRE(!uenv::mount_plan{}.has_images());
+    }
+
+    // steps, but no image
+    {
+        const std::vector<tmpfs_mount> tmpfs = {{"/t", std::nullopt}};
+        auto plan = uenv::impl::plan_from_entries(entries({}, {}, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(plan->steps().size() == 1u);
+        REQUIRE(!plan->has_images());
     }
 }
 
 // A --bind-mount source is always the host's directory, so it never changes
 // the order: only the nesting of the destinations does.
+TEST_CASE("plan_from_entries: images with the same destination", "[mount]") {
+    using uenv::image_stack;
+    using uenv::shared_mount_point;
+    using uenv::tmpfs_mount;
+    using V = std::vector<std::string>;
+    using P = std::vector<std::filesystem::path>;
+
+    // /ue has three images and /x has two, and an image and a tmpfs are inside
+    // /ue
+    const uenv::mount_list mounts = {
+        {.sqfs = "/img/3", .mount = "/ue"},
+        {.sqfs = "/img/9", .mount = "/x"},
+        {.sqfs = "/img/1", .mount = "/ue"},
+        {.sqfs = "/img/5", .mount = "/ue/a"},
+        {.sqfs = "/img/8", .mount = "/x"},
+        {.sqfs = "/img/2", .mount = "/ue"},
+        {.sqfs = "/img/7", .mount = "/a"},
+    };
+    const std::vector<tmpfs_mount> tmpfs = {{"/ue/b", std::nullopt}};
+
+    SECTION("refused by default") {
+        auto plan = uenv::impl::plan_from_entries(entries(mounts));
+        REQUIRE(!plan);
+        REQUIRE(plan.error() ==
+                "/ue is the destination of more than one mount");
+    }
+
+    SECTION("one step for each destination") {
+        auto plan = uenv::impl::plan_from_entries(entries(mounts, {}, tmpfs),
+                                                  shared_mount_point::stack);
+        REQUIRE(plan);
+        REQUIRE(describe(*plan) == V{"sqfs /a", "sqfs-stack /ue", "sqfs /ue/a",
+                                     "tmpfs /ue/b", "sqfs-stack /x"});
+        REQUIRE(plan->has_images());
+
+        // the layers are in the order that they were given
+        const auto stacks = entries_of<image_stack>(*plan);
+        REQUIRE(stacks.size() == 2u);
+        REQUIRE(stacks[0].sqfs == P{"/img/3", "/img/1", "/img/2"});
+        REQUIRE(stacks[1].sqfs == P{"/img/9", "/img/8"});
+
+        // the stack provides the mount points that are inside it
+        for (auto i : {2, 3}) {
+            const auto& provider = plan->steps().at(i).provider;
+            REQUIRE(provider);
+            REQUIRE(describe(provider.value()) == "sqfs-stack /ue");
+        }
+        REQUIRE(!plan->steps().at(1).provider);
+
+        // images() has every layer, and gives the same plan again
+        const auto images = plan->images();
+        P sqfs;
+        for (const auto& image : images) {
+            sqfs.push_back(image.sqfs);
+        }
+        REQUIRE(sqfs == P{"/img/7", "/img/3", "/img/1", "/img/2", "/img/5",
+                          "/img/9", "/img/8"});
+        auto again = uenv::impl::plan_from_entries(entries(images, {}, tmpfs),
+                                                   shared_mount_point::stack);
+        REQUIRE(again);
+        REQUIRE(describe(*again) == describe(*plan));
+        REQUIRE(entries_of<image_stack>(*again)[0].sqfs == stacks[0].sqfs);
+        REQUIRE(entries_of<image_stack>(*again)[1].sqfs == stacks[1].sqfs);
+    }
+
+    // UENV_MOUNT_LIST is images() as text: parsing it gives the same plan
+    SECTION("images() as text gives the same plan") {
+        auto plan = uenv::impl::plan_from_entries(entries(mounts),
+                                                  shared_mount_point::stack);
+        REQUIRE(plan);
+        const auto text = fmt::format("{}", fmt::join(plan->images(), ","));
+        REQUIRE(text == "/img/7:/a,/img/3:/ue,/img/1:/ue,/img/2:/ue,"
+                        "/img/5:/ue/a,/img/9:/x,/img/8:/x");
+
+        const auto parsed = uenv::parse_mount_list(text);
+        REQUIRE(parsed);
+        uenv::mount_list images;
+        for (const auto& d : parsed.value()) {
+            images.push_back({.sqfs = d.sqfs_path, .mount = d.mount_path});
+        }
+        auto again = uenv::impl::plan_from_entries(entries(images),
+                                                   shared_mount_point::stack);
+        REQUIRE(again);
+        REQUIRE(describe(*again) == describe(*plan));
+        REQUIRE(entries_of<image_stack>(*again)[0].sqfs ==
+                entries_of<image_stack>(*plan)[0].sqfs);
+        REQUIRE(entries_of<image_stack>(*again)[1].sqfs ==
+                entries_of<image_stack>(*plan)[1].sqfs);
+        // and the same text
+        REQUIRE(fmt::format("{}", fmt::join(again->images(), ",")) == text);
+    }
+
+    // only images can share a destination
+    SECTION("another kind of mount is refused") {
+        const uenv::mount_list two = {{.sqfs = "/img/1", .mount = "/ue"},
+                                      {.sqfs = "/img/2", .mount = "/ue"}};
+        for (const auto& images :
+             {uenv::mount_list{two[0]}, uenv::mount_list{two}}) {
+            auto with_tmpfs = uenv::impl::plan_from_entries(
+                entries(images, {}, {{"/ue", std::nullopt}}),
+                shared_mount_point::stack);
+            REQUIRE(!with_tmpfs);
+            REQUIRE(with_tmpfs.error() ==
+                    "/ue is the destination of more than one mount");
+            REQUIRE(!uenv::impl::plan_from_entries(
+                entries(images, {{"/src", "/ue"}}), shared_mount_point::stack));
+        }
+        REQUIRE(!uenv::impl::plan_from_entries(
+            entries({}, {{"/src1", "/ue"}, {"/src2", "/ue"}}),
+            shared_mount_point::stack));
+    }
+}
+
 TEST_CASE("plan_from_entries: bind-mount sources do not change the "
           "order",
           "[mount]") {

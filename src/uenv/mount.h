@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
@@ -71,6 +72,15 @@ struct mount_pair {
     std::filesystem::path mount;
 };
 
+// Two or more squashfs images with the same mount point. They are mounted as
+// one read-only overlayfs, which shows the files of all of them. A file that is
+// in more than one image is taken from the last of those images.
+struct image_stack {
+    // in the order that they were requested: the last one is on top
+    std::vector<std::filesystem::path> sqfs;
+    std::filesystem::path mount;
+};
+
 // The largest size that a --tmpfs can be given, in bytes: 2^63 - 1, the limit
 // that bubblewrap uses. The kernel rounds a size up to a whole page, and a
 // size in the last page below 2^64 wraps to 0, which it reads as "no limit".
@@ -93,16 +103,17 @@ struct bindmount_pair {
 
 using mount_list = std::vector<mount_pair>;
 
-// One mount to perform: a squashfs image (--sqfs), a bind mount
-// (--bind-mount) or a tmpfs (--tmpfs).
-using mount_entry = std::variant<mount_pair, bindmount_pair, tmpfs_mount>;
+// One mount to perform: a squashfs image (--sqfs), several squashfs images on
+// one mount point, a bind mount (--bind-mount) or a tmpfs (--tmpfs).
+using mount_entry =
+    std::variant<mount_pair, image_stack, bindmount_pair, tmpfs_mount>;
 
-// which of the three an entry is
-enum class mount_kind { sqfs, bind_mount, tmpfs };
+// which of the four an entry is
+enum class mount_kind { sqfs, sqfs_stack, bind_mount, tmpfs };
 mount_kind kind_of(const mount_entry& entry);
 
-// Where an entry is mounted: the mount point of a squashfs image or a tmpfs,
-// or the destination of a bind mount.
+// Where an entry is mounted: the mount point of a squashfs image, a stack of
+// images or a tmpfs, or the destination of a bind mount.
 const std::filesystem::path& destination_of(const mount_entry& entry);
 
 // One step of a mount_plan: an entry, and what its mount point is part of.
@@ -137,15 +148,23 @@ destination_path(const std::string& text);
 
 class mount_plan;
 
+// What to do with a request that has several squashfs images with the same
+// mount point: refuse it, or stack them (image_stack). The caller chooses
+// `stack` only if it can mount a stack.
+enum class shared_mount_point { refuse, stack };
+
 namespace impl {
 // The step of mount_plan::create that puts `entries` in the order to mount
 // them. It is declared here only because it has to be a friend of
 // mount_plan. Apart from create, the unit tests call it, to make a plan from
 // entries that do not exist on disk: nothing else should.
 //
-// An error if two entries have the same destination.
+// With shared_mount_point::stack, the images that have the same destination
+// become one image_stack, in the order that they have in `entries`. Any other
+// two entries with the same destination are an error.
 util::expected<mount_plan, std::string>
-plan_from_entries(std::vector<mount_entry> entries);
+plan_from_entries(std::vector<mount_entry> entries,
+                  shared_mount_point shared = shared_mount_point::refuse);
 } // namespace impl
 
 // Everything that is to be mounted, in the order to mount it.
@@ -159,7 +178,8 @@ plan_from_entries(std::vector<mount_entry> entries);
 //   destination, is an existing directory. A mount point inside another
 //   destination is provided by that mount, and can not be checked before it is
 //   mounted;
-// - no two steps have the same destination;
+// - no two steps have the same destination: images that share one are a single
+//   step;
 // - the steps are sorted by destination, which puts a directory before
 //   everything below it:
 //     /a  /a/b  /a/b/c  /a-b  /z
@@ -185,18 +205,24 @@ class mount_plan {
     // above a privilege elevation, where it would report on paths that the
     // user can not see.
     static util::expected<mount_plan, std::string>
-    create(const mount_request& request);
+    create(const mount_request& request,
+           shared_mount_point shared = shared_mount_point::refuse);
 
     const std::vector<mount_step>& steps() const {
         return steps_;
     }
 
-    // the squashfs images, in the order to mount them
+    // whether the plan mounts any squashfs image, alone or in a stack
+    bool has_images() const;
+
+    // The squashfs images, in the order to mount them. The images of a stack
+    // are next to each other, with the same mount point, and the last one is on
+    // top: a request for this list gives the same plan.
     mount_list images() const;
 
   private:
     friend util::expected<mount_plan, std::string>
-        impl::plan_from_entries(std::vector<mount_entry>);
+        impl::plan_from_entries(std::vector<mount_entry>, shared_mount_point);
 
     std::vector<mount_step> steps_;
 };
@@ -255,6 +281,39 @@ record_mount(const std::filesystem::path& dst);
 // then hides it.
 util::expected<void, std::string>
 check_visible(const std::vector<made_mount>& mounts);
+
+// Mount the image of layer `layer` on the directory `path`.
+using mount_layer_fn = std::function<util::expected<void, std::string>(
+    std::size_t layer, const std::string& path)>;
+
+// Mount two or more images as one read-only overlayfs on the directory that the
+// descriptor `mount_point` is open on. `mount_layer` is called for each of the
+// `layers` images in turn, and the last one is on top. `destination` is only
+// for error messages.
+//
+// overlayfs takes its layers as paths, so each image has to be mounted
+// somewhere before the overlay can be created. That is done in a tmpfs on the
+// mount point itself, which needs no other directory on the host:
+//
+//  1. mount a tmpfs, the staging area, on the mount point;
+//  2. mount each image i on the directory i of the staging area;
+//  3. mount the overlay on the directory "overlay" of the staging area, and
+//     make a detached copy of that mount;
+//  4. detach the staging area, with everything mounted in it: the overlay keeps
+//     private references to its layers;
+//  5. attach the copy of the overlay to the mount point.
+//
+// The user can own the mount point and the directories above it, and can rename
+// or replace them at any time, and the kernel backend calls this as root. So
+// the path of the mount point is never resolved here: every path starts at the
+// descriptor of the staging area. If the user removes the mount point, the
+// kernel detaches what is mounted on it, and the next step fails.
+//
+// The mount namespace must have been unshared. The staging area is detached on
+// every path out of this function.
+util::expected<void, std::string>
+mount_stack(const std::filesystem::path& destination, int mount_point,
+            std::size_t layers, const mount_layer_fn& mount_layer);
 
 /// wrapper to `mount` from `sys/mount.h`
 util::expected<void, std::string> mount(std::optional<std::string> source,

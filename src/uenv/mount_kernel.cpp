@@ -50,12 +50,27 @@ util::expected<void, std::string> unshare_mount_namespace() {
 // open_images
 //
 
-util::expected<std::vector<opened_image>, std::string>
+namespace {
+// The images of `entry`: one, or the layers of a stack. None for a kind of
+// mount that this backend does not make.
+std::vector<std::filesystem::path> images_of(const mount_entry& entry) {
+    if (const auto* image = std::get_if<mount_pair>(&entry)) {
+        return {image->sqfs};
+    }
+    if (const auto* stack = std::get_if<image_stack>(&entry)) {
+        return stack->sqfs;
+    }
+    return {};
+}
+} // namespace
+
+util::expected<std::vector<opened_step>, std::string>
 open_images(const mount_plan& plan) {
-    const mount_list mount_entries = plan.images();
-    if (mount_entries.size() != plan.steps().size()) {
-        return util::unexpected("--bind-mount and --tmpfs are not supported by "
-                                "the kernel mount backend");
+    for (const auto& step : plan.steps()) {
+        if (images_of(step.entry).empty()) {
+            return util::unexpected("--bind-mount and --tmpfs are not "
+                                    "supported by the kernel mount backend");
+        }
     }
 
     // Precondition: the calling thread has the identity of the user whose
@@ -72,35 +87,38 @@ open_images(const mount_plan& plan) {
             "another user");
     }
 
-    std::vector<opened_image> images;
-    images.reserve(mount_entries.size());
-
-    for (const auto& entry : mount_entries) {
-        // open_squashfs checks the image on the descriptor that is bound to
-        // the loop device, and does not block if the path names a FIFO.
-        //
-        // O_NOFOLLOW rejects a final-component symlink swap. entry.sqfs is the
-        // already-canonicalized path (see mount_plan::create), so under honest
-        // use the final component is a regular file and O_NOFOLLOW never
-        // triggers. This guarantees that the open is made with the
-        // caller's credentials, a symlink the caller can create points only
-        // at things the caller could have named directly, but it costs
-        // nothing and mirrors util-linux's loopdev symlink-attack fix
-        // (LOOPDEV_FL_NOFOLLOW, advisory GHSA-qq4x-vfq4-9h9g).
-        auto fd = open_squashfs(entry.sqfs, O_NOFOLLOW);
-        if (!fd) {
-            return util::unexpected(
-                fmt::format("unable to open the uenv image {}: {}", entry.sqfs,
-                            fd.error()));
+    std::vector<opened_step> steps;
+    steps.reserve(plan.steps().size());
+    for (const auto& planned : plan.steps()) {
+        opened_step step{.mount = destination_of(planned.entry), .images = {}};
+        for (const auto& sqfs : images_of(planned.entry)) {
+            // open_squashfs checks the image on the descriptor that is bound
+            // to the loop device, and does not block if the path names a
+            // FIFO.
+            //
+            // O_NOFOLLOW rejects a final-component symlink swap. sqfs is the
+            // already-canonicalized path (see mount_plan::create), so under
+            // honest use the final component is a regular file and
+            // O_NOFOLLOW never triggers. This guarantees that the open is
+            // made with the caller's credentials, a symlink the caller can
+            // create points only at things the caller could have named
+            // directly, but it costs nothing and mirrors util-linux's loopdev
+            // symlink-attack fix (LOOPDEV_FL_NOFOLLOW, advisory
+            // GHSA-qq4x-vfq4-9h9g).
+            auto fd = open_squashfs(sqfs, O_NOFOLLOW);
+            if (!fd) {
+                return util::unexpected(fmt::format(
+                    "unable to open the uenv image {}: {}", sqfs, fd.error()));
+            }
+            spdlog::debug("open_images: opened {} as uid {}", sqfs,
+                          ids->real.uid);
+            step.images.push_back(
+                opened_image{.fd = std::move(fd.value()), .sqfs = sqfs});
         }
-        spdlog::debug("open_images: opened {} as uid {}", entry.sqfs,
-                      ids->real.uid);
-        images.push_back(opened_image{.fd = std::move(fd.value()),
-                                      .sqfs = entry.sqfs,
-                                      .mount = entry.mount});
+        steps.push_back(std::move(step));
     }
 
-    return images;
+    return steps;
 }
 
 namespace {
@@ -194,8 +212,15 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
         }
         if (loop_fd < 0) {
-            return util::unexpected(
-                fmt::format("open {}: {}", loopdev, strerror(errno)));
+            const int err = errno;
+            // the kernel made the device, but nothing made its node: in a
+            // container, /dev is often a copy of the host's /dev at the time
+            // the container started
+            return util::unexpected(fmt::format(
+                "open {}: {}{}", loopdev, strerror(err),
+                err == ENOENT ? " (the device node was not created: is /dev "
+                                "a devtmpfs, or is this a container?)"
+                              : ""));
         }
         auto close_loop = util::defer([loop_fd] { close(loop_fd); });
 
@@ -242,67 +267,88 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
         squashfs_file, max_acquire_attempts));
 }
 
+// Attach `image` to a loop device and mount it read-only at `target`: the mount
+// point of the image, or the directory of a layer in the staging area of
+// mount_stack. `destination` is the mount point of the step, for messages.
+util::expected<void, std::string>
+mount_squashfs(const opened_image& image,
+               const std::filesystem::path& destination,
+               const std::string& target) {
+    const std::string squashfs_file = image.sqfs;
+
+    auto loop = attach_loop_device(image.fd.get(), squashfs_file);
+    if (!loop) {
+        return util::unexpected(
+            fmt::format("{}: {}", destination.string(), loop.error()));
+    }
+    // The mount takes its own reference to the loop device, after which
+    // the fd is no longer needed; if the mount fails, closing the fd
+    // drops the last reference and AUTOCLEAR detaches the device.
+    auto close_loop = util::defer([fd = loop->fd] { close(fd); });
+
+    // Ask for parallel decompression: the default (threads=single) has
+    // one decompressor per mount behind a mutex, which serialises every
+    // page-cache miss when many ranks on a node read the image at once.
+    // "multi" adds decompressors only under contention, whereas
+    // "percpu" would allocate one per CPU for every mount.
+    //
+    // threads= needs Linux >= 6.2 built with
+    // CONFIG_SQUASHFS_CHOICE_DECOMP_BY_MOUNT; anywhere else the option is
+    // rejected with EINVAL, so retry once without it. A corrupt image
+    // fails the retry too, so the error reported below is still accurate.
+    const auto flags = MS_RDONLY | MS_NOSUID | MS_NODEV;
+    int rc = ::mount(loop->path.c_str(), target.c_str(), "squashfs", flags,
+                     "threads=multi");
+    if (rc != 0 && errno == EINVAL) {
+        spdlog::debug("mount {}: threads=multi rejected, retrying with "
+                      "the kernel's default decompressor",
+                      target);
+        rc = ::mount(loop->path.c_str(), target.c_str(), "squashfs", flags,
+                     nullptr);
+    }
+    if (rc != 0) {
+        const int saved_errno = errno;
+        const char* hint =
+            saved_errno == EINVAL
+                ? " (bad superblock - corrupt or truncated squashfs?)"
+                : "";
+        return util::unexpected(fmt::format(
+            "failed to mount {} at {} via {}: {}{}", squashfs_file,
+            destination.string(), loop->path, strerror(saved_errno), hint));
+    }
+    return {};
+}
+
 } // namespace
 
 util::expected<void, std::string>
-do_mount(const std::vector<opened_image>& images) {
-    if (images.size() == 0) {
-        return {};
-    }
-
+do_mount(const std::vector<opened_step>& steps) {
     std::vector<made_mount> made;
-    for (auto& entry : images) {
-        std::string mount_point = entry.mount;
-        std::string squashfs_file = entry.sqfs;
-
+    for (const auto& step : steps) {
         // Check the mount point inside the mount loop, because it may be
         // provided by a previous mount.
-        if (auto r = open_mount_point(entry.mount); !r) {
-            return util::unexpected(r.error());
+        const auto& destination = step.mount;
+        const auto mount_point = open_mount_point(destination);
+        if (!mount_point) {
+            return util::unexpected(mount_point.error());
         }
 
-        auto loop = attach_loop_device(entry.fd.get(), squashfs_file);
-        if (!loop) {
-            return util::unexpected(
-                fmt::format("{}: {}", mount_point, loop.error()));
-        }
-        // The mount takes its own reference to the loop device, after which
-        // the fd is no longer needed; if the mount fails, closing the fd
-        // drops the last reference and AUTOCLEAR detaches the device.
-        auto close_loop = util::defer([fd = loop->fd] { close(fd); });
-
-        // Ask for parallel decompression: the default (threads=single) has
-        // one decompressor per mount behind a mutex, which serialises every
-        // page-cache miss when many ranks on a node read the image at once.
-        // "multi" adds decompressors only under contention, whereas
-        // "percpu" would allocate one per CPU for every mount.
-        //
-        // threads= needs Linux >= 6.2 built with
-        // CONFIG_SQUASHFS_CHOICE_DECOMP_BY_MOUNT; anywhere else the option is
-        // rejected with EINVAL, so retry once without it. A corrupt image
-        // fails the retry too, so the error reported below is still accurate.
-        const auto flags = MS_RDONLY | MS_NOSUID | MS_NODEV;
-        int rc = ::mount(loop->path.c_str(), mount_point.c_str(), "squashfs",
-                         flags, "threads=multi");
-        if (rc != 0 && errno == EINVAL) {
-            spdlog::debug("mount {}: threads=multi rejected, retrying with "
-                          "the kernel's default decompressor",
-                          mount_point);
-            rc = ::mount(loop->path.c_str(), mount_point.c_str(), "squashfs",
-                         flags, nullptr);
-        }
-        if (rc != 0) {
-            const int saved_errno = errno;
-            const char* hint =
-                saved_errno == EINVAL
-                    ? " (bad superblock - corrupt or truncated squashfs?)"
-                    : "";
-            return util::unexpected(fmt::format(
-                "failed to mount {} at {} via {}: {}{}", squashfs_file,
-                mount_point, loop->path, strerror(saved_errno), hint));
+        // a single image directly, several as an overlay
+        const auto& images = step.images;
+        if (auto r =
+                images.size() == 1
+                    ? mount_squashfs(images.front(), destination, destination)
+                    : mount_stack(destination, mount_point->get(),
+                                  images.size(),
+                                  [&](std::size_t i, const std::string& layer) {
+                                      return mount_squashfs(images[i],
+                                                            destination, layer);
+                                  });
+            !r) {
+            return r;
         }
 
-        auto m = record_mount(entry.mount);
+        auto m = record_mount(destination);
         if (!m) {
             return util::unexpected(m.error());
         }

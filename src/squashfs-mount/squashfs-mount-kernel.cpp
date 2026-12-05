@@ -123,7 +123,8 @@ int main(int argc, char** argv, char** envp) {
                      "print version");
     builder
         .add_option("sqfs", &squashfs_mount_args::raw_mounts,
-                    "squashfs images to mount at DST")
+                    "squashfs images to mount at DST: images with the same DST "
+                    "are stacked, with the last one on top")
         .metavar("IMG:DST,...")
         .complete(argparse::completion::custom("mount_list"));
     builder
@@ -187,13 +188,13 @@ int main(int argc, char** argv, char** envp) {
     if (!request) {
         error_and_exit("{}", request.error());
     }
-    const auto plan = uenv::mount_plan::create(request.value());
+    const auto plan = uenv::mount_plan::create(request.value(),
+                                               uenv::shared_mount_point::stack);
     if (!plan) {
         error_and_exit("{}", plan.error());
     }
-    const auto plan_images = plan->images();
     const std::string uenv_mount_list =
-        fmt::format("{}", fmt::join(plan_images, ","));
+        fmt::format("{}", fmt::join(plan->images(), ","));
 
     spdlog::info("uenv_mount_list {}", uenv_mount_list);
     spdlog::info("commands ['{}']", fmt::join(*commands, "', '"));
@@ -205,8 +206,8 @@ int main(int argc, char** argv, char** envp) {
     // This is the access check: the images are opened here, before any
     // privilege is reclaimed, and it is these descriptors - not the paths -
     // that are bound to the loop devices further down.
-    std::vector<uenv::opened_image> images;
-    if (!plan_images.empty()) {
+    std::vector<uenv::opened_step> images;
+    if (plan->has_images()) {
         auto r = uenv::open_images(plan.value());
         if (!r) {
             error_and_exit("{}", r.error());

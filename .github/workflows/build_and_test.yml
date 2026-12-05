@@ -143,6 +143,16 @@ jobs:
         # hardening for unprivileged userns). The container is privileged,
         # so the sysctl can be disabled directly.
         run: echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      - name: create loop device nodes
+        # The container gets a copy of the host's /dev when it starts. A loop
+        # device that the kernel creates later (LOOP_CTL_GET_FREE when every
+        # device is in use) has a node only in the host's /dev, so the kernel
+        # backend can not open it. "shared mount point with 100 images" uses
+        # 100 loop devices at once.
+        run: |
+          for i in $(seq 0 127); do
+            [ -e /dev/loop$i ] || mknod -m 660 /dev/loop$i b 7 $i
+          done
       - name: unit tests
         run: sudo -u citest ./meson/meson test -Cbuild --verbose unit
       - name: cli integration tests

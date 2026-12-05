@@ -323,7 +323,7 @@ There is no runtime switch between them.
   `fchdir()` to the descriptor and mounts on `"."`. The mount points inside a
   `--tmpfs` are created on the descriptor from `fsmount()`, before the tmpfs is
   attached, so that nothing can be created anywhere else. The kernel backend
-  mounts on a path.
+  mounts a single image on a path, and a stack of images on a descriptor.
 
   **A destination is the path that was requested.** `destination_path()`
   (`src/uenv/mount.h`) makes it absolute and tidies the text, and nothing
@@ -344,6 +344,41 @@ There is no runtime switch between them.
     of the destinations, so with `/s -> /mnt/s`, a mount on `/s` is made after
     one on `/mnt/s/x`, and hides it. This check is what makes that an error.
 
+  **Images that share a mount point are stacked**, on both backends:
+  `--sqfs=A:/ue,B:/ue` mounts one read-only overlayfs with the image given
+  **last on top**. Only `squashfs-mount` does this so far, by creating its
+  `mount_plan` with `shared_mount_point::stack`. The default is to refuse a
+  shared mount point, which is what the Slurm plugin and `uenv run/start` do.
+
+  `uenv::mount_stack()` (`src/uenv/mount.cpp`) does the work for both backends,
+  which only provide the function that mounts one layer. overlayfs takes its
+  layers as paths, so they are staged, in the unshared mount namespace, in a
+  root-only tmpfs mounted on the target itself. The overlay is mounted in there
+  too, and copied as a detached mount (`open_tree(OPEN_TREE_CLONE)`). Then the
+  tmpfs is detached, and the copy is attached to the target with
+  `move_mount()`. Three details look optional and are not:
+
+  - The user can own the target and replace it at any time, and the kernel
+    backend does this as root. So the target is opened once, and after that only
+    that descriptor and paths below the descriptor of the tmpfs
+    (`/proc/self/fd/<n>/...`) are used. Do not replace those with paths below
+    the target.
+  - The `stat()` of every layer before the overlay is mounted. overlayfs copies
+    the mode of a layer's root from the inode in memory, which for a new fuse
+    mount has no permissions until its attributes are first requested. Without
+    the `stat()` the user gets `EACCES` for everything in the overlay.
+  - The overlay is mounted with `mount(2)`, because `fsconfig()` limits a string,
+    and so the list of layers, to 255 characters.
+
+  The oldest system this has to work on is SLES 15.6 (Linux 6.4, glibc 2.38).
+
+  overlayfs checks the modes of the files in an image, which the kernel does not
+  do for a plain fuse mount. So on the fuse backend, the daemon of a layer
+  reports every file as owned by the caller (`image_role::layer` in
+  `mount_rootless.cpp`). With the owners in the image, nobody could read a
+  `0600` file through the overlay: no uid but the caller's is mapped in the
+  namespace.
+
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or
   `UENV_MOUNT_LIST` into a `mount_request`: paths as written, nothing
@@ -354,9 +389,12 @@ There is no runtime switch between them.
   and `open_images()` refuses a plan that has any other kind.
 
   A `mount_plan` is one list of steps, already in the order to mount them.
-  Each step is a `mount_entry` (a variant of the three kinds of mount) and
+  Each step is a `mount_entry` (a variant of the kinds of mount) and
   the entry that provides its mount point, if any. A backend iterates
   `steps()` and never has to sort, look an entry up, or work out a provider.
+  No two steps have the same destination: images that share one are a single
+  step, an `image_stack`, with its layers in the order they were requested.
+  That order depends on the sort in `plan_from_entries()` being stable.
 
   `mount_plan::create()` is the only public way to get a plan with steps, so
   a plan that reaches a backend has been validated. Its ordering step,
