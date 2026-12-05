@@ -2,7 +2,6 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
-#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -51,16 +50,28 @@ util::expected<void, std::string> unshare_mount_namespace() {
 // open_images
 //
 
-util::expected<std::vector<opened_image>, std::string>
+namespace {
+// The images of `entry`: one, or the layers of a stack. None for a kind of
+// mount that this backend does not make.
+std::vector<std::filesystem::path> images_of(const mount_entry& entry) {
+    if (const auto* image = std::get_if<mount_pair>(&entry)) {
+        return {image->sqfs};
+    }
+    if (const auto* stack = std::get_if<image_stack>(&entry)) {
+        return stack->sqfs;
+    }
+    return {};
+}
+} // namespace
+
+util::expected<std::vector<opened_step>, std::string>
 open_images(const mount_plan& plan) {
     for (const auto& step : plan.steps()) {
-        const auto kind = kind_of(step.entry);
-        if (kind != mount_kind::sqfs && kind != mount_kind::sqfs_stack) {
+        if (images_of(step.entry).empty()) {
             return util::unexpected("--bind-mount and --tmpfs are not "
                                     "supported by the kernel mount backend");
         }
     }
-    const mount_list mount_entries = plan.images();
 
     // Precondition: the calling thread has the identity of the user whose
     // images these are. An effective uid of 0 with a different real uid means
@@ -76,35 +87,38 @@ open_images(const mount_plan& plan) {
             "another user");
     }
 
-    std::vector<opened_image> images;
-    images.reserve(mount_entries.size());
-
-    for (const auto& entry : mount_entries) {
-        // open_squashfs checks the image on the descriptor that is bound to
-        // the loop device, and does not block if the path names a FIFO.
-        //
-        // O_NOFOLLOW rejects a final-component symlink swap. entry.sqfs is the
-        // already-canonicalized path (see mount_plan::create), so under honest
-        // use the final component is a regular file and O_NOFOLLOW never
-        // triggers. This guarantees that the open is made with the
-        // caller's credentials, a symlink the caller can create points only
-        // at things the caller could have named directly, but it costs
-        // nothing and mirrors util-linux's loopdev symlink-attack fix
-        // (LOOPDEV_FL_NOFOLLOW, advisory GHSA-qq4x-vfq4-9h9g).
-        auto fd = open_squashfs(entry.sqfs, O_NOFOLLOW);
-        if (!fd) {
-            return util::unexpected(
-                fmt::format("unable to open the uenv image {}: {}", entry.sqfs,
-                            fd.error()));
+    std::vector<opened_step> steps;
+    steps.reserve(plan.steps().size());
+    for (const auto& planned : plan.steps()) {
+        opened_step step{.mount = destination_of(planned.entry), .images = {}};
+        for (const auto& sqfs : images_of(planned.entry)) {
+            // open_squashfs checks the image on the descriptor that is bound
+            // to the loop device, and does not block if the path names a
+            // FIFO.
+            //
+            // O_NOFOLLOW rejects a final-component symlink swap. sqfs is the
+            // already-canonicalized path (see mount_plan::create), so under
+            // honest use the final component is a regular file and
+            // O_NOFOLLOW never triggers. This guarantees that the open is
+            // made with the caller's credentials, a symlink the caller can
+            // create points only at things the caller could have named
+            // directly, but it costs nothing and mirrors util-linux's loopdev
+            // symlink-attack fix (LOOPDEV_FL_NOFOLLOW, advisory
+            // GHSA-qq4x-vfq4-9h9g).
+            auto fd = open_squashfs(sqfs, O_NOFOLLOW);
+            if (!fd) {
+                return util::unexpected(fmt::format(
+                    "unable to open the uenv image {}: {}", sqfs, fd.error()));
+            }
+            spdlog::debug("open_images: opened {} as uid {}", sqfs,
+                          ids->real.uid);
+            step.images.push_back(
+                opened_image{.fd = std::move(fd.value()), .sqfs = sqfs});
         }
-        spdlog::debug("open_images: opened {} as uid {}", entry.sqfs,
-                      ids->real.uid);
-        images.push_back(opened_image{.fd = std::move(fd.value()),
-                                      .sqfs = entry.sqfs,
-                                      .mount = entry.mount});
+        steps.push_back(std::move(step));
     }
 
-    return images;
+    return steps;
 }
 
 namespace {
@@ -248,15 +262,17 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
 
 // Attach `image` to a loop device and mount it read-only at `target`: the mount
 // point of the image, or the directory of a layer in the staging area of
-// mount_stack.
-util::expected<void, std::string> mount_squashfs(const opened_image& image,
-                                                 const std::string& target) {
+// mount_stack. `destination` is the mount point of the step, for messages.
+util::expected<void, std::string>
+mount_squashfs(const opened_image& image,
+               const std::filesystem::path& destination,
+               const std::string& target) {
     const std::string squashfs_file = image.sqfs;
 
     auto loop = attach_loop_device(image.fd.get(), squashfs_file);
     if (!loop) {
         return util::unexpected(
-            fmt::format("{}: {}", image.mount.string(), loop.error()));
+            fmt::format("{}: {}", destination.string(), loop.error()));
     }
     // The mount takes its own reference to the loop device, after which
     // the fd is no longer needed; if the mount fails, closing the fd
@@ -291,7 +307,7 @@ util::expected<void, std::string> mount_squashfs(const opened_image& image,
                 : "";
         return util::unexpected(fmt::format(
             "failed to mount {} at {} via {}: {}{}", squashfs_file,
-            image.mount.string(), loop->path, strerror(saved_errno), hint));
+            destination.string(), loop->path, strerror(saved_errno), hint));
     }
     return {};
 }
@@ -299,35 +315,28 @@ util::expected<void, std::string> mount_squashfs(const opened_image& image,
 } // namespace
 
 util::expected<void, std::string>
-do_mount(const std::vector<opened_image>& images) {
-    // Images that share a mount point are next to each other (see open_images).
-    // Each run of them is one mount: a single image directly, several as an
-    // overlay.
-    const std::span<const opened_image> all{images};
+do_mount(const std::vector<opened_step>& steps) {
     std::vector<made_mount> made;
-    for (std::size_t first = 0; first < all.size();) {
-        std::size_t last = first + 1;
-        while (last < all.size() && all[last].mount == all[first].mount) {
-            ++last;
-        }
-        const auto run = all.subspan(first, last - first);
-        first = last;
-
+    for (const auto& step : steps) {
         // Check the mount point inside the mount loop, because it may be
         // provided by a previous mount.
-        const auto& destination = run.front().mount;
+        const auto& destination = step.mount;
         const auto mount_point = open_mount_point(destination);
         if (!mount_point) {
             return util::unexpected(mount_point.error());
         }
 
-        if (auto r = run.size() == 1
-                         ? mount_squashfs(run.front(), destination)
-                         : mount_stack(
-                               destination, mount_point->get(), run.size(),
-                               [&run](std::size_t i, const std::string& layer) {
-                                   return mount_squashfs(run[i], layer);
-                               });
+        // a single image directly, several as an overlay
+        const auto& images = step.images;
+        if (auto r =
+                images.size() == 1
+                    ? mount_squashfs(images.front(), destination, destination)
+                    : mount_stack(destination, mount_point->get(),
+                                  images.size(),
+                                  [&](std::size_t i, const std::string& layer) {
+                                      return mount_squashfs(images[i],
+                                                            destination, layer);
+                                  });
             !r) {
             return r;
         }

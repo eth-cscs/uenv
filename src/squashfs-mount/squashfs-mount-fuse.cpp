@@ -183,9 +183,8 @@ int main(int argc, char** argv, char** envp) {
         error_and_exit("{}", plan.error());
     }
 
-    const auto plan_images = plan->images();
     const std::string uenv_mount_list =
-        fmt::format("{}", fmt::join(plan_images, ","));
+        fmt::format("{}", fmt::join(plan->images(), ","));
 
     spdlog::info("uenv_mount_list {}", uenv_mount_list);
     spdlog::info("commands ['{}']", fmt::join(*commands, "', '"));

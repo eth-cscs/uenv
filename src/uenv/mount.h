@@ -212,6 +212,9 @@ class mount_plan {
         return steps_;
     }
 
+    // whether the plan mounts any squashfs image, alone or in a stack
+    bool has_images() const;
+
     // The squashfs images, in the order to mount them. The images of a stack
     // are next to each other, with the same mount point, and the last one is on
     // top: a request for this list gives the same plan.

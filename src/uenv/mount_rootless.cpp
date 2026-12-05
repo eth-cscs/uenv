@@ -1053,7 +1053,7 @@ mount_and_join_ns(const std::string& tag, int ntasks,
         // process execs the user's command, and the leader is an arbitrary
         // rank, so tying the daemons here would take the mount away from
         // every other rank on the node when that one rank's command returns.
-        if (req.plan.images().empty()) {
+        if (!req.plan.has_images()) {
             // only --tmpfs and --bind-mount: kernel mounts, which live as long
             // as the mount namespace does, and every follower joins it below.
             // There is no daemon to own, so no supervisor.

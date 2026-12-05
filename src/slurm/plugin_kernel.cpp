@@ -115,7 +115,7 @@ util::expected<void, std::string> init_post_opt_remote(spank_t sp) {
     //
     // run_as_user confines the identity change to one thread, and slurmstepd
     // itself stays root.
-    util::expected<std::vector<uenv::opened_image>, std::string> images =
+    util::expected<std::vector<uenv::opened_step>, std::string> images =
         util::unexpected("the uenv images were not opened");
     if (auto result = util::run_as_user(
             job.value(),

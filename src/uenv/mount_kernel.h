@@ -19,8 +19,7 @@ namespace uenv {
 /// Requires CAP_SYS_ADMIN: the caller must already be root.
 util::expected<void, std::string> unshare_mount_namespace();
 
-/// An image opened with the calling user's credentials, paired with the place
-/// it is to be mounted.
+/// An image opened with the calling user's credentials.
 ///
 /// Generated in open_images, using the credentials of the user, then passed to
 /// do_mount for mounting as root. The file descriptor is not closed between
@@ -32,29 +31,35 @@ struct opened_image {
     /// re-opened, because re-opening it would re-introduce the question of
     /// whose credentials the open is made with.
     std::filesystem::path sqfs;
-    std::filesystem::path mount;
 };
 
-/// Open every image of `plan` with the credentials currently in effect, in
-/// the order of the plan (parent mounts precede the mounts nested inside
-/// them). Images that share a mount point are next to each other, with the one
-/// that goes on top last.
+/// The images of one step of a mount_plan, opened by open_images: a single
+/// image, or the layers of an image_stack in the order that they were
+/// requested, with the one that goes on top last.
+struct opened_step {
+    std::filesystem::path mount;
+    std::vector<opened_image> images;
+};
+
+/// Open every image of `plan` with the credentials currently in effect: one
+/// opened_step for each step of the plan, in the order of the plan (parent
+/// mounts precede the mounts nested inside them).
 ///
 /// This backend only mounts squashfs images: a plan that has --bind-mount or
 /// --tmpfs entries is an error.
 ///
 /// Refuses to run when the effective user is root but the real user is not, to
 /// avoid opening a caller-named image with privileges the caller does not have.
-util::expected<std::vector<opened_image>, std::string>
+util::expected<std::vector<opened_step>, std::string>
 open_images(const mount_plan& plan);
 
-/// mount images that have already been opened by open_images().
+/// mount the steps that have already been opened by open_images().
 ///
-/// Images that share a mount point are mounted as one read-only overlayfs, with
-/// the last one on top.
+/// A step with one image is mounted directly. The images of a step with more
+/// than one are mounted as one read-only overlayfs, with the last one on top.
 /// NOTE: the mount namespace must have been unshared before calling this
 /// function.
 util::expected<void, std::string>
-do_mount(const std::vector<opened_image>& images);
+do_mount(const std::vector<opened_step>& steps);
 
 } // namespace uenv

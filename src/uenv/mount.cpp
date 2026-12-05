@@ -363,6 +363,13 @@ impl::plan_from_entries(std::vector<mount_entry> entries,
     return plan;
 }
 
+bool mount_plan::has_images() const {
+    return std::ranges::any_of(steps_, [](const mount_step& step) {
+        const auto kind = kind_of(step.entry);
+        return kind == mount_kind::sqfs || kind == mount_kind::sqfs_stack;
+    });
+}
+
 mount_list mount_plan::images() const {
     mount_list result;
     for (const auto& step : steps_) {

@@ -58,20 +58,23 @@ TEST_CASE("open_images opens readable images", "[mount][kernel]") {
     auto mount_b = mount_root / "b";
 
     // given in the other order than they are mounted in
-    auto images = uenv::open_images(
+    auto steps = uenv::open_images(
         plan_of({uenv::mount_pair{.sqfs = second, .mount = mount_b},
                  uenv::mount_pair{.sqfs = first, .mount = mount_a}}));
-    REQUIRE(images.has_value());
-    REQUIRE(images->size() == 2);
+    REQUIRE(steps.has_value());
+    REQUIRE(steps->size() == 2);
 
-    // the images are in the order of the plan, which has a parent mount
+    // the steps are in the order of the plan, which has a parent mount
     // before anything nested inside it: do_mount relies on that order.
-    REQUIRE(images->at(0).sqfs == first);
-    REQUIRE(images->at(0).mount == mount_a);
-    REQUIRE(images->at(1).sqfs == second);
-    REQUIRE(images->at(1).mount == mount_b);
+    REQUIRE(steps->at(0).mount == mount_a);
+    REQUIRE(steps->at(0).images.size() == 1);
+    REQUIRE(steps->at(0).images.at(0).sqfs == first);
+    REQUIRE(steps->at(1).mount == mount_b);
+    REQUIRE(steps->at(1).images.size() == 1);
+    REQUIRE(steps->at(1).images.at(0).sqfs == second);
 
-    for (const auto& image : *images) {
+    for (const auto& step : *steps) {
+        const auto& image = step.images.at(0);
         REQUIRE(image.fd);
         // the descriptor must not leak into the command that is exec'd after
         // the mount
@@ -81,10 +84,9 @@ TEST_CASE("open_images opens readable images", "[mount][kernel]") {
     }
 }
 
-// do_mount stacks the images that are next to each other with the same mount
-// point, with the last one on top
-TEST_CASE("open_images keeps the order of images that share a mount point",
-          "[mount][kernel]") {
+// the images of a stack are one step, with its layers in the order that they
+// were requested: do_mount puts the last one on top
+TEST_CASE("open_images opens a stack as one step", "[mount][kernel]") {
     auto root = util::make_temp_dir().value();
     auto mount = util::make_temp_dir().value();
     const std::vector<fs::path> sqfs = {root / "2", root / "3", root / "1"};
@@ -94,14 +96,17 @@ TEST_CASE("open_images keeps the order of images that share a mount point",
         entries.push_back(uenv::mount_pair{.sqfs = path, .mount = mount});
     }
 
-    auto images = uenv::open_images(
+    auto steps = uenv::open_images(
         uenv::impl::plan_from_entries(entries, uenv::shared_mount_point::stack)
             .value());
-    REQUIRE(images.has_value());
-    REQUIRE(images->size() == sqfs.size());
+    REQUIRE(steps.has_value());
+    REQUIRE(steps->size() == 1);
+    REQUIRE(steps->at(0).mount == mount);
+    const auto& images = steps->at(0).images;
+    REQUIRE(images.size() == sqfs.size());
     for (std::size_t i = 0; i < sqfs.size(); ++i) {
-        REQUIRE(images->at(i).sqfs == sqfs[i]);
-        REQUIRE(images->at(i).mount == mount);
+        REQUIRE(images.at(i).sqfs == sqfs[i]);
+        REQUIRE(images.at(i).fd);
     }
 }
 
@@ -196,15 +201,15 @@ TEST_CASE("do_mount reports a mount point that can't be examined",
     write_image(sqfs);
     auto mount = util::make_temp_dir().value();
 
-    auto images = uenv::open_images(one_mount(sqfs, mount));
-    REQUIRE(images.has_value());
+    auto steps = uenv::open_images(one_mount(sqfs, mount));
+    REQUIRE(steps.has_value());
 
     // a nested mount point is first examined in do_mount. The check comes
     // before any privileged call, and must return an error rather than throw:
     // in the Slurm plugin an exception would terminate slurmstepd.
-    images->front().mount = mount / std::string(300, 'a');
+    steps->front().mount = mount / std::string(300, 'a');
 
-    auto result = uenv::do_mount(*images);
+    auto result = uenv::do_mount(*steps);
     REQUIRE(!result.has_value());
     REQUIRE(result.error().find("File name too long") != std::string::npos);
 }

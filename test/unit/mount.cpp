@@ -473,7 +473,18 @@ TEST_CASE("plan_from_entries", "[mount]") {
         REQUIRE(plan);
         REQUIRE(plan->steps().empty());
         REQUIRE(plan->images().empty());
+        REQUIRE(!plan->has_images());
         REQUIRE(uenv::mount_plan{}.steps().empty());
+        REQUIRE(!uenv::mount_plan{}.has_images());
+    }
+
+    // steps, but no image
+    {
+        const std::vector<tmpfs_mount> tmpfs = {{"/t", std::nullopt}};
+        auto plan = uenv::impl::plan_from_entries(entries({}, {}, tmpfs));
+        REQUIRE(plan);
+        REQUIRE(plan->steps().size() == 1u);
+        REQUIRE(!plan->has_images());
     }
 }
 
@@ -512,6 +523,7 @@ TEST_CASE("plan_from_entries: images with the same destination", "[mount]") {
         REQUIRE(plan);
         REQUIRE(describe(*plan) == V{"sqfs /a", "sqfs-stack /ue", "sqfs /ue/a",
                                      "tmpfs /ue/b", "sqfs-stack /x"});
+        REQUIRE(plan->has_images());
 
         // the layers are in the order that they were given
         const auto stacks = entries_of<image_stack>(*plan);
@@ -541,6 +553,33 @@ TEST_CASE("plan_from_entries: images with the same destination", "[mount]") {
         REQUIRE(describe(*again) == describe(*plan));
         REQUIRE(entries_of<image_stack>(*again)[0].sqfs == stacks[0].sqfs);
         REQUIRE(entries_of<image_stack>(*again)[1].sqfs == stacks[1].sqfs);
+    }
+
+    // UENV_MOUNT_LIST is images() as text: parsing it gives the same plan
+    SECTION("images() as text gives the same plan") {
+        auto plan = uenv::impl::plan_from_entries(entries(mounts),
+                                                  shared_mount_point::stack);
+        REQUIRE(plan);
+        const auto text = fmt::format("{}", fmt::join(plan->images(), ","));
+        REQUIRE(text == "/img/7:/a,/img/3:/ue,/img/1:/ue,/img/2:/ue,"
+                        "/img/5:/ue/a,/img/9:/x,/img/8:/x");
+
+        const auto parsed = uenv::parse_mount_list(text);
+        REQUIRE(parsed);
+        uenv::mount_list images;
+        for (const auto& d : parsed.value()) {
+            images.push_back({.sqfs = d.sqfs_path, .mount = d.mount_path});
+        }
+        auto again = uenv::impl::plan_from_entries(entries(images),
+                                                   shared_mount_point::stack);
+        REQUIRE(again);
+        REQUIRE(describe(*again) == describe(*plan));
+        REQUIRE(entries_of<image_stack>(*again)[0].sqfs ==
+                entries_of<image_stack>(*plan)[0].sqfs);
+        REQUIRE(entries_of<image_stack>(*again)[1].sqfs ==
+                entries_of<image_stack>(*plan)[1].sqfs);
+        // and the same text
+        REQUIRE(fmt::format("{}", fmt::join(again->images(), ",")) == text);
     }
 
     // only images can share a destination
