@@ -438,6 +438,29 @@ $my_gid"
     assert_success
 }
 
+@test "a mount point below a symlink in an image is not an existence oracle" {
+    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
+    tool=$SQFS_LIB/apptool/standalone/tool.squashfs
+    make_root_only_image $tool $TMP/rootonly
+    sudo -n mkdir $TMP/rootonly/dir
+    # mksquashfs does not follow the link: in the image it leads to the host
+    mkdir -p $TMP/tree $TMP/mnt
+    ln -s $TMP/rootonly $TMP/tree/link
+    mksquashfs $TMP/tree $TMP/links.squashfs -quiet -no-progress > /dev/null
+
+    # a directory, a file and a name that does not exist, in a directory that the
+    # caller can't enter, must fail the same way, also for a stack of images
+    for name in dir image.squashfs absent; do
+        dst=$TMP/mnt/link/$name
+        for nested in $tool:$dst $tool:$dst,$tool:$dst; do
+            run squashfs-mount --sqfs=$TMP/links.squashfs:$TMP/mnt,$nested -- true
+            assert_failure
+            assert_output --partial "the mount point $dst can't be accessed: Permission denied"
+        done
+    done
+    remove_root_only_image $TMP/rootonly
+}
+
 #
 # --bind-mount and --tmpfs
 #

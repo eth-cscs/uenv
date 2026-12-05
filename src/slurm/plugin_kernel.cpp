@@ -77,6 +77,7 @@ util::expected<util::user_ids, std::string> job_ids(spank_t sp) {
 // * check that each image:mountpoint is valid, and that the job user may read
 //   the images, by opening them as the job user
 // * perform mount, as root, on the descriptors that were opened above
+// * look up the mount points as the job user
 //
 // Errors are returned to the caller instead of being reported to Slurm here:
 // see "Error policy" in plugin.cpp for why a failure in this hook must never
@@ -145,7 +146,7 @@ util::expected<void, std::string> init_post_opt_remote(spank_t sp) {
         return util::unexpected(result.error());
     }
 
-    if (auto result = uenv::do_mount(images.value()); !result) {
+    if (auto result = uenv::do_mount(images.value(), job.value()); !result) {
         return util::unexpected(fmt::format(
             "error mounting the requested uenv image: {}", result.error()));
     }

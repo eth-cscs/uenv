@@ -26,6 +26,7 @@
 #include <uenv/mount_kernel.h>
 #include <util/defer.h>
 #include <util/fs.h>
+#include <util/privilege.h>
 
 namespace fs = std::filesystem;
 
@@ -209,7 +210,7 @@ TEST_CASE("do_mount reports a mount point that can't be examined",
     // in the Slurm plugin an exception would terminate slurmstepd.
     steps->front().mount = mount / std::string(300, 'a');
 
-    auto result = uenv::do_mount(*steps);
+    auto result = uenv::do_mount(*steps, util::current_user().value());
     REQUIRE(!result.has_value());
     REQUIRE(result.error().find("File name too long") != std::string::npos);
 }

@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- [security] `kernel` mount points are looked up with the credentials of the user: a symlink in an image could be used to find out what is in directories that only root can enter, and the Slurm plugin could not mount on a directory that the user reaches through a supplementary group on root-squashed NFS
 - #200 [feature] `squashfs-mount` stacks images that have the same mount point with overlayfs.
 - #205 [improvement] `fuse` mount images read-only
 - #203 [improvement] `fuse` cache directory listings

@@ -257,6 +257,9 @@ open_squashfs(const std::filesystem::path& path, int flags = 0);
 //
 // A symlink earlier in the path is followed, but `dst` itself must be an
 // existing directory, and not a symlink to one. The error names the path.
+//
+// This and the two functions below must run with the credentials of the calling
+// user: a symlink in an image can lead anywhere on the host.
 util::expected<util::unique_fd, std::string>
 open_mount_point(const std::filesystem::path& dst);
 
