@@ -131,6 +131,17 @@ struct mount_step {
     std::optional<mount_entry> provider;
 };
 
+// Check that `path` can be written in a mount list (--sqfs or UENV_MOUNT_LIST)
+// and is read back as the same path. ':' and ',' separate the entries of a
+// list, and the parser only takes paths made of letters, digits and "_./-".
+//
+// A mount list is written from paths that the parser did not read: an image
+// path with its symlinks resolved, or a relative path made absolute. Such a
+// path can have any character, and would be read back as other mounts. The
+// error names the path.
+util::expected<void, std::string>
+check_mount_list_path(const std::filesystem::path& path);
+
 // The path to mount on, for a destination that was written as `text`: the same
 // path made absolute, without "." or ".." components or a trailing separator.
 // In /home/bob:

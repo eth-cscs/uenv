@@ -950,6 +950,69 @@ TEST_CASE("mount_plan::create: canonical paths", "[mount]") {
     fs::remove_all(tmpdir);
 }
 
+TEST_CASE("check_mount_list_path", "[mount]") {
+    REQUIRE(uenv::check_mount_list_path("/a/b-c/d_e.2/f.squashfs"));
+    for (const auto* path :
+         {"/a/b:c", "/a/b,c", "/a/b c", "/a/b@c", "/a/b+c", "/a/b\nc"}) {
+        auto r = uenv::check_mount_list_path(path);
+        REQUIRE(!r);
+        REQUIRE(r.error().starts_with(fmt::format(
+            "{} can not be written in a mount list", std::string(path))));
+    }
+}
+
+// The images of a plan are written as UENV_MOUNT_LIST, which is parsed again.
+// A path is only taken into a plan if it is read back as the same path.
+TEST_CASE("mount_plan::create: paths that a mount list can not hold",
+          "[mount]") {
+    namespace fs = std::filesystem;
+    auto tmpdir = fs::weakly_canonical(util::make_temp_dir().value());
+    const auto dir = tmpdir.string();
+    fs::create_directories(tmpdir / "mnt");
+    std::ofstream{tmpdir / "app.squashfs"} << "hsqsx";
+    std::ofstream{tmpdir / "b.squashfs"} << "hsqsx";
+
+    // A symlink to an image whose path is a mount list: written as it is, it
+    // would be read back as two images, both at the mount point.
+    const auto odd = tmpdir / fmt::format("app.squashfs:{}/mnt,.", dir);
+    fs::create_directories(odd);
+    std::ofstream{odd / "b.squashfs"} << "hsqsx";
+    fs::create_symlink(odd / "b.squashfs", tmpdir / "link.squashfs");
+    for (auto shared :
+         {uenv::shared_mount_point::refuse, uenv::shared_mount_point::stack}) {
+        auto plan =
+            plan_mounts(dir + "/link.squashfs:" + dir + "/mnt", {}, {}, shared);
+        REQUIRE(!plan);
+        REQUIRE(plan.error().find("can not be written in a mount list") !=
+                std::string::npos);
+    }
+
+    // a mount point that is made absolute in a directory with a ','
+    {
+        const auto cwd_dir = tmpdir / "a,b";
+        fs::create_directories(cwd_dir / "mnt");
+        auto cwd = fs::current_path();
+        fs::current_path(cwd_dir);
+        auto plan = plan_mounts(dir + "/app.squashfs:./mnt");
+        fs::current_path(cwd);
+        REQUIRE(!plan);
+        REQUIRE(plan.error().find("can not be written in a mount list") !=
+                std::string::npos);
+    }
+
+    // a symlink to an image with an ordinary path is fine, and the list has the
+    // path that the symlink leads to
+    {
+        fs::create_symlink(tmpdir / "app.squashfs", tmpdir / "ok.squashfs");
+        auto plan = plan_mounts(dir + "/ok.squashfs:" + dir + "/mnt");
+        REQUIRE(plan);
+        REQUIRE(fmt::format("{}", fmt::join(plan->images(), ",")) ==
+                dir + "/app.squashfs:" + dir + "/mnt");
+    }
+
+    fs::remove_all(tmpdir);
+}
+
 // A destination in a plan is the path that was written: no symlink on the host
 // is followed, whether or not the destination is inside another one.
 TEST_CASE("mount_plan::create: symlinks in destinations", "[mount]") {

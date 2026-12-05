@@ -322,6 +322,34 @@ function teardown() {
     assert_output --partial "more than one image mounted at the mount point"
 }
 
+# uenv run writes the images and mount points in UENV_MOUNT_LIST, without
+# escaping. A path that the parser would not read back as the same path is
+# refused, also when it was not typed: a relative path is made absolute, and
+# squashfs-mount follows a symlink.
+@test "run refuses an image path that a mount list can not hold" {
+    tool=$SQFS_LIB/apptool/standalone/tool.squashfs
+
+    # a relative path, in a directory with a ','
+    mkdir -p "$TMP/a,b"
+    cp $tool "$TMP/a,b/tool.squashfs"
+    cd "$TMP/a,b"
+    run uenv --repo=$REPOS/apptool run ./tool.squashfs -- echo "command ran"
+    assert_failure
+    assert_output --partial "can not be written in a mount list: unexpected symbol ','"
+    refute_output --partial "command ran"
+    cd -
+
+    # a symlink to a path with a ':' and a ','
+    dir="$TMP/d/app.squashfs:/user-environment,."
+    mkdir -p "$dir"
+    cp $tool "$dir/tool.squashfs"
+    ln -s "$dir/tool.squashfs" $TMP/link.squashfs
+    run uenv --repo=$REPOS/apptool run $TMP/link.squashfs -- echo "command ran"
+    assert_failure
+    assert_output --partial "can not be written in a mount list"
+    refute_output --partial "command ran"
+}
+
 @test "start" {
     UENV_REPO_PATH=$REPOS/apptool
     export CLUSTER_NAME=arapiles
