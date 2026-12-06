@@ -349,6 +349,49 @@ script ran"
     done
 }
 
+@test "the squashfuse daemons hold only their image and the fuse device" {
+    # A daemon inherits every descriptor of the process that forks it: the
+    # caller's, the other images, and those of the staging area of a stack.
+    # Inside the namespace the command has no capability over the daemons, so
+    # they are examined from here while the command waits.
+    require_fuse_backend
+    lib=$(realpath $SQFS_LIB/apptool/standalone)
+    stack=$lib/app42.squashfs:/user-environment,$lib/tool.squashfs:/user-environment
+    mkfifo $TMP/go
+    squashfs-mount --sqfs=$stack -- bash -c "echo \$\$ > $TMP/pid; read < $TMP/go" 3>&- &
+    for _ in $(seq 50); do
+        [ -s $TMP/pid ] && break
+        sleep 0.1
+    done
+    daemons=$(pgrep -P $(cat $TMP/pid) -x squashfs-mount)
+
+    unexpected=""
+    for pid in $daemons; do
+        images=0
+        for link in /proc/$pid/fd/*; do
+            fd=${link##*/}
+            target=$(readlink $link)
+            case "$target" in
+            /dev/null | /dev/fuse) ;;
+            $lib/app42.squashfs | $lib/tool.squashfs) images=$((images + 1)) ;;
+            *)
+                # a daemon of the command keeps its stderr
+                [ "$fd" = 2 ] || unexpected+="$pid:$fd -> $target "
+                ;;
+            esac
+        done
+        [ "$images" = 1 ] || unexpected+="$pid: $images images "
+    done
+    echo > $TMP/go
+    wait
+
+    [ "$(echo $daemons | wc -w)" -eq 2 ]
+    [ -z "$unexpected" ] || {
+        echo "unexpected descriptors: $unexpected"
+        false
+    }
+}
+
 # verify that mounting an image inside another works
 @test "more than 100 mounts are refused" {
     SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs

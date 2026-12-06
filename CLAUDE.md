@@ -547,6 +547,15 @@ because what the mount should die with differs.
   and fd-closing commands are all irrelevant to it, unlike any scheme where
   uenv tries to work out for itself whether anyone still needs the mount.
 
+  The cost is about one second at the end of every `--join` step. When the
+  last task has exited, `slurmstepd` (`proctrack/cgroup`) finds the supervisor
+  and its daemons still in the cgroup, kills them, and sleeps for a second
+  before it checks again; `srun` returns only after that. A step whose tasks
+  leave nothing behind ends without the wait. Measured on a workstation (Slurm,
+  `proctrack/cgroup`, cgroup v2): `srun -n4` of `true` takes 0.13 s, and with
+  `squashfs-mount --join` 1.1 s. This matters only to jobs that run many short
+  steps.
+
   Three consequences that must not be "tidied up":
 
   - the supervisor arms **no** `PR_SET_PDEATHSIG` of its own — outliving the
@@ -574,9 +583,15 @@ because what the mount should die with differs.
   `SIGTERM` that Slurm sends every process in the step at a time limit, while
   the task writes a checkpoint.
 
-  The supervisor also detaches stdio once the mounts are up, so a process
-  outliving the ranks can never hold the step's stdout/stderr pipes open. Mount
-  failures are reported before that point.
+  The supervisor and its daemons hold none of the task's descriptors, so that a
+  process outliving the ranks can never hold a pipe open: not the step's
+  stdout/stderr, and not that of a shell that captures the output of one command
+  with `$(...)`. They close every descriptor they do not need when they start
+  (`util::close_fds_except()`), and each points stdin, stdout and stderr at
+  `/dev/null` once its mount is up. Mount failures are reported before that
+  point. libfuse does not do this: `fuse_daemonize()` leaves the descriptors
+  alone in the foreground mode that is used here. A daemon on the solo path keeps
+  stderr, because it ends with the command.
 
   A step with only `--tmpfs`/`--bind-mount` and no `--sqfs` forks no
   supervisor: the leader mounts in-process, because kernel mounts live as long

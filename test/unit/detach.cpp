@@ -127,3 +127,48 @@ TEST_CASE("redirect_to_null", "[detach]") {
     // a descriptor that can't be the target of dup2
     REQUIRE(!util::redirect_to_null({-1}));
 }
+
+TEST_CASE("close_fds_except", "[detach]") {
+    const pid_t pid = ::fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        auto is_open = [](int fd) { return ::fcntl(fd, F_GETFD) >= 0; };
+        int fds[5];
+        for (int& fd : fds) {
+            fd = ::open("/dev/null", O_RDONLY);
+        }
+        // unordered, with a duplicate and with adjacent descriptors
+        util::close_fds_except({fds[3], fds[1], 2, fds[2], fds[1]});
+        const bool ok = !is_open(0) && !is_open(1) && is_open(2) &&
+                        !is_open(fds[0]) && is_open(fds[1]) &&
+                        is_open(fds[2]) && is_open(fds[3]) && !is_open(fds[4]);
+        ::_exit(ok ? 0 : 1);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("reserve_standard_fds", "[detach]") {
+    const pid_t pid = ::fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        ::close(0);
+        ::close(2);
+        const int flags = ::fcntl(1, F_GETFD);
+        if (!util::reserve_standard_fds()) {
+            ::_exit(1);
+        }
+        // the closed ones are open and close-on-exec, the other is unchanged
+        ::_exit(::fcntl(0, F_GETFD) == FD_CLOEXEC &&
+                        ::fcntl(2, F_GETFD) == FD_CLOEXEC &&
+                        ::fcntl(1, F_GETFD) == flags
+                    ? 0
+                    : 2);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 0);
+}
