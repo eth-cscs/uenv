@@ -201,7 +201,8 @@ attach_loop_device(const int sqfs_fd, const std::string& squashfs_file) {
 
         // When LOOP_CTL_GET_FREE allocates a new device the /dev/loopN node
         // is created asynchronously by udev, so wait out ENOENT (node not
-        // yet created) and EACCES (permissions not yet applied).
+        // yet created) and EACCES (permissions not yet applied), with the
+        // same retries as util-linux loopcxt_setup_device() (lib/loopdev.c).
         // The device is opened O_RDWR, as required by LOOP_CONFIGURE.
         int loop_fd = -1;
         for (int i = 0; i < 16; ++i) {

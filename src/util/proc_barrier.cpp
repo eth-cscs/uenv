@@ -137,12 +137,12 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
     // has passed through this function once, and unlinked together with the
     // other IPC objects when the leader knows that they have.
     auto bootstrap =
-        named_semaphore::open(fmt::format("/uenv-run_sem-{}", tag), 1);
+        named_semaphore::open(fmt::format("/uenv-join_sem-{}", tag), 1);
     if (!bootstrap) {
         return util::unexpected(bootstrap.error());
     }
     auto followers =
-        named_semaphore::open(fmt::format("/uenv-run_sem_ready-{}", tag), 0);
+        named_semaphore::open(fmt::format("/uenv-join_sem_ready-{}", tag), 0);
     if (!followers) {
         return util::unexpected(followers.error());
     }
@@ -165,7 +165,7 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
 
     // Am I the leader? Whoever creates the shared memory object wins; the
     // rest find it already there.
-    const auto shm_name = fmt::format("/uenv-run_shm-{}", tag);
+    const auto shm_name = fmt::format("/uenv-join_shm-{}", tag);
     auto created = shared_mapping<shared_state>::create_exclusive(shm_name);
     if (!created) {
         return util::unexpected(created.error());
@@ -272,7 +272,7 @@ unsigned long long proc_barrier::leader_start_time() const {
 // followers blocked in create().
 util::expected<void, std::string>
 proc_barrier::ready(std::optional<pid_t> pid) {
-    spdlog::trace("barrier: leader initializing shared data");
+    spdlog::trace("barrier: publishing the leader");
     const pid_t p = pid.value_or(getpid());
     auto start_time = process_start_time(p);
     if (!start_time) {
