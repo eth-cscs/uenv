@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <linux/capability.h>
+#include <sched.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/types.h>
@@ -145,6 +147,58 @@ TEST_CASE("drop_privileges sets all ids, no_new_privs and dumpable",
     REQUIRE(WEXITSTATUS(status) == 0);
     // the parent is untouched
     REQUIRE(util::current_ids() == ids);
+}
+
+//
+// what stops a setuid-root program from having root
+//
+
+TEST_CASE("no_new_privs reports the flag", "[privilege]") {
+    REQUIRE(util::no_new_privs() ==
+            (prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1));
+
+    // PR_SET_NO_NEW_PRIVS is irreversible, so it is set in a child
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+            _exit(2);
+        }
+        _exit(util::no_new_privs() ? 0 : 1);
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("in_initial_user_namespace is false in a new user namespace",
+          "[privilege]") {
+    // exit codes: 0 detected, 1 not detected, 3 no user namespace available
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        if (unshare(CLONE_NEWUSER) != 0) {
+            _exit(3);
+        }
+        _exit(util::in_initial_user_namespace() ? 1 : 0);
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    if (WEXITSTATUS(status) == 3) {
+        SKIP("unprivileged user namespaces are not available");
+    }
+    REQUIRE(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("in_capability_bounding_set agrees with prctl", "[privilege]") {
+    for (int capability : {CAP_CHOWN, CAP_SETGID, CAP_SETUID, CAP_SYS_ADMIN}) {
+        REQUIRE(util::in_capability_bounding_set(capability) ==
+                (prctl(PR_CAPBSET_READ, capability, 0, 0, 0) == 1));
+    }
+    // not a capability
+    REQUIRE(!util::in_capability_bounding_set(-1));
 }
 
 //

@@ -4,8 +4,12 @@
 #include "util/expected.h"
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include <linux/capability.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <fmt/core.h>
@@ -65,6 +69,59 @@ void error_and_exit(fmt::format_string<T...> fmt, T&&... args) {
     exit_as_caller(1);
 }
 
+//
+// why squashfs-mount can't mount
+//
+
+constexpr const char* in_user_namespace =
+    "squashfs-mount is running in a user namespace (in a container, for "
+    "example), where its setuid bit has no effect";
+
+// The reason that the setuid bit did not make this process root: for a caller
+// that is not root itself. The bit has to be there before a nosuid mount or
+// no_new_privs can be what stops it.
+std::string why_not_setuid_root() {
+    struct stat st{};
+    if (stat("/proc/self/exe", &st) != 0) {
+        return "squashfs-mount is not installed setuid root (mode 4755, owned "
+               "by root)";
+    }
+    if ((st.st_mode & S_ISUID) == 0 || st.st_uid != 0) {
+        return fmt::format("squashfs-mount is not installed setuid root (mode "
+                           "4755, owned by root): it has mode {:04o} and is "
+                           "owned by uid {}",
+                           st.st_mode & 07777, st.st_uid);
+    }
+    struct statvfs fs{};
+    if (statvfs("/proc/self/exe", &fs) == 0 && (fs.f_flag & ST_NOSUID) != 0) {
+        return "squashfs-mount is on a file system that is mounted nosuid, so "
+               "its setuid bit has no effect";
+    }
+    if (util::no_new_privs()) {
+        return "no_new_privs is set for this process, so the setuid bit of "
+               "squashfs-mount has no effect (squashfs-mount and uenv run set "
+               "it for the command that they run, and so do some container "
+               "runtimes)";
+    }
+    return "the setuid bit of squashfs-mount had no effect";
+}
+
+// The first capability that mounting needs and that the bounding set of this
+// process lacks, if any.
+std::optional<std::string> missing_capability() {
+    const std::pair<int, const char*> needed[] = {
+        {CAP_SYS_ADMIN, "CAP_SYS_ADMIN"},
+        {CAP_SETUID, "CAP_SETUID"},
+        {CAP_SETGID, "CAP_SETGID"},
+    };
+    for (const auto& [capability, name] : needed) {
+        if (!util::in_capability_bounding_set(capability)) {
+            return name;
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 // squashfs-mount --sqfs=file:mount[,file:mount] -- cmd [args]
@@ -111,6 +168,11 @@ int main(int argc, char** argv, char** envp) {
     const bool can_become_root =
         caller->effective.uid == 0 || caller->real.uid == 0;
     if (auto r = util::set_effective_uid(caller->real.uid); !r) {
+        // in a user namespace that does not map the caller, its uid is unmapped
+        // and can not be set
+        if (!util::in_initial_user_namespace()) {
+            error_and_exit("{} ({})", in_user_namespace, r.error());
+        }
         error_and_exit("{}", r.error());
     }
 
@@ -227,10 +289,20 @@ int main(int argc, char** argv, char** envp) {
     //  * drop back to the calling user and disallow gaining new privileges.
     //
     if (!images.empty()) {
+        // Name the cause when root, or what root needs, is out of reach: the
+        // syscalls that would fail report only EPERM or EINVAL. In a user
+        // namespace a caller can be root there and still not mount.
+        if (!util::in_initial_user_namespace()) {
+            error_and_exit("unable to mount: {}", in_user_namespace);
+        }
         if (!can_become_root) {
-            error_and_exit("unable to mount: squashfs-mount is not installed "
-                           "setuid root (mode 4755, owned by root), so it "
-                           "cannot mount squashfs images");
+            error_and_exit("unable to mount: {}", why_not_setuid_root());
+        }
+        if (auto name = missing_capability()) {
+            error_and_exit("unable to mount: squashfs-mount needs {}, which "
+                           "is not in the capability bounding set of this "
+                           "process (a container can remove it)",
+                           name.value());
         }
         if (auto r = util::become_root(); !r) {
             error_and_exit("{}", r.error());

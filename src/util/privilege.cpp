@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <system_error>
@@ -152,6 +153,36 @@ util::expected<void, std::string> drop_privileges(ids target) {
         return util::unexpected("PR_SET_DUMPABLE failed");
     }
     return {};
+}
+
+//
+// what stops a setuid-root program from having root
+//
+
+bool in_initial_user_namespace() {
+    // the initial namespace maps every uid to itself, in a single range; the
+    // map of a user namespace that has no mapping yet is empty
+    std::ifstream map("/proc/self/uid_map");
+    if (!map) {
+        return true;
+    }
+    unsigned long long inside = 0;
+    unsigned long long outside = 0;
+    unsigned long long count = 0;
+    if (!(map >> inside >> outside >> count)) {
+        return false;
+    }
+    unsigned long long more = 0;
+    return inside == 0 && outside == 0 && count == 4294967295ull &&
+           !(map >> more);
+}
+
+bool no_new_privs() {
+    return prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1;
+}
+
+bool in_capability_bounding_set(int capability) {
+    return prctl(PR_CAPBSET_READ, capability, 0, 0, 0) == 1;
 }
 
 //
