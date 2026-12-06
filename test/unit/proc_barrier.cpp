@@ -546,7 +546,14 @@ struct outcomes {
     std::atomic<int> followers_failed;
 };
 
-enum class failure { follower_dies, follower_can_not_join, leader_dies };
+enum class failure {
+    follower_dies,
+    follower_can_not_join,
+    leader_dies,
+    // the followers report one after another, each well within
+    // barrier_timeout of the one before, but the last one after it
+    followers_late
+};
 
 // run 4 peers, one of which fails in the way given after the leader has
 // released the followers, and return what the others saw
@@ -576,7 +583,9 @@ outcomes* run_with_failure(const std::string& tag, failure how) {
             }
             return;
         }
-        if (how != failure::leader_dies && o->victims++ == 0) {
+        if (how == failure::followers_late) {
+            sleep_ms(17000 * o->victims++);
+        } else if (how != failure::leader_dies && o->victims++ == 0) {
             if (how == failure::follower_dies) {
                 // joined the barrier, then killed before signal_done()
                 _exit(0);
@@ -640,6 +649,20 @@ TEST_CASE("barrier: a leader that dies after ready fails every follower",
     clock_gettime(CLOCK_MONOTONIC, &t0);
     auto* o = run_with_failure(tag, failure::leader_dies);
     REQUIRE(seconds_since(t0) < 5);
+    REQUIRE(o->followers_ok == 0);
+    REQUIRE(o->followers_failed == 3);
+    REQUIRE(!names_exist(tag));
+}
+
+// The leader waits for the followers for barrier_timeout in all, not for each
+// of them, so that it gives its verdict before any follower stops waiting for
+// it. Followers that report 0, 17 and 34 s after ready() fail every peer.
+TEST_CASE("barrier: followers that report too late in all fail every peer",
+          "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-followers-late-{}", getpid());
+    auto* o = run_with_failure(tag, failure::followers_late);
+    REQUIRE(o->leader_ok == 0);
+    REQUIRE(o->leader_failed == 1);
     REQUIRE(o->followers_ok == 0);
     REQUIRE(o->followers_failed == 3);
     REQUIRE(!names_exist(tag));

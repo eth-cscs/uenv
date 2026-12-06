@@ -3,6 +3,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -27,10 +28,10 @@ namespace {
 // timeout for waiting on a barrier semaphore.
 constexpr std::chrono::seconds barrier_timeout{30};
 
-// How long a follower waits for the leader's verdict. Longer than
-// barrier_timeout, because the leader may itself be waiting out
-// barrier_timeout for another follower first; a leader that dies is noticed
-// much sooner, in steps of verdict_poll.
+// How long a follower waits for the leader's verdict. The leader gives the
+// verdict at most barrier_timeout after ready(), and a follower starts to wait
+// after ready(), so no follower gives up while the leader can still say go.
+// A leader that dies is noticed much sooner, in steps of verdict_poll.
 constexpr std::chrono::seconds verdict_timeout{2 * barrier_timeout};
 constexpr std::chrono::milliseconds verdict_poll{500};
 
@@ -80,10 +81,20 @@ class proc_barrier_impl {
         return {};
     }
 
-    // Leader only. Wait until every follower has posted `followers`.
-    util::expected<void, std::string> wait_followers() {
+    // Leader only. Wait until every follower has posted `followers`: for up to
+    // barrier_timeout each, or, with a deadline, until the deadline in all.
+    util::expected<void, std::string> wait_followers(
+        std::optional<std::chrono::steady_clock::time_point> deadline = {}) {
+        using namespace std::chrono;
         for (int i = 0; i < nprocs - 1; ++i) {
-            if (auto r = followers.wait(barrier_timeout); !r) {
+            milliseconds timeout = barrier_timeout;
+            if (deadline) {
+                // a wait with no time left still takes a post that is there
+                timeout = std::max(duration_cast<milliseconds>(
+                                       deadline.value() - steady_clock::now()),
+                                   milliseconds{0});
+            }
+            if (auto r = followers.wait(timeout); !r) {
                 return r;
             }
         }
@@ -345,7 +356,10 @@ proc_barrier::ready(std::optional<pid_t> pid) {
 // Leader only. Block until every follower has called signal_done(), then tell
 // them whether every one of them joined.
 util::expected<void, std::string> proc_barrier::wait_peers() {
-    auto done = impl_->wait_followers();
+    // One deadline for all of them, so that the verdict comes well before any
+    // follower stops waiting for it (verdict_timeout).
+    auto done = impl_->wait_followers(std::chrono::steady_clock::now() +
+                                      barrier_timeout);
     const int failed =
         std::atomic_ref<int>(impl_->shared->failed_followers).load();
     if (auto r = impl_->post_verdict(done && failed == 0); !r) {
@@ -382,7 +396,7 @@ util::expected<void, std::string> proc_barrier::signal_done(bool joined) {
     const auto deadline = std::chrono::steady_clock::now() + verdict_timeout;
     while (!impl_->release.wait(verdict_poll)) {
         auto start = process_start_time(leader);
-        if (!start || *start != leader_start) {
+        if (!start || start.value() != leader_start) {
             return util::unexpected(
                 "proc_barrier: the leader ended before every peer had joined");
         }

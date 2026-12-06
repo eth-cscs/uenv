@@ -671,8 +671,10 @@ peer can fail:
   `signal_done()` reports whether the follower's join worked and then waits
   for the leader's verdict, which `wait_peers()` posts once every follower has
   reported: go only if all of them joined. A follower that dies before it
-  reports is noticed when `wait_peers()` times out (`barrier_timeout`), and
-  then no peer goes on, the leader included. A leader that dies before its
+  reports is noticed when `wait_peers()` times out (`barrier_timeout` for all
+  of the followers together, not for each), and then no peer goes on, the
+  leader included. A follower waits for the verdict for twice as long, so
+  that it never gives up while the leader can still say go. A leader that dies before its
   verdict is noticed by the followers, which check its pid and start time
   while they wait.
 
