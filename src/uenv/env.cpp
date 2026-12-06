@@ -411,6 +411,12 @@ concretise_env(const std::vector<resolved_uenv>& input_uenvs,
             }
             used_mounts.insert(canonical_mount);
 
+            // the image is passed to squashfs-mount and the Slurm plugin in a
+            // mount list
+            if (auto r = check_mount_list_path(info.sqfs_path); !r) {
+                return unexpected(fmt::format("{}: {}", label_str, r.error()));
+            }
+
             const auto canonical_sqfs = fs::canonical(info.sqfs_path, canon_ec);
             if (canon_ec) {
                 return unexpected(

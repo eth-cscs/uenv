@@ -20,6 +20,7 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/mount.h>
+#include <uenv/parse.h>
 #include <util/defer.h>
 #include <util/expected.h>
 #include <util/fs.h>
@@ -101,6 +102,15 @@ make_mount_pair(const mount_description& d) {
             fmt::format("invalid squashfs {} ({})", d.sqfs_path, sqfs.error())};
     }
 
+    // The images of a plan are written as a mount list (see images()), which
+    // the Slurm plugin and nested commands parse again.
+    if (auto r = check_mount_list_path(sqfs.value()); !r) {
+        return util::unexpected{r.error()};
+    }
+    if (auto r = check_mount_list_path(mount.value()); !r) {
+        return util::unexpected{r.error()};
+    }
+
     // Open the image and check it on the descriptor, which is then closed:
     // the backends open the image again when they mount it. Give the reason
     // for a failure: "unable to read" on its own sends users looking for a
@@ -161,6 +171,16 @@ template <typename T> std::vector<T> entries_of(const mount_plan& plan) {
     return result;
 }
 } // namespace
+
+util::expected<void, std::string>
+check_mount_list_path(const std::filesystem::path& path) {
+    if (auto r = parse_path(path.string()); !r) {
+        return util::unexpected{
+            fmt::format("{} can not be written in a mount list: {}",
+                        path.string(), r.error().message())};
+    }
+    return {};
+}
 
 util::expected<std::filesystem::path, std::string>
 destination_path(const std::string& text) {

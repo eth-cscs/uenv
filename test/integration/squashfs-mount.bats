@@ -199,6 +199,45 @@ $my_uid"
     assert_success
 }
 
+# UENV_MOUNT_LIST is parsed again by the Slurm plugin and by nested commands:
+# it gives the same mounts, and the same list
+@test "UENV_MOUNT_LIST gives the same mounts again" {
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+    APP42=$SQFS_PATH/app42.squashfs
+    APP43=$SQFS_PATH/app43.squashfs
+    TOOL=$SQFS_PATH/tool.squashfs
+    ln -s $TOOL $TMP/link.squashfs
+    SQFS_MOUNTS=$TMP/link.squashfs:/user-tools,$APP43:/user-environment,$TOOL:/user-environment/meta,$APP42:/user-tools,$TOOL:/user-environment
+    show='echo $UENV_MOUNT_LIST; findmnt -rn -o TARGET,FSTYPE | grep "^/user-" | sort; ls /user-environment/modules/* /user-tools/modules/* /user-environment/meta'
+
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- bash -c "$show"
+    assert_success
+    first="$output"
+    list="${lines[0]}"
+    # the symlink is resolved
+    assert_equal "$list" "$APP43:/user-environment,$TOOL:/user-environment,$TOOL:/user-environment/meta,$TOOL:/user-tools,$APP42:/user-tools"
+
+    run squashfs-mount --sqfs=$list -- bash -c "$show"
+    assert_success
+    assert_equal "$output" "$first"
+}
+
+# A path that can not be written in UENV_MOUNT_LIST would be read back as other
+# mounts. Here, the path that the symlink leads to would be read as two images.
+@test "an image with a path that a mount list can not hold is refused" {
+    TOOL=$SQFS_LIB/apptool/standalone/tool.squashfs
+    dir="$TMP/d/app.squashfs:/user-environment,."
+    mkdir -p "$dir"
+    cp $TOOL "$dir/b.squashfs"
+    cp $TOOL "$TMP/d/app.squashfs"
+    ln -s "$dir/b.squashfs" $TMP/link.squashfs
+
+    run squashfs-mount --sqfs=$TMP/link.squashfs:/user-environment -- echo "command ran"
+    assert_failure
+    assert_output --partial "can not be written in a mount list"
+    refute_output --partial "command ran"
+}
+
 # two mount points, each with its own overlay
 @test "two shared mount points" {
     SQFS_PATH=$SQFS_LIB/apptool/standalone
