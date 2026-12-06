@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
 
 # Build and push the container images used for RPM builds to GHCR.
 # Run this script whenever the Dockerfiles change, on each target architecture.

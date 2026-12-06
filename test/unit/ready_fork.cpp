@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <csignal>
 #include <sys/time.h>
 #include <sys/wait.h>

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <cerrno>
 #include <chrono>
 #include <cstring>

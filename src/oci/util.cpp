@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <cstddef>
 #include <optional>
 #include <string>

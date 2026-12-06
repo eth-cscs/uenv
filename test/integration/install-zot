@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: BSD-3-Clause
+
 # Download a pinned, architecture-matched zot binary for the registry
 # integration tests. Invoked by meson at build time.
 #

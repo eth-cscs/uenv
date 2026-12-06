@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 Name:           uenv
 Version:        UENV_VERSION
 Release:        UENV_RELEASE

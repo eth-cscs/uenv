@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 function setup() {
     set -u
     export CLUSTER_NAME=arapiles

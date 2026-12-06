@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 uenv_version = meson.project_version()
 uenv_version_array = uenv_version.split('-')
 if uenv_version_array.length()==2

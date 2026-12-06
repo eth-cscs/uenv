@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 function setup() {
     # set the cluster name to be arapiles
     # this is required for tests to work when run on a vCluster

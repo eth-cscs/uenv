@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: BSD-3-Clause
+
 #
 # Drive OpenSSL's own Configure + make from meson. See meson.build for why the
 # work is split in two.

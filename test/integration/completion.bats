@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 bats_require_minimum_version 1.5.0
 
 function setup() {

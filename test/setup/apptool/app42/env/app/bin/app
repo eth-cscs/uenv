@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
 
 if [ "$1" == "--version" ]; then
     echo "42.0"

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <uenv/join_context.h>
 
 #include <unistd.h>

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 option('tests', type: 'feature', value: 'disabled')
 
 option('slurm_plugin', type: 'boolean', value: true)

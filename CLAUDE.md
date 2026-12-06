@@ -767,7 +767,8 @@ licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
   Its terms can't be carried by a BSD-3-Clause project. Read such code for
   ideas only, and write from the specification.
 - **Code adapted from a permissive project** keeps its copyright notice: say
-  so at the top of the file, and add an entry to `ADAPTED` in
+  so at the top of the file, add its licence to the file's SPDX line
+  (`BSD-3-Clause AND <id>`), and add an entry to `ADAPTED` in
   `meson-scripts/third-party-notices.py`. `src/util/expected.h` (arbor) and
   `src/uenv/mount_rootless.cpp` (squashfuse) are the examples.
 - **An idea, protocol or format** taken from another project gets a line in
@@ -790,6 +791,18 @@ licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
 ## Development Notes
 
 ### Code Style
+
+Every source file starts with an SPDX line, on line 2 after a `#!` line (or
+the `#compdef` line of `_uenv`), followed by a blank line:
+
+```cpp
+// SPDX-License-Identifier: BSD-3-Clause
+```
+
+with `#` in scripts, meson files, YAML and the spec. A file with code adapted
+from another project adds that licence: `BSD-3-Clause AND BSD-2-Clause` (see
+"Licences and borrowed code"). Copyright is stated once, in `LICENSE`. CI runs
+`meson-scripts/check-spdx.sh`, which lists the files that need the line.
 
 Always use braces `{}` on `if`, `for`, `while`, and other control flow statements, even for single-statement bodies.
 

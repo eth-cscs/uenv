@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 #pragma once
 
 // Candidates for the tab completion of the values of uenv arguments: labels,

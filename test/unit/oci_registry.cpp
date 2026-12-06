@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Live registry round-trip tests for the native OCI client.
 //
 // These drive push/pull/attach/referrers/copy against a real registry. A zot

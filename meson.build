@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 project('uenv', ['cpp'],
         default_options : [
           'cpp_std=c++20',

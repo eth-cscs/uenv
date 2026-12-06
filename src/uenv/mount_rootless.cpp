@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
+
 // Parts of this file are adapted from squashfuse
 // (https://github.com/vasi/squashfuse), Copyright (c) 2012 Dave Vasilevsky
 // <dave@vasilevsky.ca>, under the BSD-2-Clause licence in THIRD-PARTY-NOTICES:

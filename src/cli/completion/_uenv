@@ -1,4 +1,5 @@
 #compdef uenv
+# SPDX-License-Identifier: BSD-3-Clause
 
 # zsh completion for uenv
 #

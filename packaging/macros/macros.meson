@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
 %__sourcedir .
 %__builddir %{_target_platform}
 %__meson_wrap_mode nodownload
