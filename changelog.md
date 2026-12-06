@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- #215 [fix] `kernel` the setuid `squashfs-mount` aborted (exit 134, `terminate called ... std::system_error`) when it could not start a thread, for example at the process limit of the user; it now reports the error
 - #213 [fix] the licences of the libraries linked into uenv were not shipped with it: they are now in `THIRD-PARTY-NOTICES`, which is installed in `share/licenses/uenv` and printed by `uenv licenses`
 - #212 [fix] `fuse` with `--join`, the command of every rank but the leader inherited two open descriptors of the namespaces of the leader
 - #211 [fix] a path with a `:` or `,` (for example the target of a symlink) was written into `UENV_MOUNT_LIST` as it is, and read back as other mounts; such paths are now refused
