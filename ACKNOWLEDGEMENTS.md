@@ -1,9 +1,11 @@
 # Acknowledgements
 
-uenv took ideas, protocols and formats from these projects. Unless an entry
-says otherwise, no code from them is in uenv: they are listed here as credit,
-not because of their licences. The code from other projects that uenv does
-contain, and its licences, are in `THIRD-PARTY-NOTICES`.
+Uenv took ideas, protocols and formats from these projects. Unless an entry
+says otherwise, no code from them is in uenv: they are listed here to give
+credit where credit is due. Thank you!
+
+Projects whoes code uenv contains, and their licences, are in
+`THIRD-PARTY-NOTICES`.
 
 - [Charliecloud](https://github.com/hpc/charliecloud) (Apache-2.0): the
   `--join` barrier, in which the tasks on a node elect one leader that mounts
