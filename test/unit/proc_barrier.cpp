@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -102,6 +103,7 @@ bool sem_exists(const std::string& name) {
 bool names_exist(const std::string& tag) {
     return sem_exists(fmt::format("/uenv-join_sem-{}", tag)) ||
            sem_exists(fmt::format("/uenv-join_sem_ready-{}", tag)) ||
+           sem_exists(fmt::format("/uenv-join_sem_release-{}", tag)) ||
            shm_exists(fmt::format("/uenv-join_shm-{}", tag));
 }
 
@@ -149,6 +151,7 @@ void kill_leader_holding_lock(const std::string& tag, int nprocs) {
 void remove_names(const std::string& tag) {
     sem_unlink(fmt::format("/uenv-join_sem-{}", tag).c_str());
     sem_unlink(fmt::format("/uenv-join_sem_ready-{}", tag).c_str());
+    sem_unlink(fmt::format("/uenv-join_sem_release-{}", tag).c_str());
     shm_unlink(fmt::format("/uenv-join_shm-{}", tag).c_str());
 }
 
@@ -527,4 +530,145 @@ TEST_CASE("barrier: every peer fails cleanly after the leader dies, not "
         _exit(barrier ? 1 : 0);
     });
     remove_names(tag);
+}
+
+//
+// peers that fail after ready(): either every peer goes on, or none does
+//
+
+namespace {
+
+// what the peers that did not fail on purpose saw
+struct outcomes {
+    std::atomic<int> victims;
+    std::atomic<int> leader_ok;
+    std::atomic<int> leader_failed;
+    std::atomic<int> followers_ok;
+    std::atomic<int> followers_failed;
+};
+
+// The barrier's timeout in these tests: the failures below are only noticed
+// when it runs out.
+constexpr std::chrono::seconds short_timeout{2};
+
+enum class failure {
+    follower_dies,
+    follower_can_not_join,
+    leader_dies,
+    // the followers report one after another, each well within the
+    // timeout of the one before, but the last one after it
+    followers_late
+};
+
+// run 4 peers, one of which fails in the way given after the leader has
+// released the followers, and return what the others saw
+outcomes* run_with_failure(const std::string& tag, failure how) {
+    // zeroed by mmap
+    auto* o = static_cast<outcomes*>(mmap(nullptr, sizeof(outcomes),
+                                          PROT_READ | PROT_WRITE,
+                                          MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    REQUIRE(o != MAP_FAILED);
+    run_tasks(4, [&](int) {
+        auto barrier = util::proc_barrier::create(tag, 4, short_timeout);
+        if (!barrier) {
+            _exit(1);
+        }
+        if (barrier->is_leader()) {
+            if (!barrier->ready()) {
+                _exit(2);
+            }
+            if (how == failure::leader_dies) {
+                // no destructors, as when the process is killed
+                _exit(0);
+            }
+            if (barrier->wait_peers()) {
+                ++o->leader_ok;
+            } else {
+                ++o->leader_failed;
+            }
+            return;
+        }
+        if (how == failure::followers_late) {
+            sleep_ms(1200 * o->victims++);
+        } else if (how != failure::leader_dies && o->victims++ == 0) {
+            if (how == failure::follower_dies) {
+                // joined the barrier, then killed before signal_done()
+                _exit(0);
+            }
+            barrier->signal_done(false);
+            return;
+        }
+        if (barrier->signal_done()) {
+            ++o->followers_ok;
+        } else {
+            ++o->followers_failed;
+        }
+    });
+    return o;
+}
+
+double seconds_since(const struct timespec& t0) {
+    struct timespec t1{};
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    return double(t1.tv_sec - t0.tv_sec) + 1e-9 * (t1.tv_nsec - t0.tv_nsec);
+}
+
+} // namespace
+
+// A follower that has joined the barrier and is killed before signal_done():
+// the leader can not tell it from a slow one until the barrier timeout, and
+// then no peer goes on, the leader included.
+TEST_CASE("barrier: a follower that dies after joining fails every peer",
+          "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-follower-dies-{}", getpid());
+    auto* o = run_with_failure(tag, failure::follower_dies);
+    REQUIRE(o->leader_ok == 0);
+    REQUIRE(o->leader_failed == 1);
+    REQUIRE(o->followers_ok == 0);
+    REQUIRE(o->followers_failed == 2);
+    REQUIRE(!names_exist(tag));
+}
+
+// A follower that could not join the leader's namespaces says so: no peer
+// goes on, and nobody waits for a timeout.
+TEST_CASE("barrier: a follower that can not join fails every peer at once",
+          "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-follower-fails-{}", getpid());
+    struct timespec t0{};
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    auto* o = run_with_failure(tag, failure::follower_can_not_join);
+    REQUIRE(seconds_since(t0) < 5);
+    REQUIRE(o->leader_ok == 0);
+    REQUIRE(o->leader_failed == 1);
+    REQUIRE(o->followers_ok == 0);
+    REQUIRE(o->followers_failed == 2);
+    REQUIRE(!names_exist(tag));
+}
+
+// A leader that dies after ready(), before its verdict: the followers notice
+// within a few seconds, and none of them goes on.
+TEST_CASE("barrier: a leader that dies after ready fails every follower",
+          "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-leader-dies-ready-{}", getpid());
+    struct timespec t0{};
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    auto* o = run_with_failure(tag, failure::leader_dies);
+    REQUIRE(seconds_since(t0) < 5);
+    REQUIRE(o->followers_ok == 0);
+    REQUIRE(o->followers_failed == 3);
+    REQUIRE(!names_exist(tag));
+}
+
+// The leader waits for the followers for the timeout in all, not for each of
+// them, so that it gives its verdict before any follower stops waiting for it.
+// Followers that report 0, 1.2 and 2.4 s after ready() fail every peer.
+TEST_CASE("barrier: followers that report too late in all fail every peer",
+          "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-followers-late-{}", getpid());
+    auto* o = run_with_failure(tag, failure::followers_late);
+    REQUIRE(o->leader_ok == 0);
+    REQUIRE(o->leader_failed == 1);
+    REQUIRE(o->followers_ok == 0);
+    REQUIRE(o->followers_failed == 3);
+    REQUIRE(!names_exist(tag));
 }

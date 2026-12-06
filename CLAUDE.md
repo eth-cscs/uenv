@@ -617,12 +617,14 @@ because what the mount should die with differs.
 `src/util/proc_barrier.{h,cpp}` implements the rendezvous the `fuse` backend
 uses to elect one mount leader among the Slurm tasks sharing a node
 (`src/uenv/mount_rootless.cpp`). It's built from POSIX IPC objects named
-after a `tag` string: two named semaphores (`bootstrap`, serializing the
+after a `tag` string: three named semaphores (`bootstrap`, serializing the
 leader-election race; `followers`, which each follower posts when it has joined
-and again when it has finished acting on the leader) plus one POSIX
+and again when it has finished acting on the leader; `release`, which the
+leader posts for every follower with its verdict) plus one POSIX
 shared-memory segment holding a `robust_mutex`
-(`src/util/robust_mutex.h`, `PTHREAD_PROCESS_SHARED | PTHREAD_MUTEX_ROBUST`)
-and the leader pid. `tag` and the peer count (`nprocs`) are always
+(`src/util/robust_mutex.h`, `PTHREAD_PROCESS_SHARED | PTHREAD_MUTEX_ROBUST`),
+the leader pid, the number of followers that could not join, and the
+verdict. `tag` and the peer count (`nprocs`) are always
 derived together from the same source (`uenv::local_join_context()` in
 `src/uenv/join_context.h`, scoped to `SLURM_JOBID`-`SLURM_STEPID`) — a tag
 must never be paired with a peer count computed some other way, or unrelated
@@ -642,8 +644,8 @@ time: nothing tells the two apart.)
 **The governing correctness rule for this whole subsystem: if any one peer
 fails while the barrier is still being set up, the entire rendezvous must
 fail for every peer — never let the survivors proceed on fewer than
-`nprocs`.** Two mechanisms enforce this, for the two points at which a peer
-can fail:
+`nprocs`.** Three mechanisms enforce this, for the three points at which a
+peer can fail:
 
 - **After the leader has taken `setup` (the robust mutex) and started
   setup**: if it dies (SIGKILLed, OOM-killed, hits a job time limit — all
@@ -663,6 +665,18 @@ can fail:
   blocks on its own `wait()` and times out (`barrier_timeout`, 30s) rather
   than racing past this point to a rendezvous that no longer includes the
   failed peer.
+- **After `ready()`**, while the followers join the leader's namespaces: a
+  follower that has joined can't go on as soon as it is in, or the others
+  would run without a peer that dies, or fails to join, a moment later. So
+  `signal_done()` reports whether the follower's join worked and then waits
+  for the leader's verdict, which `wait_peers()` posts once every follower has
+  reported: go only if all of them joined. A follower that dies before it
+  reports is noticed when `wait_peers()` times out (`barrier_timeout` for all
+  of the followers together, not for each), and then no peer goes on, the
+  leader included. A follower waits for the verdict for twice as long, so
+  that it never gives up while the leader can still say go. A leader that dies before its
+  verdict is noticed by the followers, which check its pid and start time
+  while they wait.
 
 **Do not "fix" either of these by releasing the held resource on error.**
 Both look, in isolation, like a plain resource leak: an IPC object acquired

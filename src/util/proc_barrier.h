@@ -5,6 +5,7 @@
 
 #include <sys/types.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -45,11 +46,12 @@ class proc_barrier_impl;
 //     if (barrier->is_leader()) {
 //         ... setup ...
 //         barrier->ready()        publish the pid, release the followers
-//         barrier->wait_peers()   returns once every follower is done
+//         barrier->wait_peers()   returns once every follower is done, and
+//                                 tells them whether every one joined
 //         ... work that would break followers if done any earlier ...
 //     } else {
 //         ... act on barrier->leader_pid() ...
-//         barrier->signal_done()
+//         barrier->signal_done(ok)  returns once the leader says go
 //     }
 class proc_barrier {
   public:
@@ -63,8 +65,14 @@ class proc_barrier {
     // error if it fails before that. `tag` must be unique
     // to the group; `nprocs` is the number of peers that will join this barrier
     // and must be >= 1, or this returns an error.
-    static util::expected<proc_barrier, std::string> create(std::string tag,
-                                                            int nprocs);
+    //
+    // `timeout` bounds every wait in the barrier: for a peer to join, and for
+    // every follower to report in wait_peers(). A follower waits twice as long
+    // for the leader's verdict.
+    static constexpr std::chrono::seconds default_timeout{30};
+    static util::expected<proc_barrier, std::string>
+    create(std::string tag, int nprocs,
+           std::chrono::milliseconds timeout = default_timeout);
 
     // A leader that did not call ready(), or for which ready() failed, releases
     // the followers here with an error.
@@ -97,11 +105,17 @@ class proc_barrier {
     util::expected<void, std::string>
     ready(std::optional<pid_t> pid = std::nullopt);
 
-    // Leader only. Block until every follower has called signal_done().
+    // Leader only. Block until every follower has called signal_done(), then
+    // release the followers with the verdict: they may go on only if every one
+    // of them joined. Fails, for the leader too, if a follower reported that it
+    // could not join, or did not report in time (it died, for example).
     util::expected<void, std::string> wait_peers();
 
-    // Follower only. Signal that this peer is done acting on the leader.
-    util::expected<void, std::string> signal_done();
+    // Follower only. Report that this peer is done acting on the leader, and
+    // whether that worked (`joined`), then wait for the leader's verdict. Fails
+    // unless every follower joined; also if the leader ends first. So either
+    // every peer goes on, or none does.
+    util::expected<void, std::string> signal_done(bool joined = true);
 
   private:
     explicit proc_barrier(std::unique_ptr<proc_barrier_impl> impl);
