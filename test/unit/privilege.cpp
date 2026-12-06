@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -231,4 +232,37 @@ TEST_CASE("run_as_user does not let an exception escape", "[privilege]") {
     REQUIRE(!result.has_value());
     REQUIRE(result.error().find("from the worker thread") != std::string::npos);
     REQUIRE(util::current_ids() == before);
+}
+
+// A thread can not be made when the user is at RLIMIT_NPROC, which is common on
+// a busy login node: an error, not an exception, which nothing catches in the
+// setuid helper.
+TEST_CASE("run_as_user reports a thread that can not be created",
+          "[privilege]") {
+    if (geteuid() == 0) {
+        SKIP("root is not held to RLIMIT_NPROC");
+    }
+    const auto user = util::current_user().value();
+    const pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        const rlimit none{0, 0};
+        if (setrlimit(RLIMIT_NPROC, &none) != 0) {
+            _exit(2);
+        }
+        bool ran = false;
+        try {
+            auto result = util::run_as_user(user, [&] { ran = true; });
+            const bool reported =
+                !result && result.error().find("unable to start a thread") !=
+                               std::string::npos;
+            _exit(reported && !ran ? 0 : 1);
+        } catch (...) {
+            _exit(3);
+        }
+    }
+    int status = 0;
+    REQUIRE(waitpid(pid, &status, 0) == pid);
+    REQUIRE(WIFEXITED(status));
+    REQUIRE(WEXITSTATUS(status) == 0);
 }

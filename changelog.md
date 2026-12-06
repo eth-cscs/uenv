@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- #215 [fix] `kernel` the setuid `squashfs-mount` aborted (exit 134, `terminate called ... std::system_error`) when it could not start a thread, for example at the process limit of the user; it now reports the error
 - #214 [fix] `fuse` with `--join`, a rank killed while it joined the leader made the leader fail after 30 s while the other ranks ran, and a rank that could not join let the others run; now no rank on that node runs
 - #213 [fix] the licences of the libraries linked into uenv were not shipped with it: they are now in `THIRD-PARTY-NOTICES`, which is installed in `share/licenses/uenv` and printed by `uenv licenses`
 - #212 [fix] `fuse` with `--join`, the command of every rank but the leader inherited two open descriptors of the namespaces of the leader
