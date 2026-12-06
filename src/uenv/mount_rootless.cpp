@@ -206,8 +206,8 @@ util::expected<void, std::string> map_effective_user(uid_t uid, gid_t gid) {
 
 // restore `dumps_allowed` (the caller's dumpable state before it was forced
 // on -- see mount_and_join_ns) and disallow gaining any new privileges. Not
-// safe to call until every peer that needs /proc/<this pid>/ns/* has already
-// opened it: once dumpable goes to 0, that access is refused.
+// safe to call until every peer has joined the namespaces of this process:
+// once dumpable goes to 0, setns() on its pidfd is refused.
 util::expected<void, std::string> lock_down(const bool dumps_allowed) {
     // set explicitly rather than only clearing: map_effective_user's own
     // unshare(CLONE_NEWUSER) already reset DUMPABLE to 0 once, so it cannot
@@ -1125,7 +1125,7 @@ mount_and_join_ns(const std::string& tag, int ntasks,
 
         // the leader publishes the PID that entered the squashfs namespace,
         // so joining its namespaces gives us the same view
-        auto r = util::namespaces_join(barrier->leader_pid(), {"user", "mnt"},
+        auto r = util::join_namespaces(barrier->leader_pid(),
                                        barrier->leader_start_time());
 
         // signal the leader regardless of outcome, so it isn't left waiting

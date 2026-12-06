@@ -1,11 +1,11 @@
-#include <cstring>
-#include <fcntl.h>
 #include <sched.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
 #include <sstream>
 #include <string>
-#include <vector>
 
 #include <fmt/core.h>
 #include <spdlog/spdlog.h>
@@ -13,6 +13,7 @@
 #include <util/expected.h>
 #include <util/fs.h>
 #include <util/setns.h>
+#include <util/unique_fd.h>
 
 namespace util {
 
@@ -50,70 +51,41 @@ util::expected<unsigned long long, std::string> process_start_time(pid_t pid) {
     return starttime;
 }
 
-// Join a specific namespace.
 util::expected<void, std::string>
-namespace_join(pid_t pid, const std::string& ns,
-               unsigned long long expected_start_time) {
-    std::string path;
-    int fd;
+join_namespaces(pid_t pid, unsigned long long start_time) {
+    spdlog::trace("joining the user and mount namespaces of pid {}", pid);
 
-    path = fmt::format("/proc/{}/ns/{}", pid, ns);
-    fd = open(path.c_str(), O_RDONLY);
-    if (fd == -1) {
-        if (errno == ENOENT) {
-            return util::unexpected(
-                fmt::format("join: no PID {}: {} not found", pid, path));
-        } else {
-            return util::unexpected(fmt::format("join: can't open {}", path));
-        }
+    // A pidfd refers to one process for as long as it is open, whatever
+    // process is given its pid later. So once the start time below matches,
+    // the pidfd refers to the process to join, and if that process exits
+    // before setns(), setns() fails with ESRCH. A pidfd is close-on-exec.
+    // <sys/pidfd.h> can not be used from C++ with glibc 2.38 and 2.39 (SLES
+    // 15.6, Ubuntu 24.04): it does not declare pidfd_open() extern "C".
+    util::unique_fd pidfd{static_cast<int>(::syscall(SYS_pidfd_open, pid, 0))};
+    if (!pidfd) {
+        return util::unexpected(fmt::format("can't open process {}: {}", pid,
+                                            std::strerror(errno)));
     }
 
-    // Guard against pid having been recycled onto an unrelated process
-    // between whoever published it and this open() call: re-check its start
-    // time now that we hold an fd on its namespace (which pins the
-    // namespace, so from here on the fd is trustworthy regardless of what
-    // happens to pid next) and refuse to join on a mismatch.
-    auto now_start = process_start_time(pid);
-    if (!now_start || *now_start != expected_start_time) {
-        close(fd);
-        if (!now_start) {
-            return util::unexpected(
-                fmt::format("join: could not verify identity of pid {}: {}",
-                            pid, now_start.error()));
-        }
+    auto now = process_start_time(pid);
+    if (!now) {
         return util::unexpected(fmt::format(
-            "join: pid {} was recycled before it could be joined (expected "
-            "start time {}, found {})",
-            pid, expected_start_time, *now_start));
+            "can't check the identity of process {}: {}", pid, now.error()));
+    }
+    if (now.value() != start_time) {
+        return util::unexpected(fmt::format(
+            "process {} is not the process to join: it started at {}, not {}",
+            pid, now.value(), start_time));
     }
 
-    // setns(2) seems to be involved in some kind of race with syslog(3).
-    // Rarely, when configured with --enable-syslog, the call fails with
-    // EINVAL. We never figured out a proper fix, so just retry a few times in
-    // a loop. See issue https://github.com/hpc/charliecloud/issues/1270.
-    for (int i = 1; setns(fd, 0) != 0; i++) {
-        if (i >= 5) {
-            return util::unexpected(
-                fmt::format("can’t join {} namespace of pid {}", ns, pid));
-        } else {
-            spdlog::warn("can’t join {} namespace; trying again, {}", ns,
-                         strerror(errno));
-            sleep(1);
-        }
-    }
-    return {};
-}
-
-// Join the existing namespaces containing process pid.
-util::expected<void, std::string>
-namespaces_join(pid_t pid, const std::vector<std::string>& ns_names,
-                unsigned long long expected_start_time) {
-    for (auto& ns : ns_names) {
-        spdlog::trace("joining namespace {} of pid {}", ns, pid);
-        auto r = namespace_join(pid, ns, expected_start_time);
-        if (!r) {
-            return r;
-        }
+    // Both namespaces are joined in one call: the kernel joins the user
+    // namespace first, and checks the permission to join the mount namespace
+    // with the capabilities that gives. If either fails, neither is joined.
+    if (::setns(pidfd.get(), CLONE_NEWUSER | CLONE_NEWNS) != 0) {
+        return util::unexpected(
+            fmt::format("can't join the user and mount namespaces of process "
+                        "{}: {}",
+                        pid, std::strerror(errno)));
     }
     return {};
 }

@@ -87,6 +87,17 @@ EOF
     refute_output --partial "missing"
 }
 
+@test "--join leaves no namespace descriptor open in the command" {
+    # the followers join the namespaces of the leader, and the descriptors that
+    # they use for that must not be inherited by the command
+    run $SRUN -n4 squashfs-mount --join --sqfs=$IMG:/user-environment -- \
+        bash -c 'for fd in /proc/$$/fd/*; do echo "FD $(readlink $fd)"; done'
+    assert_success
+    [ "$(echo "$output" | grep -c '^FD ')" -ge 12 ]
+    refute_output --regexp 'FD (user|mnt):'
+    refute_output --partial 'FD anon_inode:[pidfd]'
+}
+
 @test "--join rejects a shared memory segment that is too small" {
     # regression: open_existing() used to mmap sizeof(T) bytes of whatever was
     # under the name and every peer died with SIGBUS on first access. The tag

@@ -5,7 +5,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 uenv_version=$(cat ${script_dir}/../VERSION)
 token=$(cat $HOME/.ssh/jfrog_token)
 
-oslist='15.5 15.6'
+oslist='15.6'
 slurmlist=$(grep -v '^#' $script_dir/slurm-versions | grep -v '^$' | tr '\n' ' ')
 
 rm -rf ${script_dir}/artifacts/cache
