@@ -547,6 +547,15 @@ because what the mount should die with differs.
   and fd-closing commands are all irrelevant to it, unlike any scheme where
   uenv tries to work out for itself whether anyone still needs the mount.
 
+  The cost is about one second at the end of every `--join` step. When the
+  last task has exited, `slurmstepd` (`proctrack/cgroup`) finds the supervisor
+  and its daemons still in the cgroup, kills them, and sleeps for a second
+  before it checks again; `srun` returns only after that. A step whose tasks
+  leave nothing behind ends without the wait. Measured on a workstation (Slurm,
+  `proctrack/cgroup`, cgroup v2): `srun -n4` of `true` takes 0.13 s, and with
+  `squashfs-mount --join` 1.1 s. This matters only to jobs that run many short
+  steps.
+
   Three consequences that must not be "tidied up":
 
   - the supervisor arms **no** `PR_SET_PDEATHSIG` of its own — outliving the
