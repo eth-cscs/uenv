@@ -775,10 +775,13 @@ licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
 - **An idea, protocol or format** taken from another project gets a line in
   `ACKNOWLEDGEMENTS.md`, which carries no licence obligation.
 - **Adding or bumping a dependency** means updating `COMPONENTS` in
-  `meson-scripts/third-party-notices.py`, and regenerating the notices after
-  `meson setup` has extracted the subprojects:
+  `meson-scripts/third-party-notices.py`, and regenerating the notices. So
+  does editing `ACKNOWLEDGEMENTS.md`, which the notices include. `meson setup`
+  extracts only the subprojects that the build uses (a kernel build has no
+  squashfuse or zstd), so extract them all first:
 
   ```bash
+  meson subprojects download
   meson-scripts/third-party-notices.py notices . > THIRD-PARTY-NOTICES
   ```
 

@@ -5,9 +5,11 @@
 """The licence notices of the code from other projects in uenv's binaries.
 
     third-party-notices.py notices ROOT
-        print THIRD-PARTY-NOTICES, from the licence files of the extracted
-        subprojects. Run it after `meson setup`, which extracts them:
+        print THIRD-PARTY-NOTICES, from the licence files of every subproject.
+        `meson setup` extracts only the subprojects that the build uses, so
+        extract them all first:
 
+            meson subprojects download
             meson-scripts/third-party-notices.py notices . > THIRD-PARTY-NOTICES
 
     third-party-notices.py header ROOT BACKEND OUTPUT
@@ -275,6 +277,9 @@ only" is not in builds that use the kernel mount backend.
 
     for c in sorted(COMPONENTS, key=lambda c: c['name'].lower()):
         directory, version = resolve(root, c)
+        if not os.path.isdir(directory):
+            fail(f'{os.path.relpath(directory, root)} has not been extracted: '
+                 'run `meson subprojects download`')
         parts = []
         if c.get('note'):
             parts.append(c['note'] + '\n')

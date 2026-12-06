@@ -4,7 +4,7 @@ Uenv took ideas, protocols and formats from these projects. Unless an entry
 says otherwise, no code from them is in uenv: they are listed here to give
 credit where credit is due. Thank you!
 
-Projects whoes code uenv contains, and their licences, are in
+Projects whose code uenv contains, and their licences, are in
 `THIRD-PARTY-NOTICES`.
 
 - [Charliecloud](https://github.com/hpc/charliecloud) (Apache-2.0): the
