@@ -933,3 +933,27 @@ EOF
     assert_success
     assert_output --partial "config.toml"
 }
+
+@test "licenses prints the licence and the third-party notices" {
+    run uenv licenses
+    assert_success
+    diff <(uenv licenses) <(cat $SRC_PATH/LICENSE $SRC_PATH/THIRD-PARTY-NOTICES)
+}
+
+@test "licenses --summary lists the components of this build" {
+    local backend
+    backend=$(jq -r '.[] | select(.name == "mount_backend") | .value' \
+        $BUILD_PATH/meson-info/intro-buildoptions.json)
+
+    run uenv licenses --summary
+    assert_success
+    assert_line --regexp '^uenv +[0-9][^ ]* +BSD-3-Clause$'
+    assert_line --regexp '^OpenSSL +3\.[0-9.]+ +Apache-2\.0$'
+    if [[ $backend == fuse ]]; then
+        assert_line --regexp '^squashfuse +[0-9.]+ +BSD-2-Clause$'
+        assert_line --regexp '^zstd '
+    else
+        refute_line --regexp '^squashfuse '
+        refute_line --regexp '^zstd '
+    fi
+}

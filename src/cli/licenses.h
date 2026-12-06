@@ -1,0 +1,12 @@
+#pragma once
+
+#include <argparse/argparse.h>
+
+#include "uenv.h"
+
+namespace uenv {
+
+// the `uenv licenses` command
+argparse::command licenses_command(const global_settings& settings);
+
+} // namespace uenv

@@ -212,7 +212,7 @@ changing that code path, check they are actually running rather than skipping.
 
 ### Source Structure
 
-- `src/cli/` - CLI command implementations (add_remove, build, completion, config, copy, delete, find, help, image, inspect, ls, pull, push, repo, run, start, status), the tree of commands they are registered in (`cli.h/cpp`), and tab completion (`complete.h/cpp`, and the shell scripts in `src/cli/completion/`). See "Tab completion" below.
+- `src/cli/` - CLI command implementations (add_remove, build, completion, config, copy, delete, find, help, image, inspect, licenses, ls, pull, push, repo, run, start, status), the tree of commands they are registered in (`cli.h/cpp`), and tab completion (`complete.h/cpp`, and the shell scripts in `src/cli/completion/`). See "Tab completion" below.
 - `src/argparse/` - Command line argument parser used by the CLI and `squashfs-mount`. See "The `argparse` command line parser" below.
 - `src/uenv/` - Core library shared between CLI and Slurm plugin
   - Environment management (`env.h/cpp`, `uenv.h/cpp`)
@@ -728,7 +728,8 @@ Consequences worth knowing:
   `subprojects/openssl.wrap` (verify the hash against the `.sha256` published
   beside the release asset), the `version:` in
   `subprojects/packagefiles/openssl/meson.build`, and the version assertion in
-  `.github/workflows/build_and_test.yml`. Nothing else should need to change.
+  `.github/workflows/build_and_test.yml`, then regenerate `THIRD-PARTY-NOTICES`
+  (see "Licences and borrowed code"). Nothing else should need to change.
 - **Editing `subprojects/packagefiles/openssl/*` has no effect on an already
   extracted subproject** - the packagefiles are copied over the unpacked tarball
   only when it is first extracted. Delete `subprojects/openssl-<version>/` to pick
@@ -753,6 +754,38 @@ v2 malformed") and `test/integration/cli.bats` ("malformed user config").
   extraction.
 - `subprojects/.gitignore` anchors the `tomlplusplus-*` pattern so that the
   diff under `packagefiles/` is tracked.
+
+### Licences and borrowed code
+
+uenv is BSD-3-Clause. The code from other projects in its binaries, and the
+licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
+`share/licenses/uenv`, marked `%license` in the RPM, and compiled into `uenv`
+(`uenv licenses`, `uenv licenses --summary`).
+
+- **Never copy code from an LGPL or GPL project** (bubblewrap, libfuse,
+  util-linux other than the public domain `lib/loopdev.c`, crun, Slurm, ...).
+  Its terms can't be carried by a BSD-3-Clause project. Read such code for
+  ideas only, and write from the specification.
+- **Code adapted from a permissive project** keeps its copyright notice: say
+  so at the top of the file, and add an entry to `ADAPTED` in
+  `meson-scripts/third-party-notices.py`. `src/util/expected.h` (arbor) and
+  `src/uenv/mount_rootless.cpp` (squashfuse) are the examples.
+- **An idea, protocol or format** taken from another project gets a line in
+  `ACKNOWLEDGEMENTS.md`, which carries no licence obligation.
+- **Adding or bumping a dependency** means updating `COMPONENTS` in
+  `meson-scripts/third-party-notices.py`, and regenerating the notices after
+  `meson setup` has extracted the subprojects:
+
+  ```bash
+  meson-scripts/third-party-notices.py notices . > THIRD-PARTY-NOTICES
+  ```
+
+  CI fails if the file is out of date. The `used_in` of each component, and
+  the claim that none of libarchive's files under other licences is linked,
+  were measured with a linker map (`-Wl,-Map`) of a release build of each
+  backend, and with `nm` for the header-only libraries: measure again after a
+  change. The `License:` tag in `packaging/uenv.spec` is the SPDX expression
+  for a kernel build, and must follow.
 
 ## Development Notes
 

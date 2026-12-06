@@ -19,6 +19,7 @@
 #include "help.h"
 #include "image.h"
 #include "inspect.h"
+#include "licenses.h"
 #include "repo.h"
 #include "run.h"
 #include "start.h"
@@ -65,6 +66,7 @@ argparse::program<global_args> make_cli(const global_settings& settings) {
     root.add_subcommand(build_command(settings));
     root.add_subcommand(completion_command(settings));
     root.add_subcommand(config_command(settings));
+    root.add_subcommand(licenses_command(settings));
 
     return argparse::program<global_args>(std::move(root));
 }

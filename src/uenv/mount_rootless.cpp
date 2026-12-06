@@ -1,3 +1,9 @@
+// Parts of this file are adapted from squashfuse
+// (https://github.com/vasi/squashfuse), Copyright (c) 2012 Dave Vasilevsky
+// <dave@vasilevsky.ca>, under the BSD-2-Clause licence in THIRD-PARTY-NOTICES:
+// do_sqfs_ll_mount() and make_fuse_lowlevel_options() from ll_main.c, and
+// sqfs_ll_open_fd(), layer_ll_op_lookup() and layer_ll_op_getattr() from ll.c.
+
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
@@ -471,8 +477,7 @@ util::expected<sqfs_ll*, std::string> sqfs_ll_open_fd(int fd) {
 
 // Mount a squashfs image in the background (forked process), unmount the image
 // when the parent process exits (shell is closed).
-// Adapted from `squashfuse_ll` written by Dave Vasilevsky <dave@vasilevsky.ca>
-// Ref: https://github.com/vasi/squashfuse/blob/master/ll_main.c
+// Adapted from ll_main.c of squashfuse: see the top of this file.
 //
 // `image` is the open image, opened before anything was mounted.
 //

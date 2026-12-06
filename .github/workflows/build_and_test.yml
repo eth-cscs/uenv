@@ -113,8 +113,21 @@ jobs:
           set -euo pipefail
           strings build/uenv | grep -E '^OpenSSL 3\.5\.7 ' \
             || { echo "::error::uenv is not linked against OpenSSL 3.5.7" >&2; exit 1; }
+      - name: verify THIRD-PARTY-NOTICES is up to date
+        # generated from the licence files of the subprojects that meson setup
+        # extracted: see meson-scripts/third-party-notices.py
+        run: |
+          set -euo pipefail
+          python3 meson-scripts/third-party-notices.py notices . > notices.new
+          diff -u THIRD-PARTY-NOTICES notices.new \
+            || { echo "::error::THIRD-PARTY-NOTICES is out of date: run 'meson-scripts/third-party-notices.py notices . > THIRD-PARTY-NOTICES'" >&2; exit 1; }
       - name: Stage
         run: sudo ./meson/meson install -Cbuild --destdir=$PWD/staging --no-rebuild --skip-subprojects
+      - name: verify the licence files are installed
+        run: |
+          for f in LICENSE THIRD-PARTY-NOTICES; do
+            cmp $f staging/usr/local/share/licenses/uenv/$f
+          done
       - name: create mount points for tests
         run: sudo mkdir /user-tools /user-environment
       - name: verify zot is available for registry tests

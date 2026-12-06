@@ -223,6 +223,7 @@ if uenv_cli
             'src/cli/help.cpp',
             'src/cli/image.cpp',
             'src/cli/inspect.cpp',
+            'src/cli/licenses.cpp',
             'src/cli/ls.cpp',
             'src/cli/pull.cpp',
             'src/cli/push.cpp',
@@ -249,8 +250,20 @@ if uenv_cli
             'ZSH': fs.read('src/cli/completion/_uenv'),
         })
 
+    # the licence notices, compiled into uenv for `uenv licenses`. The versions
+    # come from the wraps: bumping one changes THIRD-PARTY-NOTICES, an input,
+    # which CI checks is regenerated.
+    # the python that runs meson: a system python3 can be too old (3.6 on SLES)
+    python = import('python').find_installation()
+    license_notices = custom_target('license_notices',
+        input: ['meson-scripts/third-party-notices.py',
+                'LICENSE', 'THIRD-PARTY-NOTICES'],
+        output: 'license_notices.h',
+        command: [python, '@INPUT0@', 'header', meson.project_source_root(),
+                  get_option('mount_backend'), '@OUTPUT@'])
+
     cli = executable('uenv',
-            sources: cli_src + completion_scripts,
+            sources: cli_src + completion_scripts + license_notices,
             dependencies: [uenv_dep, sqlite3_dep, fmt_dep, spdlog_dep, barkeep_dep],
             c_args: [
               '-DVERSION="@0@"'.format(version),
@@ -263,6 +276,10 @@ if uenv_cli
     install_data('src/cli/completion/_uenv',
                  install_dir: get_option('datadir') / 'zsh' / 'site-functions')
 endif
+
+# the licence of uenv, and of the code from other projects in its binaries
+install_data('LICENSE', 'THIRD-PARTY-NOTICES',
+             install_dir: get_option('datadir') / 'licenses' / 'uenv')
 
 if uenv_slurm_plugin
     slurm_version = get_option('slurm_version')
