@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
 // Tests for the kernel mounting backend's access check.

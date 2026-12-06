@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 """elastic_mock — fake Elastic HTTP endpoint for integration tests.

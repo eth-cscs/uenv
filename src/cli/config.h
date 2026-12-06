@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
 // vim: ts=4 sts=4 sw=4 et

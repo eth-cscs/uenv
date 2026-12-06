@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 # OpenSSL, built by OpenSSL's own Configure + make.

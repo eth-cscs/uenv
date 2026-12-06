@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Check that every source file of uenv has an SPDX-License-Identifier line in
-# its first three lines. Run from the root of the repository.
+# Check that every source file of uenv starts with an SPDX-FileCopyrightText
+# line and an SPDX-License-Identifier line, within its first five lines (after
+# any #! line, and with a second copyright line where code from another
+# project was adapted). Run from the root of the repository.
 #
 # Covered: the files that we wrote and that can hold a comment. Not covered:
 # documentation, data (JSON, test images, module files), the tool
@@ -26,14 +29,19 @@ files=$(git ls-files -- \
 
 missing=0
 for f in $files; do
-    if ! head -n 3 "$f" | grep -q 'SPDX-License-Identifier: '; then
-        echo "$f: no SPDX-License-Identifier line in the first three lines"
-        missing=1
-    fi
+    header=$(head -n 5 "$f")
+    for tag in SPDX-FileCopyrightText SPDX-License-Identifier; do
+        if ! grep -q "$tag: " <<<"$header"; then
+            echo "$f: no $tag line in the first five lines"
+            missing=1
+        fi
+    done
 done
 if ((missing)); then
-    echo "add '// SPDX-License-Identifier: BSD-3-Clause' (or with '#'): see"
-    echo "\"Licences and borrowed code\" in CLAUDE.md"
+    echo "start the file with these lines (with '#' instead of '//' in scripts):"
+    echo "    // SPDX-FileCopyrightText: ETH Zürich"
+    echo "    // SPDX-License-Identifier: BSD-3-Clause"
+    echo "see \"Code Style\" in CLAUDE.md"
     exit 1
 fi
 echo "$(echo "$files" | wc -l) files checked"

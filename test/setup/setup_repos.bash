@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 function setup_repo_apptool() {

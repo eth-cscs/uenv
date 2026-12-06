@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 """registry_ctl — run a throwaway zot registry (a binary, no container) for tests.

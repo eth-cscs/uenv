@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 uenv_version = meson.project_version()

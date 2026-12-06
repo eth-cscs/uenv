@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 name: licence
@@ -13,5 +14,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    - name: Check that every source file has an SPDX-License-Identifier line
+    - name: Check that every source file has its SPDX copyright and licence lines
       run: meson-scripts/check-spdx.sh

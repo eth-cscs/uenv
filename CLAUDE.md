@@ -767,7 +767,8 @@ licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
   Its terms can't be carried by a BSD-3-Clause project. Read such code for
   ideas only, and write from the specification.
 - **Code adapted from a permissive project** keeps its copyright notice: say
-  so at the top of the file, add its licence to the file's SPDX line
+  so at the top of the file, add the holder as an `SPDX-FileCopyrightText`
+  line and the licence to the `SPDX-License-Identifier` line
   (`BSD-3-Clause AND <id>`), and add an entry to `ADAPTED` in
   `meson-scripts/third-party-notices.py`. `src/util/expected.h` (arbor) and
   `src/uenv/mount_rootless.cpp` (squashfuse) are the examples.
@@ -792,17 +793,30 @@ licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
 
 ### Code Style
 
-Every source file starts with an SPDX line, on line 2 after a `#!` line (or
-the `#compdef` line of `_uenv`), followed by a blank line:
+Every source file starts with two SPDX lines, after a `#!` line (or the
+`#compdef` line of `_uenv`), followed by a blank line:
 
 ```cpp
+// SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 ```
 
-with `#` in scripts, meson files, YAML and the spec. A file with code adapted
-from another project adds that licence: `BSD-3-Clause AND BSD-2-Clause` (see
-"Licences and borrowed code"). Copyright is stated once, in `LICENSE`. CI runs
-`meson-scripts/check-spdx.sh`, which lists the files that need the line.
+with `#` in scripts, meson files, YAML and the spec. The copyright line has no
+year, so that it never goes stale; `LICENSE` has the year range.
+
+- A file with code adapted from another project adds the original copyright
+  holder as a second `SPDX-FileCopyrightText` line, and its licence to the
+  licence line, as `src/uenv/mount_rootless.cpp` does (see "Licences and
+  borrowed code").
+- Everyone who has contributed so far works for ETH Zürich, which holds the
+  copyright. A contributor from outside keeps the copyright in their work:
+  they add their own `SPDX-FileCopyrightText` line to each file they change
+  substantially, and do not remove the existing ones.
+- Code written with an AI assistant gets no line of its own: the line names
+  the holder, the person's employer.
+
+CI runs `meson-scripts/check-spdx.sh`, which lists the files that need the
+lines.
 
 Always use braces `{}` on `if`, `for`, `while`, and other control flow statements, even for single-statement bodies.
 

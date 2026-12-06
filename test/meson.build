@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: ETH Zürich
 # SPDX-License-Identifier: BSD-3-Clause
 
 sqlite3 = find_program('sqlite3', required: false)

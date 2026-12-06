@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-FileCopyrightText: 2012 Dave Vasilevsky <dave@vasilevsky.ca>
 // SPDX-License-Identifier: BSD-3-Clause AND BSD-2-Clause
 
 // Parts of this file are adapted from squashfuse
