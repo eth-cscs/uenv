@@ -3,6 +3,7 @@
 
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -26,6 +27,13 @@ namespace {
 // timeout for waiting on a barrier semaphore.
 constexpr std::chrono::seconds barrier_timeout{30};
 
+// How long a follower waits for the leader's verdict. Longer than
+// barrier_timeout, because the leader may itself be waiting out
+// barrier_timeout for another follower first; a leader that dies is noticed
+// much sooner, in steps of verdict_poll.
+constexpr std::chrono::seconds verdict_timeout{2 * barrier_timeout};
+constexpr std::chrono::milliseconds verdict_poll{500};
+
 } // namespace
 
 // The barrier's state: three IPC objects that own themselves (one of them,
@@ -43,14 +51,33 @@ class proc_barrier_impl {
         // finds 0 knows that the leader has failed
         pid_t leader_pid;
         unsigned long long leader_start_time;
+        // the followers that could not join the leader, counted in
+        // signal_done() with std::atomic_ref (shared_mapping holds only
+        // trivial types)
+        int failed_followers;
+        // written by the leader in wait_peers(), before it posts `release`
+        enum class verdict : int { none = 0, go, fail } outcome;
     };
 
     proc_barrier_impl(bool is_leader, int nprocs, named_semaphore bootstrap,
-                      named_semaphore followers,
+                      named_semaphore followers, named_semaphore release,
                       shared_mapping<shared_state> shared)
         : is_leader(is_leader), nprocs(nprocs), holds_setup(is_leader),
           bootstrap(std::move(bootstrap)), followers(std::move(followers)),
-          shared(std::move(shared)) {
+          release(std::move(release)), shared(std::move(shared)) {
+    }
+
+    // Leader only. Tell every follower whether to go on.
+    util::expected<void, std::string> post_verdict(bool go) {
+        owes_verdict = false;
+        shared->outcome =
+            go ? shared_state::verdict::go : shared_state::verdict::fail;
+        for (int i = 0; i < nprocs - 1; ++i) {
+            if (auto r = release.post(); !r) {
+                return r;
+            }
+        }
+        return {};
     }
 
     // Leader only. Wait until every follower has posted `followers`.
@@ -85,17 +112,26 @@ class proc_barrier_impl {
         if (auto r = bootstrap.unlink(); !r) {
             return r;
         }
+        if (auto r = release.unlink(); !r) {
+            return r;
+        }
         return followers.unlink();
     }
 
     bool is_leader;
     int nprocs;
     bool holds_setup;
+    // the leader has released the followers in ready(), and has not yet told
+    // them whether to go on: the destructor tells them not to
+    bool owes_verdict = false;
     named_semaphore bootstrap; // only used during create()
     // Posted by each follower when it has joined, and again when it is done. No
     // follower can post the second time before the leader has waited for all of
     // the first ones, in close_entry().
     named_semaphore followers;
+    // Posted by the leader for every follower, once every follower is done:
+    // the outcome in shared_state says whether they may go on.
+    named_semaphore release;
     shared_mapping<shared_state> shared;
 };
 
@@ -149,6 +185,11 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
     if (!followers) {
         return util::unexpected(followers.error());
     }
+    auto release =
+        named_semaphore::open(fmt::format("/uenv-join_sem_release-{}", tag), 0);
+    if (!release) {
+        return util::unexpected(release.error());
+    }
     if (auto r = bootstrap->wait(barrier_timeout); !r) {
         return util::unexpected(r.error());
     }
@@ -187,6 +228,8 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
             return util::unexpected(locked.error());
         }
         shared->leader_pid = 0;
+        shared->failed_followers = 0;
+        shared->outcome = shared_state::verdict::none;
         if (auto r = bootstrap->post(); !r) {
             return util::unexpected(r.error());
         }
@@ -231,7 +274,7 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
 
     proc_barrier barrier{std::make_unique<proc_barrier_impl>(
         is_leader, nprocs, std::move(*bootstrap), std::move(*followers),
-        std::move(shared))};
+        std::move(*release), std::move(shared))};
     if (is_leader) {
         // on error, the destructor of `barrier` releases the followers
         if (auto r = barrier.impl_->close_entry(); !r) {
@@ -249,13 +292,21 @@ proc_barrier::proc_barrier(proc_barrier&&) noexcept = default;
 proc_barrier& proc_barrier::operator=(proc_barrier&&) noexcept = default;
 
 // A leader that still holds `setup` has failed: release the followers, which
-// find no leader pid. The IPC handles themselves are closed by impl_'s members.
+// find no leader pid. A leader that released them in ready() but never got to
+// wait_peers() tells them not to go on. The IPC handles themselves are closed
+// by impl_'s members.
 proc_barrier::~proc_barrier() {
-    if (!impl_ || !impl_->holds_setup) {
+    if (!impl_) {
         return;
     }
-    if (auto r = impl_->shared->setup.unlock(); !r) {
-        spdlog::warn("barrier: cleanup failed: {}", r.error());
+    if (impl_->holds_setup) {
+        if (auto r = impl_->shared->setup.unlock(); !r) {
+            spdlog::warn("barrier: cleanup failed: {}", r.error());
+        }
+    } else if (impl_->owes_verdict) {
+        if (auto r = impl_->post_verdict(false); !r) {
+            spdlog::warn("barrier: cleanup failed: {}", r.error());
+        }
     }
 }
 
@@ -287,21 +338,64 @@ proc_barrier::ready(std::optional<pid_t> pid) {
         return r;
     }
     impl_->holds_setup = false;
+    impl_->owes_verdict = true;
     return {};
 }
 
-// Leader only. Block until every follower has called signal_done().
+// Leader only. Block until every follower has called signal_done(), then tell
+// them whether every one of them joined.
 util::expected<void, std::string> proc_barrier::wait_peers() {
-    if (auto r = impl_->wait_followers(); !r) {
+    auto done = impl_->wait_followers();
+    const int failed =
+        std::atomic_ref<int>(impl_->shared->failed_followers).load();
+    if (auto r = impl_->post_verdict(done && failed == 0); !r) {
         return r;
+    }
+    if (!done) {
+        return util::unexpected(fmt::format(
+            "proc_barrier: not every one of the {} peers finished joining: {}",
+            impl_->nprocs, done.error()));
+    }
+    if (failed > 0) {
+        return util::unexpected(
+            fmt::format("proc_barrier: {} of the {} peers could not join",
+                        failed, impl_->nprocs));
     }
     spdlog::trace("barrier: all peers done");
     return {};
 }
 
-// Follower only. Signal that this peer is done acting on the leader.
-util::expected<void, std::string> proc_barrier::signal_done() {
-    return impl_->followers.post();
+// Follower only. Tell the leader that this peer is done acting on it, and
+// whether that worked, then wait for the leader to say whether every peer did.
+util::expected<void, std::string> proc_barrier::signal_done(bool joined) {
+    if (!joined) {
+        std::atomic_ref<int>(impl_->shared->failed_followers).fetch_add(1);
+    }
+    if (auto r = impl_->followers.post(); !r) {
+        return r;
+    }
+
+    // Wait in short steps, so that a leader that dies before it gives the
+    // verdict is noticed at once rather than after verdict_timeout.
+    const pid_t leader = impl_->shared->leader_pid;
+    const auto leader_start = impl_->shared->leader_start_time;
+    const auto deadline = std::chrono::steady_clock::now() + verdict_timeout;
+    while (!impl_->release.wait(verdict_poll)) {
+        auto start = process_start_time(leader);
+        if (!start || *start != leader_start) {
+            return util::unexpected(
+                "proc_barrier: the leader ended before every peer had joined");
+        }
+        if (std::chrono::steady_clock::now() > deadline) {
+            return util::unexpected(
+                "proc_barrier: timed out waiting for the leader");
+        }
+    }
+    if (impl_->shared->outcome != shared_state::verdict::go) {
+        return util::unexpected(
+            "proc_barrier: another peer could not join the leader");
+    }
+    return {};
 }
 
 } // namespace util

@@ -1117,7 +1117,9 @@ mount_and_join_ns(const std::string& tag, int ntasks,
         }
 
         // wait until every other local task has finished joining our
-        // namespaces -- only then is it safe to change our dumpable state.
+        // namespaces -- only then is it safe to change our dumpable state --
+        // and tell them whether all of them did: either every task goes on,
+        // or none does.
         if (auto r = barrier->wait_peers(); !r) {
             return r;
         }
@@ -1137,13 +1139,15 @@ mount_and_join_ns(const std::string& tag, int ntasks,
         auto r = util::join_namespaces(barrier->leader_pid(),
                                        barrier->leader_start_time());
 
-        // signal the leader regardless of outcome, so it isn't left waiting
-        // out the full barrier timeout for a peer that will never succeed.
-        if (auto sr = barrier->signal_done(); !sr) {
-            spdlog::warn("barrier signal_done failed: {}", sr.error());
-        }
+        // Tell the leader whether the join worked, whatever happened, so that
+        // it isn't left waiting out the barrier timeout. Then wait for its
+        // verdict: no peer goes on unless every one of them joined.
+        auto verdict = barrier->signal_done(r.has_value());
         if (!r) {
             return r;
+        }
+        if (!verdict) {
+            return verdict;
         }
 
         // restore the working directory inside the joined namespace. Not
