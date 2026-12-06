@@ -3,7 +3,6 @@
 #include <sys/types.h>
 
 #include <string>
-#include <vector>
 
 #include <util/expected.h>
 
@@ -16,20 +15,14 @@ namespace util {
 // no earlier than "now".
 util::expected<unsigned long long, std::string> process_start_time(pid_t pid);
 
-// Enter the namespace ns (e.g. "user", "mnt") of the process pid, via
-// setns(2). expected_start_time (from process_start_time(), captured by the
-// caller before pid was published to us) is re-checked against pid's current
-// start time after opening the namespace file but before joining it, so that
-// a pid recycled onto an unrelated process between publication and this call
-// is detected and refused rather than silently joined.
+// Join the user and mount namespaces of the process pid, which must be the
+// process that started at start_time (see process_start_time()). A process
+// that has exited, or a pid that now belongs to another process, is refused.
+//
+// The caller must be single-threaded: the kernel refuses to move a
+// multithreaded process into another user namespace. No descriptor is left
+// open.
 util::expected<void, std::string>
-namespace_join(pid_t pid, const std::string& ns,
-               unsigned long long expected_start_time);
-
-// Enter each of ns_names of the process pid, in the order given. See
-// namespace_join() for expected_start_time.
-util::expected<void, std::string>
-namespaces_join(pid_t pid, const std::vector<std::string>& ns_names,
-                unsigned long long expected_start_time);
+join_namespaces(pid_t pid, unsigned long long start_time);
 
 } // namespace util

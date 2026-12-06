@@ -153,10 +153,10 @@ void remove_names(const std::string& tag) {
 
 // wait_peers() lets the leader safely do something (like
 // prctl(PR_SET_DUMPABLE, 0)) that would break the other tasks' access to its
-// /proc/<pid>/ns/* only *after* every other task has finished using them.
+// namespaces only *after* every other task has finished using them.
 // This test checks that happens-before relationship directly, without
-// touching real namespaces (namespaces_join()/setns() needs privileges this
-// test environment may not have).
+// touching real namespaces (join_namespaces() needs user namespaces, which
+// this test environment may not allow).
 TEST_CASE("barrier orders leader after all followers", "[proc_barrier]") {
     const int ntasks = 4;
     REQUIRE(ntasks <= max_tasks);

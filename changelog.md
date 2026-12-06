@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- #212 [fix] `fuse` with `--join`, the command of every rank but the leader inherited two open descriptors of the namespaces of the leader
 - #211 [fix] a path with a `:` or `,` (for example the target of a symlink) was written into `UENV_MOUNT_LIST` as it is, and read back as other mounts; such paths are now refused
 - #210 [fix] `fuse` a second `--join` in the same job step failed when one rank was slower than the others; `--join` also failed when a mount hid `/dev/shm`
 - #209 [fix] `fuse` the output of a command started with `--join` can be captured with `$(...)`: the mount daemons no longer hold it open
