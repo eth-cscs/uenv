@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
 
 major="$1"
 minor="$2"

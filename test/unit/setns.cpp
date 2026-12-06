@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <dirent.h>
 #include <sched.h>
 #include <sys/stat.h>

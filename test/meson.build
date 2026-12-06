@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 sqlite3 = find_program('sqlite3', required: false)
 if not sqlite3.found()
     error('sqlite3 must be installed to set up the test framework')

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
 
 # Build RPMs for all supported OS and Slurm version combinations.
 # Slurm versions are read from packaging/slurm-versions.

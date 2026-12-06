@@ -1,10 +1,13 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 Name:           uenv
 Version:        UENV_VERSION
 Release:        UENV_RELEASE
 Summary:        UENV cli and Slurm spank plugin.
 Prefix:         /usr
 
-License:        BSD3
+License:        BSD-3-Clause AND Apache-2.0 AND BSD-2-Clause AND MIT AND curl AND Zlib AND blessing
 URL:            https://github.com/eth-cscs/uenv
 Source0:        %{name}-%{version}.tar.gz
 
@@ -30,7 +33,8 @@ mkdir -p /etc/plugstack.conf.d
 echo "$REQ" > "$CNF"
 
 %files
-%license LICENSE
+%license %{_datadir}/licenses/%{name}/LICENSE
+%license %{_datadir}/licenses/%{name}/THIRD-PARTY-NOTICES
 %{_libdir}/libslurm-uenv-mount.so
 %{_bindir}/uenv
 %{_bindir}/squashfs-mount

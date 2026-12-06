@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
 // Tests for the kernel mounting backend's access check.
 //
 // open_images() is what decides whether the calling user may read a squashfs

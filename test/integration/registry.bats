@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 # CLI tests that drive `uenv push`/`pull` against a throwaway zot registry (a
 # binary, no container). A listing_mock stands in for the CSCS listing service.
 # The suite self-skips when no zot binary is available.

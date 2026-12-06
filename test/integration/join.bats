@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 function setup() {
     set -u
     export CLUSTER_NAME=arapiles
@@ -33,7 +36,7 @@ function teardown() {
     # the barrier deliberately abandons its IPC objects when a rendezvous
     # fails, so tests that fail one must clean up after themselves
     srun --oversubscribe -N1 -n1 bash -c \
-        'rm -f /dev/shm/uenv-run* /dev/shm/sem.uenv-run*' >/dev/null 2>&1 || true
+        'rm -f /dev/shm/uenv-join* /dev/shm/sem.uenv-join*' >/dev/null 2>&1 || true
 }
 
 # $TMP/leader-exit.sh: the leader returns at once, and every other rank uses the
@@ -104,7 +107,7 @@ EOF
     # is derived from SLURM_JOBID/SLURM_STEPID, so it is plantable.
     local tag=jointest$$
     $SRUN -n1 bash -c \
-        "f=/dev/shm/uenv-run_shm-squashfs-mount-\$SLURM_JOBID-$tag; : > \$f; chmod 600 \$f"
+        "f=/dev/shm/uenv-join_shm-squashfs-mount-\$SLURM_JOBID-$tag; : > \$f; chmod 600 \$f"
 
     run $SRUN -n2 bash -c \
         "export SLURM_STEPID=$tag; exec uenv run --join $IMG -- true"
@@ -244,7 +247,7 @@ EOF
     assert_success
     [ "$(echo "$output" | grep -c '^DONE')" -eq 32 ]
 
-    run $SRUN -n1 bash -c 'ls /dev/shm/*uenv-run* 2>/dev/null || echo NO_IPC'
+    run $SRUN -n1 bash -c 'ls /dev/shm/*uenv-join* 2>/dev/null || echo NO_IPC'
     assert_output --partial "NO_IPC"
 }
 
@@ -253,7 +256,7 @@ EOF
     assert_success
     [ "$(echo "$output" | grep -c '^DONE')" -eq 2 ]
 
-    run $SRUN -n1 bash -c 'ls /dev/shm/*uenv-run* 2>/dev/null || echo NO_IPC'
+    run $SRUN -n1 bash -c 'ls /dev/shm/*uenv-join* 2>/dev/null || echo NO_IPC'
     assert_output --partial "NO_IPC"
 }
 
@@ -266,7 +269,7 @@ EOF
     assert_success
 
     run $SRUN -n1 bash -c \
-        'pgrep -x squashfs-mount || echo NO_DAEMONS; ls /dev/shm/uenv-run* 2>/dev/null || echo NO_IPC'
+        'pgrep -x squashfs-mount || echo NO_DAEMONS; ls /dev/shm/uenv-join* 2>/dev/null || echo NO_IPC'
     assert_success
     assert_output --partial "NO_DAEMONS"
     assert_output --partial "NO_IPC"

@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- #213 [fix] the licences of the libraries linked into uenv were not shipped with it: they are now in `THIRD-PARTY-NOTICES`, which is installed in `share/licenses/uenv` and printed by `uenv licenses`
 - #212 [fix] `fuse` with `--join`, the command of every rank but the leader inherited two open descriptors of the namespaces of the leader
 - #211 [fix] a path with a `:` or `,` (for example the target of a symlink) was written into `UENV_MOUNT_LIST` as it is, and read back as other mounts; such paths are now refused
 - #210 [fix] `fuse` a second `--join` in the same job step failed when one rank was slower than the others; `--join` also failed when a mount hid `/dev/shm`

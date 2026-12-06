@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 # Set up the external slurm dependency: slurm_dep
 #
 # To build a Slurm plugin we only require the following headers:

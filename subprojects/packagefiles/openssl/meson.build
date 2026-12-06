@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 # OpenSSL, built by OpenSSL's own Configure + make.
 #
 # Upstream ships no meson build, and wrapdb's port is frozen at 3.0.8 (see the

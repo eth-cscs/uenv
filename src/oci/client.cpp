@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <chrono>
 #include <cstddef>
 #include <filesystem>

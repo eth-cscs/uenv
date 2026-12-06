@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <catch2/catch_all.hpp>
 
 #include <fmt/format.h>

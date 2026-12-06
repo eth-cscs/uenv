@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 # bash completion for uenv
 #
 # uenv completes its own command lines: this script passes the words on the

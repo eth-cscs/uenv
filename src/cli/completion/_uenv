@@ -1,4 +1,6 @@
 #compdef uenv
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
 
 # zsh completion for uenv
 #

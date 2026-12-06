@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
 
 # check that exactly one argument is passed
 if [ "$#" -ne 1 ]; then

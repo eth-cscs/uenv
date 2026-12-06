@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <fcntl.h>
 #include <semaphore.h>
 #include <signal.h>
@@ -97,9 +100,9 @@ bool sem_exists(const std::string& name) {
 
 // true if any of the IPC objects of the barrier `tag` has a name
 bool names_exist(const std::string& tag) {
-    return sem_exists(fmt::format("/uenv-run_sem-{}", tag)) ||
-           sem_exists(fmt::format("/uenv-run_sem_ready-{}", tag)) ||
-           shm_exists(fmt::format("/uenv-run_shm-{}", tag));
+    return sem_exists(fmt::format("/uenv-join_sem-{}", tag)) ||
+           sem_exists(fmt::format("/uenv-join_sem_ready-{}", tag)) ||
+           shm_exists(fmt::format("/uenv-join_shm-{}", tag));
 }
 
 void kill_and_reap(pid_t pid) {
@@ -123,8 +126,8 @@ void kill_leader_holding_lock(const std::string& tag, int nprocs) {
     }
     // The leader has the lock when it posts `bootstrap`, which has the value 0
     // while the leader is being elected.
-    const auto sem_name = fmt::format("/uenv-run_sem-{}", tag);
-    const auto shm_name = fmt::format("/uenv-run_shm-{}", tag);
+    const auto sem_name = fmt::format("/uenv-join_sem-{}", tag);
+    const auto shm_name = fmt::format("/uenv-join_shm-{}", tag);
     bool elected = false;
     for (int i = 0; i < 500 && !elected; ++i) {
         sleep_ms(10);
@@ -144,9 +147,9 @@ void kill_leader_holding_lock(const std::string& tag, int nprocs) {
 
 // remove the names that a failed barrier leaves behind
 void remove_names(const std::string& tag) {
-    sem_unlink(fmt::format("/uenv-run_sem-{}", tag).c_str());
-    sem_unlink(fmt::format("/uenv-run_sem_ready-{}", tag).c_str());
-    shm_unlink(fmt::format("/uenv-run_shm-{}", tag).c_str());
+    sem_unlink(fmt::format("/uenv-join_sem-{}", tag).c_str());
+    sem_unlink(fmt::format("/uenv-join_sem_ready-{}", tag).c_str());
+    shm_unlink(fmt::format("/uenv-join_shm-{}", tag).c_str());
 }
 
 } // namespace
@@ -424,8 +427,8 @@ TEST_CASE("barrier tag can be used again", "[proc_barrier]") {
 // exists to enforce.
 TEST_CASE("barrier rejects a non-positive nprocs", "[proc_barrier]") {
     const auto tag = fmt::format("unittest-nprocs-{}", getpid());
-    const auto sem_name = fmt::format("/uenv-run_sem-{}", tag);
-    const auto shm_name = fmt::format("/uenv-run_shm-{}", tag);
+    const auto sem_name = fmt::format("/uenv-join_sem-{}", tag);
+    const auto shm_name = fmt::format("/uenv-join_shm-{}", tag);
 
     REQUIRE(!util::proc_barrier::create(tag, 0));
     REQUIRE(!util::proc_barrier::create(tag, -1));

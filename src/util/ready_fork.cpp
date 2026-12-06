@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include <cerrno>
 #include <cstring>
 #include <sys/prctl.h>
@@ -66,11 +69,13 @@ pid_t ready_fork::fork() {
 }
 
 expected<void, std::string> ready_fork::notify_ready() {
-    char buf[32];
-    memset(buf, 'x', sizeof(buf));
-    // AppImage seems to do something more advanced:
-    // https://github.com/AppImage/AppImageKit/blob/master/src/runtime.c#L138
-    ssize_t n = ::write(write_fd_, buf, sizeof(buf));
+    // one byte is the signal: end of file without it means that the child
+    // exited before it was ready
+    const char ready = 1;
+    ssize_t n;
+    do {
+        n = ::write(write_fd_, &ready, 1);
+    } while (n < 0 && errno == EINTR);
     (void)::close(write_fd_);
     write_fd_ = -1;
     if (n < 0) {
@@ -80,10 +85,10 @@ expected<void, std::string> ready_fork::notify_ready() {
 }
 
 expected<void, std::string> ready_fork::wait_ready() {
-    char buf[256];
-    int res;
+    char ready;
+    ssize_t res;
     do {
-        res = ::read(read_fd_, buf, sizeof(buf));
+        res = ::read(read_fd_, &ready, 1);
     } while (res < 0 && errno == EINTR);
     (void)::close(read_fd_);
     read_fd_ = -1;

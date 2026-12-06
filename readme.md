@@ -226,3 +226,15 @@ This avoids running any of the scripts called in the main build as root.
 **NOTE**: the slurm integration tests require configuring Slurm to use the plugin, which requires root permissions.
 For this reason, they can't be tested on Alps vClusters.
 
+
+## Licence
+
+uenv is distributed under the BSD 3-Clause licence in [LICENSE](LICENSE).
+Its binaries contain code from other projects, under their own licences:
+[THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) lists each one with the full text
+of its licence. `uenv licenses` prints the same text, and `uenv licenses
+--summary` lists the components of a build and their licences. Both files are
+installed in `share/licenses/uenv`.
+
+The projects whose ideas uenv uses are credited in
+[ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md).

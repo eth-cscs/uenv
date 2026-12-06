@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 # squashfuse, built as a native compile-time meson static library.
 #
 # squashfuse is autotools upstream, but - unlike OpenSSL, whose generated

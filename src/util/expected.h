@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: ETH Zürich and Forschungszentrum Jülich GmbH
+// SPDX-License-Identifier: BSD-3-Clause
+
 #pragma once
 
 // clang-format off

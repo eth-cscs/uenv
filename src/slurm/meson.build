@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 conf_data = configuration_data()
 configure_file(input : 'config.hpp.in',
                output : 'config.hpp',

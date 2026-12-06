@@ -212,7 +212,7 @@ changing that code path, check they are actually running rather than skipping.
 
 ### Source Structure
 
-- `src/cli/` - CLI command implementations (add_remove, build, completion, config, copy, delete, find, help, image, inspect, ls, pull, push, repo, run, start, status), the tree of commands they are registered in (`cli.h/cpp`), and tab completion (`complete.h/cpp`, and the shell scripts in `src/cli/completion/`). See "Tab completion" below.
+- `src/cli/` - CLI command implementations (add_remove, build, completion, config, copy, delete, find, help, image, inspect, licenses, ls, pull, push, repo, run, start, status), the tree of commands they are registered in (`cli.h/cpp`), and tab completion (`complete.h/cpp`, and the shell scripts in `src/cli/completion/`). See "Tab completion" below.
 - `src/argparse/` - Command line argument parser used by the CLI and `squashfs-mount`. See "The `argparse` command line parser" below.
 - `src/uenv/` - Core library shared between CLI and Slurm plugin
   - Environment management (`env.h/cpp`, `uenv.h/cpp`)
@@ -728,7 +728,8 @@ Consequences worth knowing:
   `subprojects/openssl.wrap` (verify the hash against the `.sha256` published
   beside the release asset), the `version:` in
   `subprojects/packagefiles/openssl/meson.build`, and the version assertion in
-  `.github/workflows/build_and_test.yml`. Nothing else should need to change.
+  `.github/workflows/build_and_test.yml`, then regenerate `THIRD-PARTY-NOTICES`
+  (see "Licences and borrowed code"). Nothing else should need to change.
 - **Editing `subprojects/packagefiles/openssl/*` has no effect on an already
   extracted subproject** - the packagefiles are copied over the unpacked tarball
   only when it is first extracted. Delete `subprojects/openssl-<version>/` to pick
@@ -754,9 +755,71 @@ v2 malformed") and `test/integration/cli.bats` ("malformed user config").
 - `subprojects/.gitignore` anchors the `tomlplusplus-*` pattern so that the
   diff under `packagefiles/` is tracked.
 
+### Licences and borrowed code
+
+uenv is BSD-3-Clause. The code from other projects in its binaries, and the
+licence of each, is listed in `THIRD-PARTY-NOTICES`, which is installed in
+`share/licenses/uenv`, marked `%license` in the RPM, and compiled into `uenv`
+(`uenv licenses`, `uenv licenses --summary`).
+
+- **Never copy code from an LGPL or GPL project** (bubblewrap, libfuse,
+  util-linux other than the public domain `lib/loopdev.c`, crun, Slurm, ...).
+  Its terms can't be carried by a BSD-3-Clause project. Read such code for
+  ideas only, and write from the specification.
+- **Code adapted from a permissive project** keeps its copyright notice: say
+  so at the top of the file, add the holder as an `SPDX-FileCopyrightText`
+  line and the licence to the `SPDX-License-Identifier` line
+  (`BSD-3-Clause AND <id>`), and add an entry to `ADAPTED` in
+  `meson-scripts/third-party-notices.py`. `src/util/expected.h` (arbor) and
+  `src/uenv/mount_rootless.cpp` (squashfuse) are the examples.
+- **An idea, protocol or format** taken from another project gets a line in
+  `ACKNOWLEDGEMENTS.md`, which carries no licence obligation.
+- **Adding or bumping a dependency** means updating `COMPONENTS` in
+  `meson-scripts/third-party-notices.py`, and regenerating the notices. So
+  does editing `ACKNOWLEDGEMENTS.md`, which the notices include. `meson setup`
+  extracts only the subprojects that the build uses (a kernel build has no
+  squashfuse or zstd), so extract them all first:
+
+  ```bash
+  meson subprojects download
+  meson-scripts/third-party-notices.py notices . > THIRD-PARTY-NOTICES
+  ```
+
+  CI fails if the file is out of date. The `used_in` of each component, and
+  the claim that none of libarchive's files under other licences is linked,
+  were measured with a linker map (`-Wl,-Map`) of a release build of each
+  backend, and with `nm` for the header-only libraries: measure again after a
+  change. The `License:` tag in `packaging/uenv.spec` is the SPDX expression
+  for a kernel build, and must follow.
+
 ## Development Notes
 
 ### Code Style
+
+Every source file starts with two SPDX lines, after a `#!` line (or the
+`#compdef` line of `_uenv`), followed by a blank line:
+
+```cpp
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+```
+
+with `#` in scripts, meson files, YAML and the spec. The copyright line has no
+year, so that it never goes stale; `LICENSE` has the year range.
+
+- A file with code adapted from another project adds the original copyright
+  holder as a second `SPDX-FileCopyrightText` line, and its licence to the
+  licence line, as `src/uenv/mount_rootless.cpp` does (see "Licences and
+  borrowed code").
+- Everyone who has contributed so far works for ETH Zürich, which holds the
+  copyright. A contributor from outside keeps the copyright in their work:
+  they add their own `SPDX-FileCopyrightText` line to each file they change
+  substantially, and do not remove the existing ones.
+- Code written with an AI assistant gets no line of its own: the line names
+  the holder, the person's employer.
+
+CI runs `meson-scripts/check-spdx.sh`, which lists the files that need the
+lines.
 
 Always use braces `{}` on `if`, `for`, `while`, and other control flow statements, even for single-statement bodies.
 

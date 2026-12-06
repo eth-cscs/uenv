@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
 """listing_mock — fake uenv listing service for integration tests.
 
 Stands in for https://uenv-list.svc.cscs.ch/list so `uenv pull`/`push`/`copy`/
