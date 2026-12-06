@@ -6,6 +6,7 @@
 #include <exception>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -222,36 +223,46 @@ util::expected<void, std::string>
 run_as_user(const user_ids& user, const std::function<void()>& work) {
     std::optional<std::string> error;
 
-    std::thread worker{[&]() noexcept {
-        // Credentials cannot be changed without privilege. Rather than run the
-        // work with the wrong identity, require that the process already has
-        // the one that was asked for.
-        if (geteuid() != 0) {
-            if (getuid() != user.id.uid || getgid() != user.id.gid) {
-                error = fmt::format(
-                    "unable to assume uid {} gid {}: not privileged, and the "
-                    "process is uid {} gid {}",
-                    user.id.uid, user.id.gid, getuid(), getgid());
+    // Creating the thread fails when the user, or the node, is out of
+    // processes or memory. That is an error to report, not an exception to let
+    // escape: nothing catches it in the setuid helper.
+    std::thread worker;
+    try {
+        worker = std::thread{[&]() noexcept {
+            // Credentials cannot be changed without privilege. Rather than run
+            // the work with the wrong identity, require that the process
+            // already has the one that was asked for.
+            if (geteuid() != 0) {
+                if (getuid() != user.id.uid || getgid() != user.id.gid) {
+                    error = fmt::format(
+                        "unable to assume uid {} gid {}: not privileged, and "
+                        "the process is uid {} gid {}",
+                        user.id.uid, user.id.gid, getuid(), getgid());
+                    return;
+                }
+                spdlog::debug("run_as_user: already running as uid {}",
+                              user.id.uid);
+            } else if (auto r = assume(user); !r) {
+                error = r.error();
                 return;
             }
-            spdlog::debug("run_as_user: already running as uid {}",
-                          user.id.uid);
-        } else if (auto r = assume(user); !r) {
-            error = r.error();
-            return;
-        }
 
-        // Nothing may escape into the calling process: this thread runs inside
-        // slurmstepd, where an exception crossing back out would terminate a
-        // root daemon.
-        try {
-            work();
-        } catch (const std::exception& e) {
-            error = fmt::format("unhandled exception: {}", e.what());
-        } catch (...) {
-            error = "unhandled exception";
-        }
-    }};
+            // Nothing may escape into the calling process: this thread runs
+            // inside slurmstepd, where an exception crossing back out would
+            // terminate a root daemon.
+            try {
+                work();
+            } catch (const std::exception& e) {
+                error = fmt::format("unhandled exception: {}", e.what());
+            } catch (...) {
+                error = "unhandled exception";
+            }
+        }};
+    } catch (const std::system_error& e) {
+        return util::unexpected(
+            fmt::format("unable to start a thread to act as uid {}: {}",
+                        user.id.uid, e.what()));
+    }
     worker.join();
 
     if (error) {
