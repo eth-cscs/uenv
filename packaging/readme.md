@@ -7,11 +7,10 @@ The binary rpm for uenv is built in a docker container using the same opensuse/l
 ```bash
 # build the base containers
 
-podman build -f ./dockerfiles/sles15.5 . -t uenv-sles15.5
 podman build -f ./dockerfiles/sles15.6 . -t uenv-sles15.6
 
 # build the rpm
-podman run -v $(pwd):/work:rw -w /work -it uenv-rpmbuild-15.5:latest sh -c 'CXX=g++-12 CC=gcc-12 ./build.sh --ref=main --slurm-version=25.05.2'
+podman run -v $(pwd):/work:rw -w /work -it uenv-rpmbuild-15.6:latest sh -c 'CXX=g++-12 CC=gcc-12 ./build.sh --ref=main --slurm-version=25.05.2'
 ```
 
 After a successful build the `uenv-<version>-<slurm_version>.<uarch>.rpm` will be copied to the current directory. 

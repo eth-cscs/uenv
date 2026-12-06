@@ -173,7 +173,7 @@ sudo meson install --destdir=$STAGE --no-rebuild --skip-subprojects
 ```
 ## Deployment
 
-RPMs for SLES 15.5, 15.6 and 15.7 are built automatically by GitHub Actions and attached to each release.
+RPMs for SLES 15.6 and 15.7 are built automatically by GitHub Actions and attached to each release.
 Builds are produced for all Slurm versions listed in `packaging/slurm-versions` and for both x86_64 and aarch64.
 
 ### Cutting a release
