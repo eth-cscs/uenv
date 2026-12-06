@@ -25,14 +25,12 @@ namespace util {
 
 namespace {
 
-// timeout for waiting on a barrier semaphore.
-constexpr std::chrono::seconds barrier_timeout{30};
-
-// How long a follower waits for the leader's verdict. The leader gives the
-// verdict at most barrier_timeout after ready(), and a follower starts to wait
-// after ready(), so no follower gives up while the leader can still say go.
-// A leader that dies is noticed much sooner, in steps of verdict_poll.
-constexpr std::chrono::seconds verdict_timeout{2 * barrier_timeout};
+// A follower waits for the leader's verdict for twice the barrier's timeout.
+// The leader gives the verdict at most one timeout after ready(), and a
+// follower starts to wait after ready(), so no follower gives up while the
+// leader can still say go. A leader that dies is noticed much sooner, in
+// steps of verdict_poll.
+constexpr int verdict_timeouts = 2;
 constexpr std::chrono::milliseconds verdict_poll{500};
 
 } // namespace
@@ -60,10 +58,13 @@ class proc_barrier_impl {
         enum class verdict : int { none = 0, go, fail } outcome;
     };
 
-    proc_barrier_impl(bool is_leader, int nprocs, named_semaphore bootstrap,
-                      named_semaphore followers, named_semaphore release,
+    proc_barrier_impl(bool is_leader, int nprocs,
+                      std::chrono::milliseconds barrier_timeout,
+                      named_semaphore bootstrap, named_semaphore followers,
+                      named_semaphore release,
                       shared_mapping<shared_state> shared)
-        : is_leader(is_leader), nprocs(nprocs), holds_setup(is_leader),
+        : is_leader(is_leader), nprocs(nprocs),
+          barrier_timeout(barrier_timeout), holds_setup(is_leader),
           bootstrap(std::move(bootstrap)), followers(std::move(followers)),
           release(std::move(release)), shared(std::move(shared)) {
     }
@@ -131,6 +132,8 @@ class proc_barrier_impl {
 
     bool is_leader;
     int nprocs;
+    // bounds every wait; see proc_barrier::create()
+    std::chrono::milliseconds barrier_timeout;
     bool holds_setup;
     // the leader has released the followers in ready(), and has not yet told
     // them whether to go on: the destructor tells them not to
@@ -173,8 +176,9 @@ std::string fail_after_owner_death(robust_mutex& setup) {
 } // namespace
 
 // Enter the coordinated section and elect the leader.
-util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
-                                                               int nprocs) {
+util::expected<proc_barrier, std::string>
+proc_barrier::create(std::string tag, int nprocs,
+                     std::chrono::milliseconds barrier_timeout) {
     if (nprocs < 1) {
         return util::unexpected(
             fmt::format("proc_barrier: nprocs must be >= 1, got {}", nprocs));
@@ -284,8 +288,8 @@ util::expected<proc_barrier, std::string> proc_barrier::create(std::string tag,
     }
 
     proc_barrier barrier{std::make_unique<proc_barrier_impl>(
-        is_leader, nprocs, std::move(*bootstrap), std::move(*followers),
-        std::move(*release), std::move(shared))};
+        is_leader, nprocs, barrier_timeout, std::move(*bootstrap),
+        std::move(*followers), std::move(*release), std::move(shared))};
     if (is_leader) {
         // on error, the destructor of `barrier` releases the followers
         if (auto r = barrier.impl_->close_entry(); !r) {
@@ -357,9 +361,9 @@ proc_barrier::ready(std::optional<pid_t> pid) {
 // them whether every one of them joined.
 util::expected<void, std::string> proc_barrier::wait_peers() {
     // One deadline for all of them, so that the verdict comes well before any
-    // follower stops waiting for it (verdict_timeout).
+    // follower stops waiting for it (verdict_timeouts).
     auto done = impl_->wait_followers(std::chrono::steady_clock::now() +
-                                      barrier_timeout);
+                                      impl_->barrier_timeout);
     const int failed =
         std::atomic_ref<int>(impl_->shared->failed_followers).load();
     if (auto r = impl_->post_verdict(done && failed == 0); !r) {
@@ -390,10 +394,11 @@ util::expected<void, std::string> proc_barrier::signal_done(bool joined) {
     }
 
     // Wait in short steps, so that a leader that dies before it gives the
-    // verdict is noticed at once rather than after verdict_timeout.
+    // verdict is noticed at once rather than at the deadline.
     const pid_t leader = impl_->shared->leader_pid;
     const auto leader_start = impl_->shared->leader_start_time;
-    const auto deadline = std::chrono::steady_clock::now() + verdict_timeout;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          verdict_timeouts * impl_->barrier_timeout;
     while (!impl_->release.wait(verdict_poll)) {
         auto start = process_start_time(leader);
         if (!start || start.value() != leader_start) {

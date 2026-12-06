@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -546,12 +547,16 @@ struct outcomes {
     std::atomic<int> followers_failed;
 };
 
+// The barrier's timeout in these tests: the failures below are only noticed
+// when it runs out.
+constexpr std::chrono::seconds short_timeout{2};
+
 enum class failure {
     follower_dies,
     follower_can_not_join,
     leader_dies,
-    // the followers report one after another, each well within
-    // barrier_timeout of the one before, but the last one after it
+    // the followers report one after another, each well within the
+    // timeout of the one before, but the last one after it
     followers_late
 };
 
@@ -564,7 +569,7 @@ outcomes* run_with_failure(const std::string& tag, failure how) {
                                           MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     REQUIRE(o != MAP_FAILED);
     run_tasks(4, [&](int) {
-        auto barrier = util::proc_barrier::create(tag, 4);
+        auto barrier = util::proc_barrier::create(tag, 4, short_timeout);
         if (!barrier) {
             _exit(1);
         }
@@ -584,7 +589,7 @@ outcomes* run_with_failure(const std::string& tag, failure how) {
             return;
         }
         if (how == failure::followers_late) {
-            sleep_ms(17000 * o->victims++);
+            sleep_ms(1200 * o->victims++);
         } else if (how != failure::leader_dies && o->victims++ == 0) {
             if (how == failure::follower_dies) {
                 // joined the barrier, then killed before signal_done()
@@ -654,9 +659,9 @@ TEST_CASE("barrier: a leader that dies after ready fails every follower",
     REQUIRE(!names_exist(tag));
 }
 
-// The leader waits for the followers for barrier_timeout in all, not for each
-// of them, so that it gives its verdict before any follower stops waiting for
-// it. Followers that report 0, 17 and 34 s after ready() fail every peer.
+// The leader waits for the followers for the timeout in all, not for each of
+// them, so that it gives its verdict before any follower stops waiting for it.
+// Followers that report 0, 1.2 and 2.4 s after ready() fail every peer.
 TEST_CASE("barrier: followers that report too late in all fail every peer",
           "[proc_barrier]") {
     const auto tag = fmt::format("unittest-followers-late-{}", getpid());

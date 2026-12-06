@@ -5,6 +5,7 @@
 
 #include <sys/types.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -64,8 +65,14 @@ class proc_barrier {
     // error if it fails before that. `tag` must be unique
     // to the group; `nprocs` is the number of peers that will join this barrier
     // and must be >= 1, or this returns an error.
-    static util::expected<proc_barrier, std::string> create(std::string tag,
-                                                            int nprocs);
+    //
+    // `timeout` bounds every wait in the barrier: for a peer to join, and for
+    // every follower to report in wait_peers(). A follower waits twice as long
+    // for the leader's verdict.
+    static constexpr std::chrono::seconds default_timeout{30};
+    static util::expected<proc_barrier, std::string>
+    create(std::string tag, int nprocs,
+           std::chrono::milliseconds timeout = default_timeout);
 
     // A leader that did not call ready(), or for which ready() failed, releases
     // the followers here with an error.
