@@ -23,8 +23,9 @@ concept trivial = std::is_trivial_v<T>;
 // A POSIX shared memory object holding a single T, mapped into this process.
 //
 // Closing and unlinking are separate operations: every peer closes its own
-// mapping when the object is destroyed, but only the last peer out should
-// unlink the name, so unlink() is explicit rather than automatic.
+// mapping when the object is destroyed, but only one peer should unlink the
+// name, once every peer has opened it, so unlink() is explicit rather than
+// automatic.
 template <trivial T> class shared_mapping {
   public:
     shared_mapping() = default;

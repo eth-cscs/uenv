@@ -1154,20 +1154,7 @@ mount_and_join_ns(const std::string& tag, int ntasks,
     }
 
     // drop capabilities for every process
-    if (auto r = lock_down(dumps_allowed); !r) {
-        return r;
-    }
-
-    // treated as fatal: barrier teardown (sem_unlink/shm_unlink) failing
-    // means the IPC objects backing this barrier were not cleaned up. If this
-    // turns out to be noisy in practice (e.g. spurious races on teardown),
-    // it may be safe to downgrade to a warning.
-    if (auto r = barrier->end(); !r) {
-        return util::unexpected(
-            fmt::format("barrier teardown failed: {}", r.error()));
-    }
-
-    return {};
+    return lock_down(dumps_allowed);
 }
 } // namespace rootless
 } // namespace uenv

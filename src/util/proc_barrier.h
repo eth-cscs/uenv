@@ -16,7 +16,7 @@ class proc_barrier_impl;
 
 // A rendezvous for a group of unrelated processes that independently reach
 // the same point: exactly one is elected leader and performs some setup
-// while the rest wait, and the last one out releases the shared resources.
+// while the rest wait.
 //
 // The barrier knows nothing about what the setup is. The leader publishes a
 // single pid -- its own, or any other it chooses -- and that pid's start
@@ -26,6 +26,13 @@ class proc_barrier_impl;
 // barrier. The POSIX semaphores and shared memory the barrier is built from
 // are named after the tag, so it must be unique to the group (a job and step
 // id, for example).
+//
+// No peer leaves the barrier before every peer has joined it and the leader has
+// removed the names. So the same group can use a tag again, for a barrier that
+// comes after this one: a peer that is fast can't find the objects of the
+// barrier that its slower peers are still in. After a barrier that failed
+// because a peer never joined, or because the leader was killed, the names stay
+// and every later barrier with the same tag fails.
 //
 // Move-only: obtain one from create() and pass it around by reference.
 //
@@ -41,17 +48,23 @@ class proc_barrier_impl;
 //         ... act on barrier->leader_pid() ...
 //         barrier->signal_done()
 //     }
-//     barrier->end()              all peers; last one unlinks the IPC objects
 class proc_barrier {
   public:
     // All peers. Elects the leader: on return exactly one peer has
-    // is_leader() set. Followers stay blocked here until the leader calls
-    // ready(). `tag` must be unique to the group; `nprocs` is the number of
-    // peers that will join this barrier and must be >= 1, or this returns an
-    // error.
+    // is_leader() set.
+    //
+    // The leader stays blocked here until every peer has joined, and then
+    // removes the names of the IPC objects: do this before anything that can
+    // hide /dev/shm. If a peer does not join in time, all of them get an error.
+    // Followers stay blocked here until the leader calls ready(), and get an
+    // error if it fails before that. `tag` must be unique
+    // to the group; `nprocs` is the number of peers that will join this barrier
+    // and must be >= 1, or this returns an error.
     static util::expected<proc_barrier, std::string> create(std::string tag,
                                                             int nprocs);
 
+    // A leader that did not call ready(), or for which ready() failed, releases
+    // the followers here with an error.
     ~proc_barrier();
     proc_barrier(proc_barrier&&) noexcept;
     proc_barrier& operator=(proc_barrier&&) noexcept;
@@ -86,12 +99,6 @@ class proc_barrier {
 
     // Follower only. Signal that this peer is done acting on the leader.
     util::expected<void, std::string> signal_done();
-
-    // Called by every peer (leader and followers) once fully done with the
-    // barrier. Decrements the shared peer counter; whichever call brings it to
-    // 0 unlinks the IPC objects. Idempotent, and also performed on
-    // destruction, where any error can only be logged.
-    util::expected<void, std::string> end();
 
   private:
     explicit proc_barrier(std::unique_ptr<proc_barrier_impl> impl);

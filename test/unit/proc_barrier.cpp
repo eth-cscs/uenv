@@ -6,6 +6,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -78,40 +79,74 @@ template <typename Body> void run_tasks(int ntasks, Body&& body) {
     }
 }
 
-// fork a peer that becomes the leader of `tag`/`nprocs`, hand off to the
-// caller once it is confirmed to be holding the barrier's setup lock (i.e.
-// has not called ready()), then SIGKILL it -- a faithful simulation of an
-// OOM-kill or a Slurm time-limit kill, since the process never runs any
-// cleanup code of its own.
-void kill_leader_holding_lock(const std::string& tag, int nprocs) {
-    int pipefd[2];
-    REQUIRE(pipe(pipefd) == 0);
-
-    pid_t pid = fork();
-    REQUIRE(pid >= 0);
-    if (pid == 0) {
-        close(pipefd[0]);
-        auto barrier = util::proc_barrier::create(tag, nprocs);
-        if (!barrier || !barrier->is_leader()) {
-            _exit(1);
-        }
-        char c = 'x';
-        if (write(pipefd[1], &c, 1) != 1) {
-            _exit(2);
-        }
-        pause(); // wait to be killed; no ready(), so the lock stays held
-        _exit(3);
+bool shm_exists(const std::string& name) {
+    const int fd = shm_open(name.c_str(), O_RDWR, 0);
+    if (fd >= 0) {
+        close(fd);
     }
-    close(pipefd[1]);
-    char c = 0;
-    REQUIRE(read(pipefd[0], &c, 1) == 1);
-    close(pipefd[0]);
+    return fd >= 0;
+}
 
+bool sem_exists(const std::string& name) {
+    sem_t* s = sem_open(name.c_str(), 0);
+    if (s != SEM_FAILED) {
+        sem_close(s);
+    }
+    return s != SEM_FAILED;
+}
+
+// true if any of the IPC objects of the barrier `tag` has a name
+bool names_exist(const std::string& tag) {
+    return sem_exists(fmt::format("/uenv-run_sem-{}", tag)) ||
+           sem_exists(fmt::format("/uenv-run_sem_ready-{}", tag)) ||
+           shm_exists(fmt::format("/uenv-run_shm-{}", tag));
+}
+
+void kill_and_reap(pid_t pid) {
     REQUIRE(kill(pid, SIGKILL) == 0);
     int status = 0;
     REQUIRE(waitpid(pid, &status, 0) == pid);
     REQUIRE(WIFSIGNALED(status));
     REQUIRE(WTERMSIG(status) == SIGKILL);
+}
+
+// fork a peer that becomes the leader of `tag`/`nprocs`, and SIGKILL it while
+// it waits in create() for the other peers, holding the barrier's setup lock --
+// a faithful simulation of an OOM-kill or a Slurm time-limit kill, since the
+// process never runs any cleanup code of its own.
+void kill_leader_holding_lock(const std::string& tag, int nprocs) {
+    pid_t pid = fork();
+    REQUIRE(pid >= 0);
+    if (pid == 0) {
+        auto barrier = util::proc_barrier::create(tag, nprocs);
+        _exit(1); // not reached: the other peers never join
+    }
+    // The leader has the lock when it posts `bootstrap`, which has the value 0
+    // while the leader is being elected.
+    const auto sem_name = fmt::format("/uenv-run_sem-{}", tag);
+    const auto shm_name = fmt::format("/uenv-run_shm-{}", tag);
+    bool elected = false;
+    for (int i = 0; i < 500 && !elected; ++i) {
+        sleep_ms(10);
+        if (!shm_exists(shm_name)) {
+            continue;
+        }
+        sem_t* s = sem_open(sem_name.c_str(), 0);
+        REQUIRE(s != SEM_FAILED);
+        int value = 0;
+        REQUIRE(sem_getvalue(s, &value) == 0);
+        sem_close(s);
+        elected = value == 1;
+    }
+    REQUIRE(elected);
+    kill_and_reap(pid);
+}
+
+// remove the names that a failed barrier leaves behind
+void remove_names(const std::string& tag) {
+    sem_unlink(fmt::format("/uenv-run_sem-{}", tag).c_str());
+    sem_unlink(fmt::format("/uenv-run_sem_ready-{}", tag).c_str());
+    shm_unlink(fmt::format("/uenv-run_shm-{}", tag).c_str());
 }
 
 } // namespace
@@ -157,10 +192,6 @@ TEST_CASE("barrier orders leader after all followers", "[proc_barrier]") {
             if (auto rr = barrier->signal_done(); !rr) {
                 _exit(4);
             }
-        }
-
-        if (auto rr = barrier->end(); !rr) {
-            _exit(5);
         }
     });
 
@@ -233,10 +264,6 @@ TEST_CASE("barrier publishes an explicit pid", "[proc_barrier]") {
                 _exit(4);
             }
         }
-
-        if (auto rr = barrier->end(); !rr) {
-            _exit(5);
-        }
     });
 
     auto expected_start_time = util::process_start_time(published);
@@ -278,80 +305,116 @@ TEST_CASE("barrier ready fails for a pid that does not exist",
     REQUIRE_FALSE(barrier->ready(dead));
 }
 
-// a barrier that goes out of scope without end() having been called must
-// still leave the IPC objects unlinked -- that is what stops an error path
-// between create() and end() from leaking a semaphore or shm segment onto the
-// node.
-TEST_CASE("barrier destructor releases the IPC objects", "[proc_barrier]") {
-    const auto tag = fmt::format("unittest-dtor-{}", getpid());
-    const auto sem_name = fmt::format("/uenv-run_sem-{}", tag);
-    const auto sem_done_name = fmt::format("/uenv-run_sem_ready-{}", tag);
-    const auto shm_name = fmt::format("/uenv-run_shm-{}", tag);
+// The names are gone as soon as every peer has joined, before any of them can
+// leave: an error after that leaks nothing onto the node.
+TEST_CASE("barrier removes the names of the IPC objects", "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-names-{}", getpid());
 
-    {
-        // a single peer, so this process is the leader and the same process
-        // takes the count to zero.
-        auto barrier = util::proc_barrier::create(tag, 1);
-        REQUIRE(barrier);
-        REQUIRE(barrier->is_leader());
-        REQUIRE(barrier->ready());
-
-        // the objects exist while the barrier is alive.
-        sem_t* s = sem_open(sem_name.c_str(), 0);
-        REQUIRE(s != SEM_FAILED);
-        sem_close(s);
-
-        // ... and no end() call here: the destructor has to do it.
-    }
-
-    REQUIRE(sem_open(sem_name.c_str(), 0) == SEM_FAILED);
-    REQUIRE(errno == ENOENT);
-    REQUIRE(sem_open(sem_done_name.c_str(), 0) == SEM_FAILED);
-    REQUIRE(errno == ENOENT);
-    REQUIRE(shm_open(shm_name.c_str(), O_RDWR, 0) == -1);
-    REQUIRE(errno == ENOENT);
+    run_tasks(3, [&](int i) {
+        sleep_ms(20 * i);
+        auto barrier = util::proc_barrier::create(tag, 3);
+        if (!barrier || names_exist(tag)) {
+            _exit(1);
+        }
+        if (barrier->is_leader()) {
+            if (!barrier->ready() || !barrier->wait_peers()) {
+                _exit(2);
+            }
+        } else if (!barrier->signal_done()) {
+            _exit(3);
+        }
+    });
+    REQUIRE(!names_exist(tag));
 }
 
-// the leader comes out of create() still holding the barrier lock, and only
-// releases it in ready(). A leader that fails before then -- a mount error,
-// say -- must still be able to tear the barrier down rather than waiting out
-// the full timeout on a lock it owns itself.
-TEST_CASE("barrier cleans up when the leader never calls ready",
+// A leader that fails before ready() -- a mount error, say -- releases the
+// followers with an error, and the tag can be used again.
+TEST_CASE("barrier fails for every peer when the leader never calls ready",
           "[proc_barrier]") {
     const auto tag = fmt::format("unittest-noready-{}", getpid());
-    const auto sem_name = fmt::format("/uenv-run_sem-{}", tag);
-    const auto shm_name = fmt::format("/uenv-run_shm-{}", tag);
 
     struct timespec before{};
     struct timespec after{};
     clock_gettime(CLOCK_MONOTONIC, &before);
-    {
-        auto barrier = util::proc_barrier::create(tag, 1);
-        REQUIRE(barrier);
-        REQUIRE(barrier->is_leader());
-        // no ready(), no end(): straight out of scope.
-    }
+    run_tasks(4, [&](int) {
+        {
+            auto barrier = util::proc_barrier::create(tag, 4);
+            // only the leader gets a barrier, and it goes out of scope here
+            if (barrier && !barrier->is_leader()) {
+                _exit(1);
+            }
+        }
+        auto again = util::proc_barrier::create(tag, 4);
+        if (!again) {
+            _exit(2);
+        }
+        if (again->is_leader()) {
+            if (!again->ready() || !again->wait_peers()) {
+                _exit(3);
+            }
+        } else if (!again->signal_done()) {
+            _exit(4);
+        }
+    });
     clock_gettime(CLOCK_MONOTONIC, &after);
 
     // must not have waited out the 30s barrier timeout.
     REQUIRE(after.tv_sec - before.tv_sec < 5);
-
-    REQUIRE(sem_open(sem_name.c_str(), 0) == SEM_FAILED);
-    REQUIRE(errno == ENOENT);
-    REQUIRE(shm_open(shm_name.c_str(), O_RDWR, 0) == -1);
-    REQUIRE(errno == ENOENT);
+    REQUIRE(!names_exist(tag));
 }
 
-// end() is idempotent: calling it explicitly and then letting the destructor
-// run must not decrement the peer count twice or double-unlink.
-TEST_CASE("barrier end is idempotent", "[proc_barrier]") {
-    const auto tag = fmt::format("unittest-end-{}", getpid());
+// A group can use its tag for one barrier after the other: a job step that runs
+// squashfs-mount --join several times does. A fast peer must not get into the
+// barrier that a slow one is still in, or has not joined yet.
+TEST_CASE("barrier tag can be used again", "[proc_barrier]") {
+    const int ntasks = 4;
+    const int rounds = 20;
+    const auto tag = fmt::format("unittest-again-{}", getpid());
+    // the number of leaders, and of peers that joined, in each round
+    struct counts {
+        std::atomic<int> leaders[rounds];
+        std::atomic<int> joined[rounds];
+    };
+    auto* c = static_cast<counts*>(mmap(nullptr, sizeof(counts),
+                                        PROT_READ | PROT_WRITE,
+                                        MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    REQUIRE(c != MAP_FAILED);
 
-    auto barrier = util::proc_barrier::create(tag, 1);
-    REQUIRE(barrier);
-    REQUIRE(barrier->ready());
-    REQUIRE(barrier->end());
-    REQUIRE(barrier->end());
+    run_tasks(ntasks, [&](int i) {
+        for (int round = 0; round < rounds; ++round) {
+            // another peer is late to join, and another one late to leave, in
+            // every round
+            if (round % ntasks == i) {
+                sleep_ms(20);
+            }
+            c->joined[round]++;
+            auto barrier = util::proc_barrier::create(tag, ntasks);
+            if (!barrier) {
+                _exit(1);
+            }
+            // nobody gets here before everybody has joined this round
+            if (c->joined[round] != ntasks) {
+                _exit(2);
+            }
+            if (barrier->is_leader()) {
+                c->leaders[round]++;
+                if (!barrier->ready() || !barrier->wait_peers()) {
+                    _exit(3);
+                }
+            } else if (!barrier->signal_done()) {
+                _exit(4);
+            }
+            if ((round + 1) % ntasks == i) {
+                sleep_ms(20);
+            }
+        }
+    });
+
+    for (int round = 0; round < rounds; ++round) {
+        REQUIRE(c->leaders[round] == 1);
+    }
+    REQUIRE(!names_exist(tag));
+    munmap(c, sizeof(counts));
 }
 
 // nprocs <= 0 must be rejected up front. Left unchecked, it would make
@@ -372,6 +435,47 @@ TEST_CASE("barrier rejects a non-positive nprocs", "[proc_barrier]") {
     REQUIRE(errno == ENOENT);
     REQUIRE(shm_open(shm_name.c_str(), O_RDWR, 0) == -1);
     REQUIRE(errno == ENOENT);
+}
+
+// A leader that is SIGKILLed after every peer has joined, while it mounts for
+// example: the followers are told, and nothing is left behind.
+TEST_CASE("barrier reports a leader killed after every peer has joined",
+          "[proc_barrier]") {
+    const auto tag = fmt::format("unittest-ownerdead-late-{}", getpid());
+
+    struct timespec before{};
+    struct timespec after{};
+    clock_gettime(CLOCK_MONOTONIC, &before);
+    std::vector<pid_t> peers;
+    for (int i = 0; i < 3; ++i) {
+        const pid_t pid = fork();
+        REQUIRE(pid >= 0);
+        if (pid == 0) {
+            auto barrier = util::proc_barrier::create(tag, 3);
+            if (!barrier) {
+                _exit(0);
+            }
+            if (barrier->is_leader()) {
+                kill(getpid(), SIGKILL);
+            }
+            _exit(1);
+        }
+        peers.push_back(pid);
+    }
+    int killed = 0;
+    for (const pid_t pid : peers) {
+        int status = 0;
+        REQUIRE(waitpid(pid, &status, 0) == pid);
+        if (WIFSIGNALED(status)) {
+            ++killed;
+        } else {
+            REQUIRE(WEXITSTATUS(status) == 0);
+        }
+    }
+    clock_gettime(CLOCK_MONOTONIC, &after);
+    REQUIRE(killed == 1);
+    REQUIRE(after.tv_sec - before.tv_sec < 5);
+    REQUIRE(!names_exist(tag));
 }
 
 // The core crash-safety property: a leader SIGKILLed while holding the
@@ -398,9 +502,10 @@ TEST_CASE("barrier reports a leader killed while holding the lock",
     // a later attempt on the same tag also fails cleanly, rather than racing
     // to become a bogus new leader for state nobody finished writing (the
     // IPC objects are deliberately left in place rather than unlinked here
-    // -- see dead_leader_cleanup() -- since a peer that hasn't looked them
+    // -- see fail_after_owner_death() -- since a peer that hasn't looked them
     // up yet could otherwise win that race).
     REQUIRE_FALSE(util::proc_barrier::create(tag, 2));
+    remove_names(tag);
 }
 
 // Only one peer ever observes EOWNERDEAD; check that every *other* peer
@@ -418,4 +523,5 @@ TEST_CASE("barrier: every peer fails cleanly after the leader dies, not "
         auto barrier = util::proc_barrier::create(tag, 3);
         _exit(barrier ? 1 : 0);
     });
+    remove_names(tag);
 }
