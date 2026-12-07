@@ -97,6 +97,25 @@ util::expected<void, std::string> become_root();
 /// groups are already the caller's own.
 util::expected<void, std::string> drop_privileges(ids target);
 
+//
+// what stops a setuid-root program from having root
+//
+
+/// Whether the calling process is in the initial user namespace. In any other,
+/// the setuid bit of a root-owned program has no effect, because root of the
+/// initial namespace is not mapped. Reads /proc/self/uid_map; when it can't be
+/// opened, the answer is true, and the syscalls that need root decide.
+bool in_initial_user_namespace();
+
+/// Whether no_new_privs is set for the calling thread. A setuid bit then has no
+/// effect on what it execs.
+bool no_new_privs();
+
+/// Whether `capability` (CAP_SYS_ADMIN, for example) is in the capability
+/// bounding set of the calling thread. A process can't have a capability that
+/// is not, not even as root: a container can remove capabilities this way.
+bool in_capability_bounding_set(int capability);
+
 /// Run `work` on a dedicated thread that has irreversibly assumed `user`.
 ///
 /// This exists so that a privileged, multi-threaded process can do something

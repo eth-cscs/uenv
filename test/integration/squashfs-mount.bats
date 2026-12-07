@@ -605,6 +605,71 @@ $my_gid"
 }
 
 #
+# when the setuid bit has no effect, the error names the cause
+#
+
+function require_setuid() {
+    if [[ ! -u $(command -v squashfs-mount) ]]; then
+        skip "squashfs-mount is not installed setuid"
+    fi
+}
+
+@test "squashfs-mount in the command of squashfs-mount names no_new_privs" {
+    require_setuid
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+
+    run squashfs-mount --sqfs=$SQFS:/user-environment -- \
+        squashfs-mount --sqfs=$SQFS:/user-environment -- true
+    assert_failure
+    assert_output --partial "no_new_privs is set for this process"
+}
+
+@test "squashfs-mount in a user namespace names it" {
+    require_setuid
+    unshare -r true 2> /dev/null || skip "unprivileged user namespaces are not available"
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+
+    # the caller is root in the namespace
+    run unshare -r squashfs-mount --sqfs=$SQFS:/user-environment -- true
+    assert_failure
+    assert_output --partial "squashfs-mount is running in a user namespace"
+
+    # the caller is not mapped in the namespace
+    run unshare -U squashfs-mount --sqfs=$SQFS:/user-environment -- true
+    assert_failure
+    assert_output --partial "squashfs-mount is running in a user namespace"
+}
+
+@test "squashfs-mount without a capability that it needs names it" {
+    require_setuid
+    sudo -n true 2> /dev/null || skip "passwordless sudo is not available"
+    command -v setpriv > /dev/null || skip "setpriv is not available"
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+
+    # as the caller, with a bounding set that a container could have
+    as_caller=(sudo -n setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups)
+    for cap in sys_admin setuid setgid; do
+        run "${as_caller[@]}" --bounding-set=-$cap -- \
+            $(command -v squashfs-mount) --sqfs=$SQFS:/user-environment -- true
+        assert_failure
+        assert_output --partial "squashfs-mount needs CAP_${cap^^}, which is not in the capability bounding set"
+    done
+}
+
+@test "a squashfs-mount that is not setuid root names its mode" {
+    if squashfs-mount --help | grep -q -- --bind-mount; then
+        skip "the fuse backend is not setuid"
+    fi
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+    cp $(command -v squashfs-mount) $TMP/squashfs-mount
+    chmod 0755 $TMP/squashfs-mount
+
+    run $TMP/squashfs-mount --sqfs=$SQFS:/user-environment -- true
+    assert_failure
+    assert_output --partial "squashfs-mount is not installed setuid root (mode 4755, owned by root): it has mode 0755 and is owned by uid $(id -u)"
+}
+
+#
 # --bind-mount and --tmpfs
 #
 # Both flags exist only in the fuse/rootless backend: the kernel backend's
