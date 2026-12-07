@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "util/expected.h"
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -42,27 +43,42 @@ struct squashfs_mount_args {
 // an exit can give up root.
 std::optional<util::ids> caller_ids;
 
+// Give up root for good, as the exec path does. The result of the drop is not
+// checked, as this is only called on the way out, where there is nothing left
+// to protect.
+void drop_to_caller() {
+    if (caller_ids) {
+        [[maybe_unused]] auto r = util::drop_privileges(caller_ids.value());
+    }
+}
+
 // Exit without exec'ing a command.
 //
 // The only exits that do not exec are --version and errors, and both are
 // reached with root still available from the saved set-user-id. Give it up
 // exactly as the exec path does, so that the process ends as an ordinary one
 // of the caller: a sanitizer build runs its leak check at exit, and the
-// check can only attach to such a process. The result of the drop is not
-// checked, as there is nothing left to protect on the way out.
+// check can only attach to such a process.
 [[noreturn]] void exit_as_caller(int code) {
-    if (caller_ids) {
-        [[maybe_unused]] auto r = util::drop_privileges(caller_ids.value());
-    }
+    drop_to_caller();
     exit(code);
 }
 
-// print a formtted error message and exit with return code 1
+// Print a formatted error message and exit with return code 1.
+//
+// The message is written as the caller, and with fwrite, which reports an
+// error instead of throwing one as fmt::print does. A write to stderr fails
+// when the caller closed it: glibc then points descriptor 2 of a setuid
+// program at /dev/null, opened for reading only. It blocks while a pipe is
+// full, and a process that the caller can't signal must not be left waiting.
 template <typename... T>
-void error_and_exit(fmt::format_string<T...> fmt, T&&... args) {
-    fmt::print(stderr, "{}: {}\n", ::color::red("error"),
-               fmt::vformat(fmt, fmt::make_format_args(args...)));
-    exit_as_caller(1);
+[[noreturn]] void error_and_exit(fmt::format_string<T...> fmt, T&&... args) {
+    const auto message =
+        fmt::format("{}: {}\n", ::color::red("error"),
+                    fmt::vformat(fmt, fmt::make_format_args(args...)));
+    drop_to_caller();
+    std::fwrite(message.data(), 1, message.size(), stderr);
+    exit(1);
 }
 
 } // namespace

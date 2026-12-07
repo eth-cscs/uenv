@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "util/expected.h"
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,11 +41,17 @@ struct squashfs_mount_args {
 
 } // namespace
 
-// print a formtted error message and exit with return code 1
+// Print a formatted error message and exit with return code 1.
+//
+// The message is written with fwrite, which reports an error instead of
+// throwing one as fmt::print does: the write fails when the caller closed
+// stderr.
 template <typename... T>
-void error_and_exit(fmt::format_string<T...> fmt, T&&... args) {
-    fmt::print(stderr, "{}: {}\n", ::color::red("error"),
-               fmt::vformat(fmt, fmt::make_format_args(args...)));
+[[noreturn]] void error_and_exit(fmt::format_string<T...> fmt, T&&... args) {
+    const auto message =
+        fmt::format("{}: {}\n", ::color::red("error"),
+                    fmt::vformat(fmt, fmt::make_format_args(args...)));
+    std::fwrite(message.data(), 1, message.size(), stderr);
     exit(1);
 }
 

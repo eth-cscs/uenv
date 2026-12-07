@@ -444,6 +444,24 @@ script ran"
     assert_output --partial "101 mounts were requested: the maximum is 100"
 }
 
+@test "an error is reported with exit 1 when stderr is closed" {
+    # Every write to a closed stderr fails: for the setuid build, glibc points
+    # descriptor 2 at /dev/null, opened for reading only. The error must still
+    # end squashfs-mount with exit 1, not abort it (exit 134).
+    SQFS=$SQFS_LIB/apptool/standalone/tool.squashfs
+
+    # before anything is mounted
+    run bash -c 'exec 2>&-; exec squashfs-mount --sqfs="$0" -- true' \
+        "$TMP/missing.squashfs:/user-environment"
+    assert_failure 1
+
+    # while mounting, which the setuid build does as root: a mount point that
+    # is not in the image below it
+    run bash -c 'exec 2>&-; exec squashfs-mount --sqfs="$0" -- true' \
+        "$SQFS:/user-environment,$SQFS:/user-environment/missing"
+    assert_failure 1
+}
+
 @test "recursive mount" {
     SQFS_PATH=$SQFS_LIB/apptool/standalone
     SQFS=$SQFS_PATH/tool.squashfs
