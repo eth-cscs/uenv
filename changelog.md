@@ -2,9 +2,10 @@
 
 ## 10.3.0
 
-- #217 [fix] `kernel` when the setuid bit of `squashfs-mount` had no effect (in the command of `squashfs-mount` or `uenv run`, in a user namespace, on a `nosuid` file system) or a capability that it needs was missing, the error said that it was not installed setuid root, or named a syscall that failed; it now names the cause
-- #215 [fix] `kernel` the setuid `squashfs-mount` aborted (exit 134, `terminate called ... std::system_error`) when it could not start a thread, for example at the process limit of the user; it now reports the error
-- #214 [fix] `fuse` with `--join`, a rank killed while it joined the leader made the leader fail after 30 s while the other ranks ran, and a rank that could not join let the others run; now no rank on that node runs
+- #217 [fix] `kernel` clear error messages when the setuid bit of `squashfs-mount` had no effect
+- #216 [fix] `squashfs-mount` aborted (exit 134) instead of exiting with 1 when it had an error to report and stderr was closed
+- #215 [fix] `kernel` the setuid `squashfs-mount` now prints clear errors when a user thread can't start
+- #214 [fix] `fuse` with `--join`, ensure no ranks run when a rank is killed while joining the leader
 - #213 [fix] the licences of the libraries linked into uenv were not shipped with it: they are now in `THIRD-PARTY-NOTICES`, which is installed in `share/licenses/uenv` and printed by `uenv licenses`
 - #212 [fix] `fuse` with `--join`, the command of every rank but the leader inherited two open descriptors of the namespaces of the leader
 - #211 [fix] a path with a `:` or `,` (for example the target of a symlink) was written into `UENV_MOUNT_LIST` as it is, and read back as other mounts; such paths are now refused
