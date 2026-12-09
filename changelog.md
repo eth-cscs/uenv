@@ -2,6 +2,7 @@
 
 ## 10.3.0
 
+- #218 [fix] `squashfs-mount` lock down the overlayfs features that a stack of images supports
 - #217 [fix] `kernel` clear error messages when the setuid bit of `squashfs-mount` had no effect
 - #216 [fix] `squashfs-mount` aborted (exit 134) instead of exiting with 1 when it had an error to report and stderr was closed
 - #215 [fix] `kernel` the setuid `squashfs-mount` now prints clear errors when a user thread can't start
