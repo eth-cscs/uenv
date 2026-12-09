@@ -616,6 +616,12 @@ mount_stack(const std::filesystem::path& destination, int mount_point,
         lowerdir = lowerdir.empty() ? layer : layer + ":" + lowerdir;
     }
 
+    // overlayfs reads its markers from extended attributes of the files in the
+    // layers. With userxattr these are the user.overlay.* attributes, which
+    // can be read without privilege, so that both backends see the same
+    // markers. The default, trusted.overlay.*, can only be read by the kernel
+    // backend, which mounts as root.
+    //
     // An image can have the extended attributes with which overlayfs marks a
     // directory as a renamed one, or a file as meta data without content. A
     // layer is an image that a user built, not the upper layer of another
@@ -623,8 +629,8 @@ mount_stack(const std::filesystem::path& destination, int mount_point,
     //
     // mount(2) takes up to a page of options. fsconfig would limit lowerdir to
     // 255 characters.
-    const auto options =
-        fmt::format("redirect_dir=nofollow,metacopy=off,lowerdir={}", lowerdir);
+    const auto options = fmt::format(
+        "userxattr,redirect_dir=nofollow,metacopy=off,lowerdir={}", lowerdir);
     if (::mkdirat(staging->get(), "overlay", 0700) != 0) {
         return error("mkdir");
     }

@@ -380,6 +380,31 @@ There is no runtime switch between them.
   `0600` file through the overlay: no uid but the caller's is mapped in the
   namespace.
 
+  **What an image in a stack can take away from the images below it** is the
+  same on both backends, and is what the layers of an OCI image can do:
+
+  - delete a name, with a character device that has the device number 0:0 and
+    that name (an overlayfs whiteout, `.wh.<name>` in an OCI layer);
+  - replace a directory instead of adding to it, with the attribute
+    `user.overlay.opaque=y` on the directory (`.wh..wh..opq` in an OCI layer).
+
+  No other overlayfs marker is supported, and `image_stack` in
+  `src/uenv/mount.h` says so. The overlay is mounted with `userxattr`, so that
+  overlayfs reads its markers from `user.overlay.*`. The default,
+  `trusted.overlay.*`, can only be read by the kernel backend, which mounts as
+  root: without the option the two backends show different files for the same
+  images. Do not remove it, and do not turn on `redirect_dir` or `metacopy`: a
+  redirect reads from the images below without their permission checks. The
+  attribute form of a whiteout (`user.overlay.whiteout`) needs Linux 6.7, so
+  what it does depends on the system, and nothing may rely on it. overlayfs
+  does not read the `.wh.` files of an OCI layer: whatever turns a layer into
+  an image has to convert them.
+
+  The images for the tests of this are made by `setup_layers()` in
+  `test/setup/setup_repos.bash` when the test data is generated, not in the
+  tests, so that no test is skipped where `mksquashfs` is missing or older
+  than 4.6 (the first version that can add an attribute with `-p`).
+
   Both backends describe what to mount the same way. The parsers
   (`parse_mount_request()` in `src/uenv/parse.h`) turn the command line or
   `UENV_MOUNT_LIST` into a `mount_request`: paths as written, nothing
