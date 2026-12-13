@@ -23,6 +23,7 @@ test_generated_data = custom_target (
     'test-generated-data',
     output: 'data',
     command: [setup_path + '/setup', test_data_install_path],
+    depend_files: files('setup/setup', 'setup/setup_repos.bash'),
     build_by_default: true,
     install: false,
 )

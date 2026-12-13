@@ -314,20 +314,116 @@ tool"
     refute_output --partial "command ran"
 }
 
-# An image can have the attribute with which overlayfs marks a renamed
-# directory. It is not followed: the directory does not show what is at the old
-# name in the image below.
-@test "shared mount point does not follow overlayfs redirects" {
-    command -v mksquashfs > /dev/null || skip "mksquashfs is not available"
-    mkdir -p $TMP/below/old $TMP/above/new
-    touch $TMP/below/old/file-below $TMP/above/new/file-above
-    mksquashfs $TMP/below $TMP/below.squashfs -all-root -quiet -no-progress > /dev/null
-    mksquashfs $TMP/above $TMP/above.squashfs -all-root -quiet -no-progress \
-        -p 'new x trusted.overlay.redirect=/old' > /dev/null
+#
+# what an image in a stack takes away from the images below it
+#
+# The images are created with the test data (setup_layers in
+# test/setup/setup_repos.bash). base.squashfs is at the bottom of every stack.
+# The tests are the same for both backends, which have to agree.
+#
 
-    run squashfs-mount --sqfs=$TMP/below.squashfs:/user-environment,$TMP/above.squashfs:/user-environment -- ls /user-environment/old /user-environment/new
-    assert_output --partial "file-below"
-    assert_equal "$(grep -c file-below <<< "$output")" 1
+# A character device with the device number 0:0 deletes its name: a file, a
+# file in a directory, and a directory with what is in it.
+@test "shared mount point: an image deletes names of the images below it" {
+    LAYERS=$SQFS_LIB/layers
+    mkdir -p $TMP/stack
+    SQFS_MOUNTS=$LAYERS/base.squashfs:$TMP/stack,$LAYERS/delete.squashfs:$TMP/stack
+
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c "cd $TMP/stack && find . -mindepth 1 | LC_ALL=C sort"
+    assert_success
+    assert_output "./added
+./dir
+./dir/keep
+./keep
+./replaced
+./replaced/old"
+
+    # a deleted name is not found by a lookup either
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c \
+        "cd $TMP/stack && ls -d gone dir/gone removed removed/file; cat keep dir/keep added"
+    assert_success
+    refute_line --regexp "^(gone|dir/gone|removed|removed/file)$"
+    assert_line --index 4 "base"
+    assert_line --index 5 "base"
+    assert_line --index 6 "delete"
+}
+
+# a name that one image deletes can be in an image above that one
+@test "shared mount point: a deleted name can be added again" {
+    LAYERS=$SQFS_LIB/layers
+    mkdir -p $TMP/stack
+    SQFS_MOUNTS=$LAYERS/base.squashfs:$TMP/stack,$LAYERS/delete.squashfs:$TMP/stack,$LAYERS/restore.squashfs:$TMP/stack
+
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c "cd $TMP/stack && find . -mindepth 1 | LC_ALL=C sort && cat gone"
+    assert_success
+    assert_output "./added
+./dir
+./dir/keep
+./gone
+./keep
+./removed
+./removed/again
+./replaced
+./replaced/old
+restore"
+}
+
+# The attribute user.overlay.opaque=y on a directory: the directory has what
+# is in this image, and nothing of the images below it.
+@test "shared mount point: an image replaces a directory of the images below it" {
+    LAYERS=$SQFS_LIB/layers
+    mkdir -p $TMP/stack
+    SQFS_MOUNTS=$LAYERS/base.squashfs:$TMP/stack,$LAYERS/opaque.squashfs:$TMP/stack
+
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c \
+        "cd $TMP/stack && ls replaced && cat replaced/new keep && ls replaced/old"
+    assert_failure
+    assert_line --index 0 "new"
+    assert_line --index 1 "opaque"
+    assert_line --index 2 "base"
+    assert_line --index 3 --partial "No such file or directory"
+
+    # under the image that replaces the directory, it changes nothing
+    SQFS_MOUNTS=$LAYERS/opaque.squashfs:$TMP/stack,$LAYERS/base.squashfs:$TMP/stack
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- ls $TMP/stack/replaced
+    assert_success
+    assert_output "new
+old"
+}
+
+# The attributes that overlayfs reads by default are in the trusted namespace,
+# which only the kernel backend, mounting as root, would be able to read.
+@test "shared mount point: attributes in the trusted namespace have no effect" {
+    LAYERS=$SQFS_LIB/layers
+    mkdir -p $TMP/stack
+    SQFS_MOUNTS=$LAYERS/base.squashfs:$TMP/stack,$LAYERS/opaque-trusted.squashfs:$TMP/stack
+
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- ls $TMP/stack/replaced
+    assert_success
+    assert_output "new
+old"
+}
+
+# An image can have the attributes with which overlayfs marks a renamed
+# directory, and a file that has its content in the image below. Neither is
+# followed: the directory does not show what is at the old name, and the file
+# does not have the content of the file below it.
+@test "shared mount point does not follow overlayfs redirects and metacopy" {
+    LAYERS=$SQFS_LIB/layers
+    mkdir -p $TMP/stack
+
+    # moved is marked as renamed from replaced, which has the file old
+    SQFS_MOUNTS=$LAYERS/base.squashfs:$TMP/stack,$LAYERS/redirect.squashfs:$TMP/stack
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c "cd $TMP/stack && ls moved; cat keep"
+    assert_success
+    refute_output --partial "old"
+    assert_line "base"
+
+    # keep is marked as having the content of keep in base
+    SQFS_MOUNTS=$LAYERS/base.squashfs:$TMP/stack,$LAYERS/metacopy.squashfs:$TMP/stack
+    run squashfs-mount --sqfs=$SQFS_MOUNTS -- sh -c "cd $TMP/stack && cat keep; cat dir/keep"
+    assert_success
+    assert_equal "$(grep -c base <<< "$output")" 1
 }
 
 # The modes of the files in an image apply in a stack. The user who built the

@@ -78,6 +78,19 @@ struct mount_pair {
 // Two or more squashfs images with the same mount point. They are mounted as
 // one read-only overlayfs, which shows the files of all of them. A file that is
 // in more than one image is taken from the last of those images.
+//
+// An image can also take away what the images before it provide, in the two
+// ways that the layers of an OCI image can:
+//
+//  - delete a name: a character device with the device number 0:0 and that
+//    name (an overlayfs whiteout);
+//  - replace a directory instead of adding to it: the extended attribute
+//    user.overlay.opaque=y on the directory.
+//
+// No other overlayfs marker is supported. The attributes in the trusted
+// namespace (trusted.overlay.*) have no effect, and a renamed directory
+// (user.overlay.redirect) or a file without its content
+// (user.overlay.metacopy) is not followed.
 struct image_stack {
     // in the order that they were requested: the last one is on top
     std::vector<std::filesystem::path> sqfs;
