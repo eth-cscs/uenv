@@ -113,6 +113,7 @@ unit_src = [
         'unit/jcs.cpp',
         'unit/join_context.cpp',
         'unit/layer.cpp',
+        'unit/layer_rules.cpp',
         'unit/lex.cpp',
         'unit/main.cpp',
         'unit/mount.cpp',

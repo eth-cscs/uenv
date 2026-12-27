@@ -51,6 +51,16 @@ std::string to_lower(std::string_view input);
 
 std::string join(std::string_view joiner, const std::vector<std::string>& list);
 
+// replace each occurrence of `from` in `s` with `to`, from left to right. The
+// text that a replacement adds is not searched again, so the result does not
+// depend on what `to` contains. An empty `from` changes nothing.
+//
+// replace_all("a-b-c", "-", "+")   -> "a+b+c"
+// replace_all("aaa", "aa", "b")    -> "ba"
+// replace_all("a", "a", "aa")      -> "aa"
+std::string replace_all(std::string s, std::string_view from,
+                        std::string_view to);
+
 // decode a standard base64 string (RFC 4648). Padding '=' and embedded
 // whitespace are ignored. Returns nullopt if the input contains a character
 // outside the base64 alphabet. Note: this is NOT the URL-safe ('-'/'_')

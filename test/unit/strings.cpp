@@ -47,6 +47,23 @@ TEST_CASE("split", "[strings]") {
     REQUIRE(util::split("a,b,,c", ',', true) == v{"a", "b", "c"});
 }
 
+TEST_CASE("replace_all", "[strings]") {
+    using util::replace_all;
+    REQUIRE(replace_all("a-b-c", "-", "+") == "a+b+c");
+    REQUIRE(replace_all("@root@/bin:@root@/lib", "@root@", "/opt") ==
+            "/opt/bin:/opt/lib");
+    REQUIRE(replace_all("", "x", "y") == "");
+    REQUIRE(replace_all("abc", "x", "y") == "abc");
+    REQUIRE(replace_all("abc", "abc", "") == "");
+    // left to right, and no overlap
+    REQUIRE(replace_all("aaa", "aa", "b") == "ba");
+    // the text that a replacement adds is not searched again
+    REQUIRE(replace_all("a", "a", "aa") == "aa");
+    REQUIRE(replace_all("ab", "a", "ba") == "bab");
+    // an empty from changes nothing
+    REQUIRE(replace_all("abc", "", "x") == "abc");
+}
+
 TEST_CASE("base64_decode", "[strings]") {
     auto dec = [](std::string_view s) { return util::base64_decode(s); };
 
