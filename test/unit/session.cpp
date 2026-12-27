@@ -20,10 +20,10 @@ using strings = std::vector<std::string>;
 
 namespace {
 
-uenv::item item_of(uenv::image_or_layer x,
-                   std::optional<const char*> alias = {},
-                   std::optional<const char*> mount = {}) {
-    uenv::item it{.source = std::move(x)};
+uenv::resolved_uenv item_of(uenv::image_or_layer x,
+                            std::optional<const char*> alias = {},
+                            std::optional<const char*> mount = {}) {
+    uenv::resolved_uenv it{.source = std::move(x)};
     if (alias) {
         it.alias = n(*alias);
     }
@@ -33,7 +33,7 @@ uenv::item item_of(uenv::image_or_layer x,
     return it;
 }
 
-uenv::session start(std::vector<uenv::item> items,
+uenv::session start(std::vector<uenv::resolved_uenv> items,
                     const uenv::rule_set& rules = {}) {
     auto m = uenv::merge(std::move(items));
     REQUIRE(m);
@@ -42,7 +42,7 @@ uenv::session start(std::vector<uenv::item> items,
     return std::move(*s);
 }
 
-std::string start_error(std::vector<uenv::item> items,
+std::string start_error(std::vector<uenv::resolved_uenv> items,
                         const uenv::rule_set& rules = {}) {
     auto m = uenv::merge(std::move(items));
     REQUIRE(m);
@@ -51,7 +51,7 @@ std::string start_error(std::vector<uenv::item> items,
     return s.error();
 }
 
-std::string merge_error(std::vector<uenv::item> items) {
+std::string merge_error(std::vector<uenv::resolved_uenv> items) {
     auto m = uenv::merge(std::move(items));
     REQUIRE_FALSE(m);
     return m.error();
@@ -330,9 +330,9 @@ TEST_CASE("check: the same squashfs file two times in a stack is not relaxed",
     const layer_spec base{.name = "base", .mount = "/ue", .file = "/b.sq"};
     const layer_spec top{
         .name = "top", .mount = "/ue", .overlay = true, .file = "/t.sq"};
-    const std::vector<uenv::item> items{item_of(make_layer(base)),
-                                        item_of(make_layer(top), "t1"),
-                                        item_of(make_layer(top), "t2")};
+    const std::vector<uenv::resolved_uenv> items{
+        item_of(make_layer(base)), item_of(make_layer(top), "t1"),
+        item_of(make_layer(top), "t2")};
     const auto error =
         "the layers 't1' and 't2' are the same layer: one layer can be in the "
         "overlay stack at /ue only one time";

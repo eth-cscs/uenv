@@ -18,8 +18,9 @@
 namespace uenv {
 
 // One item of the list that a user gives to uenv run, uenv start or
-// srun --uenv: [alias=]label[:mount].
-struct item {
+// srun --uenv, [alias=]label[:mount], after the label is looked up: the
+// image or the layer that it names.
+struct resolved_uenv {
     std::optional<uenv::name> alias;
     std::optional<mount_point> mount;
     // an image, a layer (+label), or a squashfs file (a layer with no layer
@@ -67,7 +68,8 @@ class session;
 // The runtime merge of 1-composition.md, "Runtime merge": put the items of
 // the list in one list of layers and views. The errors are those of the list
 // itself, for example two items with the same name.
-util::expected<merged_items, std::string> merge(std::vector<item> items);
+util::expected<merged_items, std::string>
+merge(std::vector<resolved_uenv> items);
 
 // Sort the layers, and apply the checks of 1-composition.md, "Checks". A
 // rule set can relax a break of the rules of an overlay stack, or a move of a

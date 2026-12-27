@@ -293,7 +293,7 @@ resolve_uenv(const uenv_description& desc, const repo_list& repos) {
     return impl::resolve_uenv_info(desc.filename().value());
 }
 
-util::expected<std::vector<resolved_uenv>, std::string>
+util::expected<std::vector<v1_resolved_uenv>, std::string>
 resolve_uenv_args(const std::string& uenv_description, const repo_list& repos,
                   std::optional<std::string> system_name) {
     const auto descs = parse_uenv_args(uenv_description);
@@ -301,20 +301,20 @@ resolve_uenv_args(const std::string& uenv_description, const repo_list& repos,
         return unexpected(fmt::format("invalid uenv description: {}",
                                       descs.error().message()));
     }
-    std::vector<resolved_uenv> result;
+    std::vector<v1_resolved_uenv> result;
     for (auto desc : descs.value()) {
         desc = apply_system(desc, system_name);
         auto info = resolve_uenv(desc, repos);
         if (!info) {
             return unexpected(info.error());
         }
-        result.push_back(resolved_uenv{info.value(), desc.mount()});
+        result.push_back(v1_resolved_uenv{info.value(), desc.mount()});
     }
     return result;
 }
 
 util::expected<env, std::string>
-concretise_env(const std::vector<resolved_uenv>& input_uenvs,
+concretise_env(const std::vector<v1_resolved_uenv>& input_uenvs,
                const std::optional<std::string>& view_args,
                const std::string& uenv_description, const repo_list& repos,
                bool use_default_views) {

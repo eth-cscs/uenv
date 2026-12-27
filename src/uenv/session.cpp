@@ -60,7 +60,7 @@ std::optional<uenv::name> item_default_view(const image_or_layer& x) {
 
 // one item with no alias and no mount point: the item as it is, and its views
 // keep their names, with no item
-merged_items merge_one(const item& it) {
+merged_items merge_one(const resolved_uenv& it) {
     const auto& src = it.source;
     merged_items out;
     out.layers = layers_of(src);
@@ -80,7 +80,8 @@ merged_items merge_one(const item& it) {
 
 } // namespace
 
-util::expected<merged_items, std::string> merge(std::vector<item> items) {
+util::expected<merged_items, std::string>
+merge(std::vector<resolved_uenv> items) {
     if (items.empty()) {
         return util::unexpected{"no image to start"};
     }

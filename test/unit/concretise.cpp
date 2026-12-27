@@ -21,10 +21,10 @@ using strings = std::vector<std::string>;
 
 namespace {
 
-uenv::item item_of(uenv::image_or_layer x,
-                   std::optional<const char*> alias = {},
-                   std::optional<const char*> mount = {}) {
-    uenv::item it{.source = std::move(x)};
+uenv::resolved_uenv item_of(uenv::image_or_layer x,
+                            std::optional<const char*> alias = {},
+                            std::optional<const char*> mount = {}) {
+    uenv::resolved_uenv it{.source = std::move(x)};
     if (alias) {
         it.alias = n(*alias);
     }
@@ -34,7 +34,7 @@ uenv::item item_of(uenv::image_or_layer x,
     return it;
 }
 
-uenv::session start(std::vector<uenv::item> items) {
+uenv::session start(std::vector<uenv::resolved_uenv> items) {
     return uenv::check(uenv::merge(std::move(items)).value(), {}).value();
 }
 
