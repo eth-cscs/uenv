@@ -50,6 +50,10 @@ struct parse_error {
           detail(std::move(detail)), loc(tok.loc),
           width(tok.spelling.length()) {
     }
+    // The detail, the input, and a line that marks the error under the input.
+    // Each byte that is not printable ASCII is written as \xNN, in the detail
+    // and the input, and the mark is moved to match: uenv only reads ASCII,
+    // and a terminal shows a part of a multi-byte character as garbage.
     std::string message() const;
 };
 
