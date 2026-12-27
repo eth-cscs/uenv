@@ -40,8 +40,9 @@ util::expected<composed_image, std::string>
 promote(const layer& l, const std::map<uenv::name, std::string>& meta);
 
 // An image that uenv can store, push and compose. Only the functions above
-// make one. Each sorts the layers and applies every check of
-// 1-composition.md, "Checks": no option turns a check off, so each
+// make one. Each sorts the layers and applies the checks of layer_rules.h
+// (check_layers and check_views). Each break is an error: no option relaxes a
+// check of an image, as a rule_set does for a session. Thus each
 // composed_image is valid. Its fields can only be read.
 class composed_image {
   public:

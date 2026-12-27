@@ -3,8 +3,9 @@
 
 #pragma once
 
-// Layers for the tests of the model: layer_rules, image, session and
-// concretise. The layers are those of the examples in 1-composition.md.
+// Layers and images for the tests of the model: layer_rules, image, session
+// and concretise. prgenv-gnu is a base at /user-environment, pyenv, mlenv and
+// gdb are overlay layers on it, and tools is a relocatable layer inside it.
 
 #include <map>
 #include <optional>
@@ -174,7 +175,7 @@ make_image(const char* name, std::vector<layer_spec> layers,
         .value();
 }
 
-// the image my-env of 1-composition.md, "An example"
+// an image of a base and a tool: a view of both, and a view of the base
 inline uenv::composed_image my_env() {
     return make_image(
         "my-env", {prgenv, tools},
@@ -183,8 +184,8 @@ inline uenv::composed_image my_env() {
         "dev");
 }
 
-// the images py-env and dbg-env of 1-composition.md, "Runtime merge": an
-// overlay layer on prgenv-gnu
+// two images that each put an overlay layer on prgenv-gnu: in one session,
+// they share the base
 inline uenv::composed_image py_env() {
     return make_image(
         "py-env", {prgenv, pyenv},

@@ -65,13 +65,31 @@ struct merged_items {
 
 class session;
 
-// The runtime merge of 1-composition.md, "Runtime merge": put the items of
-// the list in one list of layers and views. The errors are those of the list
-// itself, for example two items with the same name.
+// The runtime merge: put the items of the list in one list of layers and
+// views. The rules:
+//
+// - The name of an item is its alias, else the name of its config. Two items
+//   with the same name are an error.
+// - One item with no alias and no mount point keeps its names: its views
+//   have no item. Any other list names each view item:view, and the alias in
+//   each include is the alias of the layer in the session.
+// - The one layer of an item with one layer takes the name of the item as
+//   its alias, and the mount point of the item, if it has one.
+// - Only a layer can move: an image stays at the mount points of its config.
+// - A layer of an earlier item (the same digest at the same mount point) is
+//   mounted one time, and keeps its first place in a stack.
+// - A clash with the alias of a layer of an earlier item renames the later
+//   layer <item>.<alias>, with a warning.
+// - Layers of different items at one mount point make one overlay stack, in
+//   the order of the list.
+// - The default views are the default view of each item, in order.
+//
+// The errors are those of the list itself. The checks of the layers and the
+// views are made by check().
 util::expected<merged_items, std::string>
 merge(std::vector<resolved_uenv> items);
 
-// Sort the layers, and apply the checks of 1-composition.md, "Checks". A
+// Sort the layers, and apply the checks of layer_rules.h. A
 // rule set can relax a break of the rules of an overlay stack, or a move of a
 // layer that is not relocatable, which is then a warning. check stops at the
 // first error. It is the only function that makes a session.

@@ -26,7 +26,7 @@ uenv::config my_env_config() {
             .meta = {{n("uarch"), "zen2"}, {n("system"), "eiger"}}};
 }
 
-// the views of the image my-env, in 1-composition.md, "An example"
+// the views of the image my-env
 std::map<uenv::name, uenv::image_view> my_env_views() {
     return {{n("dev"), view_of({{"prgenv-gnu", "prgenv"}, {"tools", "tools"}})},
             {n("modules"), view_of({{"prgenv-gnu", "modules"}})}};
