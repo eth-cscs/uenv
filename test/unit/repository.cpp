@@ -8,6 +8,7 @@
 #include <uenv/print.h>
 #include <uenv/repository.h>
 #include <util/fs.h>
+#include <util/sqlite.h>
 
 namespace {
 
@@ -264,6 +265,60 @@ TEST_CASE("create disk repo", "[repository]") {
         REQUIRE(!R->is_in_memory());
         REQUIRE(R->query({})->size() == 3);
     }
+}
+
+TEST_CASE("query binds its values", "[repository]") {
+    auto repo = create_mini_repo();
+    REQUIRE(repo);
+
+    // The label parser refuses these names, but a uenv_label can hold them.
+    // Each is a value to compare with, never part of the SQL.
+    for (const std::string name :
+         {"wombat' OR '1'='1", "wombat'", "' OR 1=1 --"}) {
+        auto exact = repo->query({.name = name});
+        REQUIRE(exact);
+        REQUIRE(exact->empty());
+        auto partial = repo->query({.name = name}, true);
+        REQUIRE(partial);
+        REQUIRE(partial->empty());
+    }
+
+    // a partial name is a prefix
+    REQUIRE(repo->query({.name = "wom"}, true)->size() == 2u);
+    REQUIRE(repo->query({.name = "wom"})->empty());
+}
+
+TEST_CASE("a failed add is rolled back", "[repository]") {
+    auto repo_dir = util::make_temp_dir().value();
+    auto repo = create_mini_repo(repo_dir);
+    REQUIRE(repo);
+
+    // The rows of the uenv table for numbat: the records view does not show
+    // a uenv row that has no tag, so read the table itself.
+    auto numbat_rows = [&repo_dir]() {
+        auto db = util::sqlite::database::open(
+            repo_dir / "index.db", util::sqlite::open_mode::readonly);
+        REQUIRE(db);
+        auto rows = db->query("SELECT * FROM uenv WHERE name = 'numbat'");
+        REQUIRE(rows);
+        return rows->size();
+    };
+
+    // A new image with the id of an image that is in the repository: the id
+    // is UNIQUE, so the image is not added, and the tag that refers to it
+    // breaks a foreign key. The uenv row that was added first is rolled back.
+    const uenv::uenv_record bad{"arapiles", "gh200", "numbat",  "1",     "v1",
+                                {},         1,       msha('c'), mid('a')};
+    REQUIRE(!repo->add(bad));
+    REQUIRE(numbat_rows() == 0u);
+    REQUIRE(repo->query({})->size() == 3u);
+
+    // the connection is not left in a transaction
+    const uenv::uenv_record good{"arapiles", "gh200", "numbat",  "1",     "v1",
+                                 {},         1,       msha('c'), mid('c')};
+    REQUIRE(repo->add(good));
+    REQUIRE(numbat_rows() == 1u);
+    REQUIRE(repo->query({.name = "numbat"})->size() == 1u);
 }
 
 TEST_CASE("uenv_paths includes the manifest path", "[repository]") {
