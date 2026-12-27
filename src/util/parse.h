@@ -38,6 +38,12 @@ struct parse_error {
         : input(input), detail(std::move(detail)), loc(tok.loc),
           width(tok.spelling.length()) {
     }
+    // an error at the characters [loc, loc+width) of input, for a parser
+    // that reads characters, not tokens
+    parse_error(std::string_view input, std::string detail, unsigned loc,
+                unsigned width)
+        : input(input), detail(std::move(detail)), loc(loc), width(width) {
+    }
     parse_error(std::string input, std::string description, std::string detail,
                 const lex::token& tok)
         : input(std::move(input)), description(std::move(description)),

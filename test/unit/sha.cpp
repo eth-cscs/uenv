@@ -55,6 +55,40 @@ TEST_CASE("sha256 parse rejects malformed", "[sha]") {
     REQUIRE_FALSE(sha256::parse(std::string(63, 'a') + "g").has_value());
 }
 
+TEST_CASE("sha parse errors mark the input", "[sha]") {
+    // the wrong length marks the whole text
+    {
+        const std::string text(63, 'a');
+        auto s = sha256::parse(text);
+        REQUIRE_FALSE(s);
+        REQUIRE(s.error().input == text);
+        REQUIRE(s.error().detail ==
+                fmt::format("a sha has 64 characters, and '{}' has 63", text));
+        REQUIRE(s.error().loc == 0u);
+        REQUIRE(s.error().width == 63u);
+    }
+    {
+        auto s = uenv_id::parse("");
+        REQUIRE_FALSE(s);
+        REQUIRE(s.error().detail == "a sha has 16 characters, and '' has 0");
+        REQUIRE(s.error().loc == 0u);
+        REQUIRE(s.error().width == 0u);
+    }
+    // a character that is not a lowercase hex digit is marked on its own
+    {
+        const std::string text =
+            std::string(10, 'a') + "G" + std::string(5, 'a');
+        auto s = uenv_id::parse(text);
+        REQUIRE_FALSE(s);
+        REQUIRE(s.error().detail == "'G' is not a lowercase hex digit");
+        REQUIRE(s.error().loc == 10u);
+        REQUIRE(s.error().width == 1u);
+        REQUIRE(s.error().message() ==
+                fmt::format("'G' is not a lowercase hex digit\n  {}\n  {}^",
+                            text, std::string(10, ' ')));
+    }
+}
+
 TEST_CASE("sha default is a valid all-zero value", "[sha]") {
     sha256 s;
     REQUIRE(s.string() == std::string(64, '0'));

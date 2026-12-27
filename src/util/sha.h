@@ -17,6 +17,7 @@
 #include <fmt/format.h>
 
 #include <util/expected.h>
+#include <util/parse.h>
 
 namespace util {
 
@@ -36,15 +37,24 @@ template <unsigned N> class sha_type {
         value_.fill('0');
     }
 
-    // parse exactly N lowercase-hex characters.
-    static util::expected<sha_type, std::string> parse(std::string_view text) {
+    // parse exactly N lowercase-hex characters. The error marks the whole
+    // text if the length is wrong, else the first character that is not a
+    // lowercase hex digit.
+    static util::expected<sha_type, parse_error> parse(std::string_view text) {
         if (text.size() != N) {
-            return util::unexpected(
-                fmt::format("'{}' is not a valid {}-character sha", text, N));
+            return util::unexpected(parse_error{
+                text,
+                fmt::format("a sha has {} characters, and '{}' has {}", N, text,
+                            text.size()),
+                0u, static_cast<unsigned>(text.size())});
         }
-        if (!is_sha_string(text)) {
-            return util::unexpected(
-                fmt::format("'{}' is not a lowercase-hex sha", text));
+        for (unsigned i = 0; i < N; ++i) {
+            if (!is_sha_string(text.substr(i, 1))) {
+                return util::unexpected(parse_error{
+                    text,
+                    fmt::format("'{}' is not a lowercase hex digit", text[i]),
+                    i, 1u});
+            }
         }
         return sha_type{text};
     }
