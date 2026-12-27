@@ -1,0 +1,188 @@
+# SPDX-FileCopyrightText: ETH Zürich
+# SPDX-License-Identifier: BSD-3-Clause
+
+# The CI of the long-lived branch composable, which moves uenv to the
+# composable design one stage at a time. Each stage builds and tests only
+# what it changed:
+#
+#   stage 1, core library:  the library and the unit tests
+#   stage 2, squashfs-mount: also squashfs-mount, squashfs-mount.bats, join.bats
+#   stage 3, CLI:            also uenv, and the integration tests of its commands
+#   stage 4, Slurm:          also the Slurm plugin, and slurm.bats
+#
+# The steps of a later stage are here, but are off ("if: false"). A stage
+# turns its steps on, and the build options in "Configure".
+#
+# This file replaces build_and_test.yml for PRs to composable. When composable
+# merges into main, build_and_test.yml takes back all of its work.
+
+name: Build and test (composable)
+
+defaults:
+  run:
+    shell: bash -l {0}
+
+on:
+  pull_request:
+    branches: [composable]
+  push:
+    branches: [composable]
+
+jobs:
+  build-and-test:
+    strategy:
+      matrix:
+        buildtype: [debug, release]
+        sanitizer: [none, address, leak, undefined, thread]
+        mount_backend: [kernel, fuse]
+        exclude:
+          # False positive warnings in release builds: https://godbolt.org/z/vT3nqGxzW
+          - buildtype: release
+            sanitizer: address
+    runs-on: ubuntu-24.04
+    container:
+        image: ubuntu:noble
+        options: --privileged
+    steps:
+      - uses: actions/checkout@v7
+      - name: Update apt repositories for ccache
+        run: apt update
+      - name: Install dependencies
+        run: apt-get install --no-install-recommends --yes util-linux libslurm-dev
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-linux-${{ matrix.buildtype }}-${{ matrix.sanitizer }}-${{ matrix.mount_backend }}
+      - name: Install compiler and build tools
+        run: |
+            apt install --no-install-recommends --yes \
+               g++-12 \
+               ninja-build \
+               libsquashfuse-dev \
+               libfuse3-dev \
+               wget \
+               ca-certificates \
+               python3 \
+               pkg-config \
+               sqlite3 \
+               git \
+               squashfs-tools \
+               curl \
+               ninja-build \
+               locales \
+               jq \
+               make \
+               perl \
+               sudo
+
+            locale-gen en_US.UTF-8
+            update-locale LANG=en_US.UTF-8
+      - name: install meson
+        run: |
+          wget https://github.com/mesonbuild/meson/releases/download/1.11.1/meson-1.11.1.tar.gz && \
+          tar -xzf meson-1.11.1.tar.gz && \
+          mv meson-1.11.1 meson && \
+          mv meson/meson.py meson/meson && \
+          chmod 755 meson/meson
+      - name: Configure
+        # stage 1: the library and the unit tests. Later stages set
+        # -Dsquashfs_mount=true (stage 2), -Dcli=true (stage 3) and
+        # -Dslurm_plugin=true (stage 4).
+        run: |
+            CC="ccache gcc-12" CXX="ccache g++-12" ./meson/meson setup \
+              --buildtype ${{ matrix.buildtype }} \
+              -Db_sanitize=${{ matrix.sanitizer }} \
+              -Dtests=enabled \
+              -Dmount_backend=${{ matrix.mount_backend }} \
+              -Dcli=false \
+              -Dslurm_plugin=false \
+              -Dsquashfs_mount=false \
+              --warnlevel 3 \
+              --werror \
+              build .
+      - name: Build
+        # all targets, not only test/unit: the other targets make the test
+        # data and download zot
+        run: ./meson/meson compile -Cbuild
+      - name: verify the binary has no unexpected runtime dependencies
+        # off until stage 3: it examines the uenv binary
+        if: false && matrix.sanitizer == 'none'
+        run: |
+          set -euo pipefail
+          ldd build/uenv
+          needed=$(LC_ALL=C readelf -d build/uenv \
+                   | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' \
+                   | grep -v '^ld-linux' | LC_ALL=C sort | tr '\n' ' ')
+          expected='libc.so.6 libgcc_s.so.1 libm.so.6 libstdc++.so.6 '
+          if [ "$needed" != "$expected" ]; then
+            echo "::error::uenv runtime dependencies changed" >&2
+            echo "  expected: $expected" >&2
+            echo "  actual:   $needed" >&2
+            exit 1
+          fi
+      - name: verify the linked OpenSSL version
+        # off until stage 3: it examines the uenv binary.
+        # Update together with subprojects/openssl.wrap.
+        if: false
+        run: |
+          set -euo pipefail
+          strings build/uenv | grep -E '^OpenSSL 3\.5\.7 ' \
+            || { echo "::error::uenv is not linked against OpenSSL 3.5.7" >&2; exit 1; }
+      - name: verify THIRD-PARTY-NOTICES is up to date
+        # see meson-scripts/third-party-notices.py
+        run: |
+          set -euo pipefail
+          ./meson/meson subprojects download
+          python3 meson-scripts/third-party-notices.py notices . > notices.new
+          diff -u THIRD-PARTY-NOTICES notices.new \
+            || { echo "::error::THIRD-PARTY-NOTICES is out of date: run 'meson-scripts/third-party-notices.py notices . > THIRD-PARTY-NOTICES'" >&2; exit 1; }
+      - name: Stage
+        run: sudo ./meson/meson install -Cbuild --destdir=$PWD/staging --no-rebuild --skip-subprojects
+      - name: verify the licence files are installed
+        run: |
+          for f in LICENSE THIRD-PARTY-NOTICES; do
+            cmp $f staging/usr/local/share/licenses/uenv/$f
+          done
+      - name: create mount points for tests
+        run: sudo mkdir /user-tools /user-environment
+      - name: verify zot is available for registry tests
+        # install-zot tolerates a failed download, and the registry tests then
+        # skip without an error. In CI we require zot.
+        run: |
+          test -x build/test/zot || {
+            echo "::error::zot binary missing (build/test/zot) - registry tests would silently skip" >&2
+            exit 1
+          }
+      - name: create unprivileged user for running tests
+        # the --privileged flag caused the docker container to use root as default,
+        # manually create an unprivileged user
+        run: |
+          useradd --create-home --shell /bin/bash citest
+          chown -R citest:citest "$PWD/build"
+          chown citest:citest /user-tools /user-environment
+      - name: disable apparmor restriction on unprivileged user namespaces
+        # see build_and_test.yml
+        run: echo 0 > /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+      - name: create loop device nodes
+        # see build_and_test.yml
+        run: |
+          for i in $(seq 0 127); do
+            [ -e /dev/loop$i ] || mknod -m 660 /dev/loop$i b 7 $i
+          done
+      - name: unit tests
+        run: sudo -u citest ./meson/meson test -Cbuild --verbose unit
+      - name: cli integration tests
+        # off until stage 3
+        if: false
+        run: |
+          sudo -u citest env UENV_BATS_SKIP_START=on STAGING_PATH=$PWD/staging/usr/local ./meson/meson test -Cbuild --verbose cli
+      - name: registry integration tests
+        # off until stage 3
+        if: false
+        run: |
+          sudo -u citest env UENV_BATS_SKIP_START=on STAGING_PATH=$PWD/staging/usr/local ./meson/meson test -Cbuild --verbose registry
+      - name: squashfs-mount integration tests
+        # off until stage 2
+        if: false
+        run: |
+          sudo -u citest env UENV_BATS_SKIP_START=on STAGING_PATH=$PWD/staging/usr/local ./meson/meson test -Cbuild --verbose squashfs-mount
