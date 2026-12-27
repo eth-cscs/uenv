@@ -112,6 +112,7 @@ unit_src = [
         'unit/fs.cpp',
         'unit/jcs.cpp',
         'unit/join_context.cpp',
+        'unit/layer.cpp',
         'unit/lex.cpp',
         'unit/main.cpp',
         'unit/mount.cpp',
