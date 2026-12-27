@@ -89,10 +89,10 @@ class session;
 util::expected<merged_items, std::string>
 merge(std::vector<resolved_uenv> items);
 
-// Sort the layers, and apply the checks of layer_rules.h. A
-// rule set can relax a break of the rules of an overlay stack, or a move of a
-// layer that is not relocatable, which is then a warning. check stops at the
-// first error. It is the only function that makes a session.
+// Sort the layers, and apply the checks of layer_rules.h. A rule set can
+// relax a break of the rules of an overlay stack, or a move of a layer that
+// is not relocatable, which is then a warning. check stops at the first
+// error. It is the only function that makes a session.
 util::expected<session, std::string> check(merged_items m,
                                            const rule_set& rules);
 
