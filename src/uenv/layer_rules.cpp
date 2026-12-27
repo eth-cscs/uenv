@@ -104,6 +104,10 @@ void check_stack(const std::vector<named_layer>& layers, std::size_t first,
     }
 }
 
+// The breaks of the views of an image or a session: each include must name a
+// layer in layers and a view of that layer, and each default view must be one
+// of views. A template, because an image keys its views by name, and a
+// session by image_view_name.
 template <typename Key>
 std::vector<rule_break> views_breaks(const std::vector<named_layer>& layers,
                                      const std::map<Key, image_view>& views,
