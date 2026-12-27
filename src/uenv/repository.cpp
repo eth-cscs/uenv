@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include <any>
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -16,14 +16,13 @@
 #include <util/expected.h>
 #include <util/fs.h>
 #include <util/lustre.h>
+#include <util/sha.h>
+#include <util/sqlite.h>
 
 #include <fmt/core.h>
 #include <fmt/ranges.h>
 #include <fmt/std.h>
 #include <spdlog/spdlog.h>
-
-// the C API for sqlite3
-#include <sqlite3.h>
 
 namespace fs = std::filesystem;
 
@@ -284,251 +283,83 @@ const repo_name_path& repo_label::as_name_path() const {
     return std::get<repo_name_path>(value_);
 }
 
-// A thin wrapper around sqlite3*
-// A shared pointer with a custom destructor that calls the sqlite3 C
-// API descructor is used to manage the lifetime of the sqlite3* object.
-// The shared pointer is used because the statement type needs to hold a
-// re
-struct sqlite_database {
-    // type definitions
-    using db_ptr_type = std::shared_ptr<sqlite3>;
+std::vector<std::string> schema_tables();
 
-    // constructors
-    sqlite_database(sqlite3* db) : data(db, &sqlite3_close) {
-    }
-    sqlite_database(sqlite_database&&) = default;
+namespace {
 
-    std::string error() {
-        return sqlite3_errmsg(data.get());
-    }
+using util::sqlite::database;
 
-    // state
-    db_ptr_type data;
-};
-
-hopefully<sqlite_database> open_sqlite_database(const fs::path path,
-                                                repo_open_mode mode) {
-    using enum repo_open_mode;
-
-    if (!util::path_exists(path)) {
-        return unexpected(
-            fmt::format("database file {} does not exist", path.string()));
-    }
-
-    const int flags =
-        mode == readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE;
-    spdlog::debug("open_sqlite_database: attempting to open {} in {} mode.",
-                  path, mode == readonly ? "readonly" : "readwrite");
-    sqlite3* db;
-    if (sqlite3_open_v2(path.string().c_str(), &db, flags, NULL) != SQLITE_OK) {
-        return unexpected(fmt::format("did not open database file {}: {}",
-                                      path.string(), sqlite3_errmsg(db)));
-    }
-    spdlog::info("open_sqlite_database: {}", path);
-
-    // double check that the database can be written if in readwrite
-    // mode
-    if (mode == readwrite && sqlite3_db_readonly(db, "main") == 1) {
-        spdlog::error("open_sqlite_database: {} was opened read only.", path);
-        // close the database before returning an error
-        sqlite3_close(db);
-        return unexpected(
-            fmt::format("the repo {} is read only", path.string()));
-    }
-
-    return sqlite_database(db);
-}
-
-// Takes a single argument which is the path of the database to create.
-// If path is not set, an in memory database is created.
-hopefully<sqlite_database>
-create_sqlite_database(const std::optional<fs::path> path = {}) {
-    using enum repo_open_mode;
-
-    if (path && util::path_exists(*path)) {
-        return unexpected(
-            fmt::format("database file {} already exists", path->string()));
-    }
-    if (path && !util::path_exists(path->parent_path())) {
-        return unexpected(fmt::format("the path {} needs to be crated first",
-                                      path->parent_path().string()));
-    }
-
-    sqlite3* db;
-    if (path) {
-        const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
-        if (sqlite3_open_v2(path->string().c_str(), &db, flags, NULL) !=
-            SQLITE_OK) {
-            return unexpected(
-                fmt::format("unable to create database file {}: {}",
-                            path->string(), sqlite3_errmsg(db)));
-        }
-        spdlog::info("create_sqlite3_database: created db {}", path);
-    } else {
-        const int flags =
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_MEMORY;
-        if (sqlite3_open_v2("in-memory", &db, flags, NULL) != SQLITE_OK) {
-            return unexpected(fmt::format(
-                "unable to create in memory database: {}", sqlite3_errmsg(db)));
-        }
-        spdlog::info("create_sqlite_database: created in-memory db");
-    }
-
-    return sqlite_database(db);
-}
-
-struct statement {
-    // type definitions
-    using db_ptr_type = sqlite_database::db_ptr_type;
-    using stmt_ptr_type =
-        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)>;
-
-    // constructor
-    statement(std::string text, sqlite_database& db, sqlite3_stmt* statement)
-        : text(std::move(text)), db(db.data),
-          wrap(statement, &sqlite3_finalize) {
-    }
-
-    // perform the statement.
-    // return false if there was an error
-    bool step() {
-        return SQLITE_DONE == sqlite3_step(wrap.get());
-    }
-
-    // state
-
-    // the text of the statement, e.g. "SELECT * FROM mytable"
-    const std::string text;
-    // the underlying database object
-    db_ptr_type db;
-    // the underlying statement object
-    stmt_ptr_type wrap;
-};
-
-// extend the statement interface for queries
-struct query : private statement {
-    using statement::statement;
-
-    struct column {
-        int index;
-        std::string name;
-        std::any value;
-
-        operator std::int64_t() const {
-            return std::any_cast<std::int64_t>(value);
-        }
-        operator std::size_t() const {
-            return std::any_cast<std::int64_t>(value);
-        }
-        operator std::string() const {
-            return std::any_cast<std::string>(value);
-        }
-    };
-
-    // functions
-    bool step() {
-        return SQLITE_ROW == sqlite3_step(wrap.get());
-    }
-
-    hopefully<column> operator[](int i) const {
-        if (i >= sqlite3_column_count(wrap.get()) || i < 0) {
-            return unexpected(fmt::format("sqlite3_column_count out of range"));
-        }
-
-        column result;
-        result.index = i;
-        result.name = sqlite3_column_name(wrap.get(), i);
-        std::string_view type = sqlite3_column_decltype(wrap.get(), i);
-        if (type == "TEXT") {
-            result.value = std::string(reinterpret_cast<const char*>(
-                sqlite3_column_text(wrap.get(), i)));
-        } else if (type == "INTEGER") {
-            // sqlite3 stores integers in the database using between 1-8
-            // bytes (according to the size of the value) but when they
-            // are loaded into memory, it always stores them as a signed
-            // 8 byte value. So always convert from int64.
-            result.value =
-                static_cast<std::int64_t>(sqlite3_column_int64(wrap.get(), i));
-        } else {
-            return unexpected(fmt::format("unknown column type {}", type));
-        }
-
-        return result;
-    }
-
-    hopefully<column> operator[](const std::string& name) const {
-        int num_cols = sqlite3_column_count(wrap.get());
-
-        for (int col = 0; col < num_cols; ++col) {
-            if (sqlite3_column_name(wrap.get(), col) == name) {
-                return operator[](col);
+// Create the tables of a new repository, in one transaction.
+hopefully<void> create_schema(database& db) {
+    return db.transaction([&db]() -> hopefully<void> {
+        for (const auto& table : schema_tables()) {
+            if (auto r = db.exec(table); !r) {
+                return r;
             }
         }
+        return {};
+    });
+}
 
-        return unexpected(fmt::format(
-            "sqlite3 query does not have a column named '{}'", name));
+// Make a record from a row of the records view.
+hopefully<uenv_record> record_from_row(const util::sqlite::row& row) {
+    const auto system = row.text("system");
+    const auto uarch = row.text("uarch");
+    const auto name = row.text("name");
+    const auto version = row.text("version");
+    const auto tag = row.text("tag");
+    const auto date_text = row.text("date");
+    const auto sha_text = row.text("sha256");
+    const auto id_text = row.text("id");
+    for (const auto* column : {&system, &uarch, &name, &version, &tag,
+                               &date_text, &sha_text, &id_text}) {
+        if (!*column) {
+            return unexpected(column->error());
+        }
     }
-};
+    const auto size = row.integer("size");
+    if (!size) {
+        return unexpected(size.error());
+    }
+    if (*size < 0) {
+        return unexpected(fmt::format("invalid size in database: {}", *size));
+    }
 
-hopefully<sqlite3_stmt*> create_sqlite3_stmt(const std::string& text,
-                                             sqlite_database& db) {
-    sqlite3_stmt* ptr;
-    sqlite3* D = db.data.get();
-    int rc =
-        sqlite3_prepare_v2(D, text.c_str(), text.size() + 1, &ptr, nullptr);
-    if (SQLITE_OK != rc) {
+    auto date = parse_uenv_date(*date_text);
+    if (!date) {
         return unexpected(
-            fmt::format("unable to create prepared statement:\n{}\n\n{}",
-                        sqlite3_errstr(rc), sqlite3_errmsg(D)));
+            fmt::format("invalid date {}", date.error().message()));
     }
-
-    return ptr;
-}
-
-hopefully<statement> create_statement(const std::string& text,
-                                      sqlite_database& db) {
-    auto ptr = create_sqlite3_stmt(text, db);
-    if (!ptr) {
-        return unexpected(ptr.error());
-    }
-
-    return statement{text, db, *ptr};
-}
-
-// create a statement and execute it.
-// assumes that the statement will return success after one step
-// - use a query type for queries that are stepped once for each return
-// row of the database
-hopefully<void> exec_statement(const std::string& text, sqlite_database& db) {
-    spdlog::trace("exec_statement: {}", text);
-    auto stmnt = create_statement(text, db);
-    if (!stmnt) {
-        return unexpected(stmnt.error());
-    }
-    if (!stmnt->step()) {
+    auto sha = sha256::parse(*sha_text);
+    if (!sha) {
         return unexpected(
-            fmt::format("SQL error '{}' executing {}", db.error(), text));
+            fmt::format("invalid sha256 in database: {}", sha.error()));
     }
-    return {};
+    auto id = uenv_id::parse(*id_text);
+    if (!id) {
+        return unexpected(
+            fmt::format("invalid id in database: {}", id.error()));
+    }
+    return uenv_record{*system,
+                       *uarch,
+                       *name,
+                       *version,
+                       *tag,
+                       *date,
+                       static_cast<std::size_t>(*size),
+                       *sha,
+                       *id};
 }
 
-hopefully<query> create_query(const std::string& text, sqlite_database& db) {
-    spdlog::trace("create_query: {}", text);
-    auto ptr = create_sqlite3_stmt(text, db);
-    if (!ptr) {
-        return unexpected(ptr.error());
-    }
-
-    return query{text, db, *ptr};
-}
+} // namespace
 
 struct repository_impl {
-    repository_impl(sqlite_database db, std::optional<fs::path> path,
+    repository_impl(database db, std::optional<fs::path> path,
                     bool readonly = true)
         : db(std::move(db)), path(std::move(path)), is_readonly(readonly) {
     }
     repository_impl(repository_impl&&) = default;
-    mutable sqlite_database db;
+    mutable database db;
     std::optional<fs::path> path;
 
     util::expected<std::vector<uenv_record>, std::string>
@@ -611,7 +442,9 @@ open_repository(const fs::path& repo_path, repo_open_mode mode) {
 
     // open the sqlite database
     auto db_path = repo_path / "index.db";
-    auto db = open_sqlite_database(db_path, mode);
+    auto db = database::open(db_path, mode == readwrite
+                                          ? util::sqlite::open_mode::readwrite
+                                          : util::sqlite::open_mode::readonly);
     if (!db) {
         return unexpected(db.error());
     }
@@ -621,8 +454,6 @@ open_repository(const fs::path& repo_path, repo_open_mode mode) {
         mode != readwrite // whether the repository is readonly
         ));
 }
-
-std::vector<std::string> schema_tables();
 
 // creates a new repository at the location repo_path, and returns a writeable
 // repositry type that refers to the new repository..
@@ -684,28 +515,18 @@ create_repository(const fs::path& repo_path, repo_create_mode mode) {
 
     auto db_path = abs_repo_path / "index.db";
 
-    // open the sqlite database
-    auto db = create_sqlite_database(db_path);
+    // create the sqlite database: it is an error if one is already there
+    if (util::path_exists(db_path)) {
+        spdlog::error("unable to create repository database: {} already exists",
+                      db_path);
+        return unexpected("unable to create repository");
+    }
+    auto db = database::open(db_path, util::sqlite::open_mode::create);
     if (!db) {
         spdlog::error("unable to create repository database: {}", db.error());
-        return unexpected(fmt::format("unable to create repository"));
-    }
-
-    if (auto r = exec_statement("PRAGMA foreign_keys = ON", *db); !r) {
-        spdlog::error(r.error());
         return unexpected("unable to create repository");
     }
-    if (auto r = exec_statement("BEGIN", *db); !r) {
-        spdlog::error(r.error());
-        return unexpected("unable to create repository");
-    }
-    for (const auto& table : schema_tables()) {
-        if (auto r = exec_statement(table, *db); !r) {
-            spdlog::error(r.error());
-            return unexpected("unable to create repository");
-        }
-    }
-    if (auto r = exec_statement("COMMIT", *db); !r) {
+    if (auto r = create_schema(*db); !r) {
         spdlog::error(r.error());
         return unexpected("unable to create repository");
     }
@@ -715,30 +536,12 @@ create_repository(const fs::path& repo_path, repo_create_mode mode) {
 }
 
 util::expected<repository, std::string> create_repository() {
-    using enum repo_state;
-
-    // open the sqlite database
-    auto db = create_sqlite_database();
+    auto db = database::open_memory();
     if (!db) {
         spdlog::error("unable to create repository database: {}", db.error());
-        return unexpected(fmt::format("unable to create repository"));
-    }
-
-    if (auto r = exec_statement("PRAGMA foreign_keys = ON", *db); !r) {
-        spdlog::error(r.error());
         return unexpected("unable to create repository");
     }
-    if (auto r = exec_statement("BEGIN", *db); !r) {
-        spdlog::error(r.error());
-        return unexpected("unable to create repository");
-    }
-    for (const auto& table : schema_tables()) {
-        if (auto r = exec_statement(table, *db); !r) {
-            spdlog::error(r.error());
-            return unexpected("unable to create repository");
-        }
-    }
-    if (auto r = exec_statement("COMMIT", *db); !r) {
+    if (auto r = create_schema(*db); !r) {
         spdlog::error(r.error());
         return unexpected("unable to create repository");
     }
@@ -765,90 +568,93 @@ repository::pathset repository_impl::uenv_paths(sha256 sha) const {
 
 util::expected<void, std::string>
 repository_impl::add(const uenv::uenv_record& r) {
-    std::vector<std::string> statements{
-        // begin the transaction
-        "PRAGMA foreign_keys = ON",
-        "BEGIN",
-        // insert the image information to images
-        fmt::format("INSERT OR IGNORE INTO images (sha256, id, date, size) "
-                    "VALUES ('{}', '{}', '{}', {})",
-                    r.sha, r.id, r.date, r.size_byte),
-        // insert the uenv information to uenv
-        fmt::format("INSERT OR IGNORE INTO uenv (system, uarch, name, version) "
-                    "VALUES ('{}', '{}', "
-                    "'{}', '{}')",
-                    r.system, r.uarch, r.name, r.version),
+    // the text of each value is the text that the records view returns
+    const std::string sha = fmt::format("{}", r.sha);
+    const std::string id = fmt::format("{}", r.id);
+    const std::string date = fmt::format("{}", r.date);
+    const auto size = static_cast<std::int64_t>(r.size_byte);
+
+    auto body = [&]() -> hopefully<void> {
+        if (auto q = db.query("INSERT OR IGNORE INTO images (sha256, id, "
+                              "date, size) VALUES (?, ?, ?, ?)",
+                              {sha, id, date, size});
+            !q) {
+            return unexpected(q.error());
+        }
+        if (auto q = db.query("INSERT OR IGNORE INTO uenv (system, uarch, "
+                              "name, version) VALUES (?, ?, ?, ?)",
+                              {r.system, r.uarch, r.name, r.version});
+            !q) {
+            return unexpected(q.error());
+        }
+
+        // The version_id of system/uarch/name/version, whether or not the
+        // last INSERT added a row.
+        auto ids = db.query("SELECT version_id FROM uenv WHERE system = ? AND "
+                            "uarch = ? AND name = ? AND version = ?",
+                            {r.system, r.uarch, r.name, r.version});
+        if (!ids) {
+            return unexpected(ids.error());
+        }
+        if (ids->size() != 1u) {
+            return unexpected(
+                fmt::format("{} rows in uenv for {}/{}@{}%{}, expected 1",
+                            ids->size(), r.name, r.version, r.system, r.uarch));
+        }
+        auto version_id = ids->front().integer("version_id");
+        if (!version_id) {
+            return unexpected(version_id.error());
+        }
+
+        auto tags =
+            db.query("SELECT tag FROM tags WHERE version_id = ? AND tag = ?",
+                     {*version_id, r.tag});
+        if (!tags) {
+            return unexpected(tags.error());
+        }
+
+        auto q = tags->empty()
+                     ? db.query("INSERT INTO tags (version_id, tag, sha256) "
+                                "VALUES (?, ?, ?)",
+                                {*version_id, r.tag, sha})
+                     : db.query("UPDATE tags SET sha256 = ? WHERE "
+                                "version_id = ? AND tag = ?",
+                                {sha, *version_id, r.tag});
+        if (!q) {
+            return unexpected(q.error());
+        }
+        return {};
     };
 
-    for (auto stmt : statements) {
-        if (auto r = exec_statement(stmt, db); !r) {
-            spdlog::error("repository_impl::add: {}", r.error());
-            return unexpected("unable to update database");
-        }
+    if (auto t = db.transaction(body); !t) {
+        spdlog::error("repository_impl::add: {}", t.error());
+        return unexpected("unable to update database");
     }
-
-    // Retrieve the version_id of the system/uarch/name/version
-    // identifier This requires a SELECT query to get the correct
-    // version_id whether or not a new row was added in the last INSERT
-    std::int64_t version_id;
-    {
-        auto stmt = fmt::format("SELECT version_id FROM uenv WHERE "
-                                "system = '{}' AND uarch = '{}' "
-                                "AND name = '{}' AND version = '{}'",
-                                r.system, r.uarch, r.name, r.version);
-        auto result = create_query(stmt, db);
-        result->step();
-
-        version_id = (*result)["version_id"].value();
-    }
-
-    bool tag_exists;
-    {
-        auto stmt = fmt::format("SELECT tag FROM tags WHERE version_id "
-                                "= '{}' AND tag = '{}'",
-                                version_id, r.tag);
-
-        auto result = create_query(stmt, db);
-        tag_exists = result->step();
-    }
-
-    auto stmt = tag_exists ? fmt::format("UPDATE tags SET sha256 = '{}' WHERE "
-                                         "version_id = {} AND tag = '{}'",
-                                         r.sha, version_id, r.tag)
-                           : fmt::format("INSERT INTO tags (version_id, tag, "
-                                         "sha256) VALUES ('{}', '{}', '{}')",
-                                         version_id, r.tag, r.sha);
-
-    if (auto r = exec_statement(stmt, db); !r) {
-        spdlog::error("repository_impl::add: {}", r.error());
-        return unexpected(r.error());
-    }
-
-    if (auto r = exec_statement("COMMIT", db); !r) {
-        spdlog::error("repository_impl::add: {}", r.error());
-        return unexpected(r.error());
-    }
-
     return {};
 }
 
 util::expected<record_set, std::string>
 repository_impl::remove(const sha256& sha) {
-    auto matches = query(uenv_label{.name = sha.string()});
-    std::vector<std::string> statements{
-        // begin the transaction
-        "PRAGMA foreign_keys = ON", "BEGIN",
-        // delete the image from images
-        fmt::format("DELETE FROM images WHERE sha256 = '{}'", sha.string()),
-        "COMMIT"};
-
-    for (auto stmt : statements) {
-        if (auto r = exec_statement(stmt, db); !r) {
-            spdlog::error("repository_impl::remove: {}", r.error());
-            return unexpected("unable to update database");
+    std::vector<uenv_record> matches;
+    auto body = [&]() -> hopefully<void> {
+        auto m = query(uenv_label{.name = sha.string()});
+        if (!m) {
+            return unexpected(m.error());
         }
+        matches = std::move(*m);
+        if (auto q =
+                db.query("DELETE FROM images WHERE sha256 = ?", {sha.string()});
+            !q) {
+            return unexpected(q.error());
+        }
+        return {};
+    };
+
+    if (auto t = db.transaction(body); !t) {
+        spdlog::error("repository_impl::remove: {}", t.error());
+        return unexpected("unable to update database");
     }
-    return *matches;
+    return matches;
 }
 
 bool repository_impl::contains(const uenv_record& record) const {
@@ -857,159 +663,117 @@ bool repository_impl::contains(const uenv_record& record) const {
                           .tag = record.tag,
                           .system = record.system,
                           .uarch = record.uarch});
+    if (!matches) {
+        spdlog::error("repository_impl::contains: {}", matches.error());
+        return false;
+    }
     return !matches->empty();
 }
 
 util::expected<record_set, std::string>
 repository_impl::remove(const uenv_record& record) {
-    auto matches = query({.name = record.name,
-                          .version = record.version,
-                          .tag = record.tag,
-                          .system = record.system,
-                          .uarch = record.uarch});
-
-    if (!matches->empty()) {
-        // clang-format off
-        std::vector<std::string> statements{
-            // begin the transaction
-            "BEGIN",
-            "PRAGMA foreign_keys = ON",
-            // delete the image from images
-            // clang-format off
-            fmt::format(
-//WHERE sha256 = '{}' AND version_id IN ("
-R"(
-DELETE FROM tags
-WHERE sha256='{}' AND tag='{}' AND version_id IN (
-    SELECT version_id FROM uenv
-    WHERE system='{}' AND uarch='{}' AND name='{}' AND version='{}')
-)",
-                record.sha, record.tag, record.system, record.uarch, record.name, record.version),
-            "COMMIT"};
-        // clang-format on
-
-        for (auto stmt : statements) {
-            if (auto r = exec_statement(stmt, db); !r) {
-                spdlog::error("repository_impl::remove: {}", r.error());
-                return unexpected("unable to update database");
-            }
+    std::vector<uenv_record> matches;
+    auto body = [&]() -> hopefully<void> {
+        auto m = query({.name = record.name,
+                        .version = record.version,
+                        .tag = record.tag,
+                        .system = record.system,
+                        .uarch = record.uarch});
+        if (!m) {
+            return unexpected(m.error());
         }
+        matches = std::move(*m);
+        if (matches.empty()) {
+            return {};
+        }
+        if (auto q = db.query(R"(
+DELETE FROM tags
+WHERE sha256 = ? AND tag = ? AND version_id IN (
+    SELECT version_id FROM uenv
+    WHERE system = ? AND uarch = ? AND name = ? AND version = ?)
+)",
+                              {fmt::format("{}", record.sha), record.tag,
+                               record.system, record.uarch, record.name,
+                               record.version});
+            !q) {
+            return unexpected(q.error());
+        }
+        return {};
+    };
+
+    if (auto t = db.transaction(body); !t) {
+        spdlog::error("repository_impl::remove: {}", t.error());
+        return unexpected("unable to update database");
     }
-    return *matches;
+    return matches;
 }
 
 util::expected<std::vector<uenv_record>, std::string>
 repository_impl::query(const uenv_label& label, bool partial_name) const {
     std::vector<uenv_record> results;
 
-    std::vector<std::string> query_terms;
+    // the terms of the WHERE clause, and the value bound to each
+    std::vector<std::string> terms;
+    std::vector<util::sqlite::value> params;
+    auto add_term = [&terms, &params](std::string term, std::string value) {
+        terms.push_back(std::move(term));
+        params.emplace_back(std::move(value));
+    };
     if (label.name) {
-        if (partial_name) {
-            query_terms.push_back(fmt::format("name  LIKE '{}%'", *label.name));
-        } else {
-            query_terms.push_back(fmt::format("name  = '{}'", *label.name));
-        }
+        add_term(partial_name ? "name LIKE ? || '%'" : "name = ?", *label.name);
     }
     if (label.tag) {
-        query_terms.push_back(fmt::format("tag  = '{}'", *label.tag));
+        add_term("tag = ?", *label.tag);
     }
     if (label.version) {
-        query_terms.push_back(fmt::format("version  = '{}'", *label.version));
+        add_term("version = ?", *label.version);
     }
     if (label.uarch) {
-        query_terms.push_back(fmt::format("uarch  = '{}'", *label.uarch));
+        add_term("uarch = ?", *label.uarch);
     }
     if (label.system) {
-        query_terms.push_back(fmt::format("system  = '{}'", *label.system));
-    }
-    const std::string query =
-        query_terms.empty() ? "SELECT * FROM records"
-                            : fmt::format("SELECT * FROM records WHERE {}",
-                                          fmt::join(query_terms, " AND "));
-
-    auto s = create_query(query, db);
-    if (!s) {
-        return unexpected(
-            fmt::format("creating database query: {}", s.error()));
+        add_term("system = ?", *label.system);
     }
 
-    auto record_from_query = [](auto& stmnt) -> hopefully<uenv_record> {
-        // unsafe: unwrap using .value() without checking for errors.
-        // the best way to do this would be to "validate" the database
-        // beforehand by checking the columns exist. Even better,
-        // validate that column 0 -> 'system', etc, and use integer
-        // indexes to look up more effiently.
-        auto date =
-            parse_uenv_date(static_cast<std::string>(stmnt["date"].value()));
-        if (!date) {
+    // add the records that match the terms to results
+    auto select = [&]() -> hopefully<void> {
+        const std::string sql =
+            terms.empty() ? "SELECT * FROM records"
+                          : fmt::format("SELECT * FROM records WHERE {}",
+                                        fmt::join(terms, " AND "));
+        auto rows = db.query(sql, params);
+        if (!rows) {
             return unexpected(
-                fmt::format("invalid date {}", date.error().message()));
+                fmt::format("creating database query: {}", rows.error()));
         }
-        auto sha =
-            sha256::parse(static_cast<std::string>(stmnt["sha256"].value()));
-        if (!sha) {
-            return unexpected(
-                fmt::format("invalid sha256 in database: {}", sha.error()));
+        for (const auto& row : *rows) {
+            auto record = record_from_row(row);
+            if (!record) {
+                return unexpected(record.error());
+            }
+            results.push_back(std::move(*record));
         }
-        auto id = uenv_id::parse(static_cast<std::string>(stmnt["id"].value()));
-        if (!id) {
-            return unexpected(
-                fmt::format("invalid id in database: {}", id.error()));
-        }
-        return uenv_record{stmnt["system"].value(),
-                           stmnt["uarch"].value(),
-                           stmnt["name"].value(),
-                           stmnt["version"].value(),
-                           stmnt["tag"].value(),
-                           date.value(),
-                           stmnt["size"].value(),
-                           *sha,
-                           *id};
+        return {};
     };
 
-    while (s->step()) {
-        auto record = record_from_query(*s);
-        if (!record) {
-            return unexpected(record.error());
-        }
-        results.push_back(*record);
+    if (auto r = select(); !r) {
+        return unexpected(r.error());
     }
 
-    // now check for id and sha search terms
+    // A name on its own could also be an id or a sha256: search for those
+    // in place of the name.
     if (label.only_name()) {
-        query_terms.erase(query_terms.begin());
-        // search for an if name could also be an id
+        terms.erase(terms.begin());
+        params.erase(params.begin());
         if (auto id = uenv_id::parse(*label.name)) {
-            query_terms.push_back(fmt::format("id = '{}'", id->string()));
-            auto result =
-                create_query(fmt::format("SELECT * FROM records WHERE {}",
-                                         fmt::join(query_terms, " AND ")),
-                             db);
-            if (result) {
-                while (result->step()) {
-                    auto record = record_from_query(*result);
-                    if (!record) {
-                        return unexpected(record.error());
-                    }
-                    results.push_back(*record);
-                }
+            add_term("id = ?", id->string());
+            if (auto r = select(); !r) {
+                return unexpected(r.error());
             }
-        }
-        // search for a sha if name could also be a sha256
-        else if (auto sha = sha256::parse(*label.name)) {
-            query_terms.push_back(fmt::format("sha256 = '{}'", sha->string()));
-            auto result =
-                create_query(fmt::format("SELECT * FROM records WHERE {}",
-                                         fmt::join(query_terms, " AND ")),
-                             db);
-            if (result) {
-                while (result->step()) {
-                    auto record = record_from_query(*result);
-                    if (!record) {
-                        return unexpected(record.error());
-                    }
-                    results.push_back(*record);
-                }
+        } else if (auto sha = sha256::parse(*label.name)) {
+            add_term("sha256 = ?", sha->string());
+            if (auto r = select(); !r) {
+                return unexpected(r.error());
             }
         }
     }

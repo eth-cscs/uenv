@@ -1040,9 +1040,9 @@ Rules for anything on the completion path:
   subcommand name reads no configuration), and there is no network access.
   Views are read from the `meta/env.json` next to an image, never by
   extracting a squashfs file. Registry labels come from a cache, see below.
-- **User text never reaches SQL.** `repository::query` formats its SQL
-  without escaping; labels are completed by filtering every record of the
-  repository in C++.
+- **Labels are completed in C++.** Completion reads every record of the
+  repository and filters them; it does not make a query from the word that
+  is typed.
 
 Registry labels are completed from a cache of the listing service, never
 from the network (a request per TAB would be slow, can hang, and would load a
