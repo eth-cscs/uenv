@@ -169,6 +169,7 @@ lib_uenv_src = [
         'src/util/sha.cpp',
         'src/util/shell.cpp',
         'src/util/signal.cpp',
+        'src/util/sqlite.cpp',
         'src/util/strings.cpp',
         'src/util/subprocess.cpp',
         'src/util/tasks_per_node.cpp',
