@@ -141,6 +141,7 @@ lib_uenv_src = [
         'src/uenv/elastic.cpp',
         'src/uenv/env.cpp',
         'src/uenv/join_context.cpp',
+        'src/uenv/layer.cpp',
         'src/uenv/log.cpp',
         'src/uenv/meta.cpp',
         'src/uenv/mount.cpp',
