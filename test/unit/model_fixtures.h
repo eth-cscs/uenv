@@ -49,7 +49,10 @@ struct layer_spec {
     bool overlay = false;
     // the digest of the layer manifest: none for a squashfs file
     std::optional<char> digest = {};
+    // the squashfs file: "/images/<name>.squashfs" if none is given
     std::optional<std::string> file = {};
+    // false: the layer has no local file (it is not pulled)
+    bool pulled = true;
     // each view prepends "@uenv-root@/<view>/bin" to PATH
     std::vector<const char*> views = {};
     std::optional<const char*> default_view = {};
@@ -72,7 +75,11 @@ inline uenv::layer make_layer(const layer_spec& s) {
                                         mp(s.mount), s.relocatable, s.overlay,
                                         views, default_view)
                    .value();
-    uenv::storage store{.size = 1, .file = s.file};
+    uenv::storage store{.size = 1};
+    if (s.pulled) {
+        store.file =
+            s.file.value_or(std::string("/images/") + s.name + ".squashfs");
+    }
     std::optional<oci::descriptor> manifest;
     if (s.digest) {
         store.digest = digest(*s.digest);

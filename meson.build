@@ -138,6 +138,7 @@ lib_uenv_src = [
         'src/oci/types.cpp',
         'src/oci/util.cpp',
         'src/uenv/complete.cpp',
+        'src/uenv/concretise.cpp',
         'src/uenv/elastic.cpp',
         'src/uenv/env.cpp',
         'src/uenv/image.cpp',

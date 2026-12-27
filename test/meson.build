@@ -108,6 +108,7 @@ unit_src = [
         'unit/dates.cpp',
         'unit/detach.cpp',
         'unit/env.cpp',
+        'unit/concretise.cpp',
         'unit/envvars.cpp',
         'unit/fs.cpp',
         'unit/image.cpp',
