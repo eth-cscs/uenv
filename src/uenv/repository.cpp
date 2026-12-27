@@ -332,13 +332,13 @@ hopefully<uenv_record> record_from_row(const util::sqlite::row& row) {
     }
     auto sha = sha256::parse(*sha_text);
     if (!sha) {
-        return unexpected(
-            fmt::format("invalid sha256 in database: {}", sha.error()));
+        return unexpected(fmt::format("invalid sha256 in database: {}",
+                                      sha.error().message()));
     }
     auto id = uenv_id::parse(*id_text);
     if (!id) {
         return unexpected(
-            fmt::format("invalid id in database: {}", id.error()));
+            fmt::format("invalid id in database: {}", id.error().message()));
     }
     return uenv_record{*system,
                        *uarch,

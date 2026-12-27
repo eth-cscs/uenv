@@ -59,6 +59,9 @@ util::expected<uenv_date, parse_error> parse_uenv_date(const std::string& arg);
 
 util::expected<std::string, parse_error> parse_path(const std::string& in);
 
+// a name, [A-Za-z0-9_][A-Za-z0-9_.-]*: the whole input
+util::expected<std::string, parse_error> parse_name(const std::string& in);
+
 util::expected<uenv_label, parse_error> parse_uenv_label(const std::string& in);
 
 util::expected<uenv_description, parse_error>

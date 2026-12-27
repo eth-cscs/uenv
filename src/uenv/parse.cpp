@@ -39,6 +39,10 @@ bool is_name_start_tok(lex::tok t) {
 util::expected<std::string, parse_error> parse_name(lex::lexer& L) {
     if (!is_name_start_tok(L.current_kind())) {
         const auto t = L.peek();
+        if (t == lex::tok::end) {
+            return util::unexpected(
+                parse_error{L.string(), "expected a name", t});
+        }
         return util::unexpected(parse_error{
             L.string(), fmt::format("found unexpected '{}'", t.spelling), t});
     }
@@ -136,6 +140,20 @@ util::expected<std::string, parse_error> parse_path(lex::lexer& L) {
 util::expected<std::string, parse_error> parse_path(const std::string& in) {
     auto L = lex::lexer(in);
     auto result = parse_path(L);
+    if (!result) {
+        return result;
+    }
+
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    return result;
+}
+
+util::expected<std::string, parse_error> parse_name(const std::string& in) {
+    auto L = lex::lexer(in);
+    auto result = parse_name(L);
     if (!result) {
         return result;
     }
