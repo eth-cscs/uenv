@@ -31,14 +31,17 @@ on:
 jobs:
   build-and-test:
     strategy:
+      # A small matrix for stage 1, which changes only the library: a release
+      # build, and a debug build with ASan (which also finds leaks) and UBSan,
+      # for each backend. The last step of stage 1 puts back the matrix of
+      # build_and_test.yml, with the leak and thread sanitizers.
       matrix:
-        buildtype: [debug, release]
-        sanitizer: [none, address, leak, undefined, thread]
         mount_backend: [kernel, fuse]
-        exclude:
-          # False positive warnings in release builds: https://godbolt.org/z/vT3nqGxzW
+        build:
           - buildtype: release
-            sanitizer: address
+            sanitizer: none
+          - buildtype: debug
+            sanitizer: address,undefined
     runs-on: ubuntu-24.04
     container:
         image: ubuntu:noble
@@ -52,7 +55,7 @@ jobs:
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ccache-linux-${{ matrix.buildtype }}-${{ matrix.sanitizer }}-${{ matrix.mount_backend }}
+          key: ccache-linux-${{ matrix.build.buildtype }}-${{ matrix.build.sanitizer }}-${{ matrix.mount_backend }}
       - name: Install compiler and build tools
         run: |
             apt install --no-install-recommends --yes \
@@ -90,8 +93,8 @@ jobs:
         # -Dslurm_plugin=true (stage 4).
         run: |
             CC="ccache gcc-12" CXX="ccache g++-12" ./meson/meson setup \
-              --buildtype ${{ matrix.buildtype }} \
-              -Db_sanitize=${{ matrix.sanitizer }} \
+              --buildtype ${{ matrix.build.buildtype }} \
+              -Db_sanitize=${{ matrix.build.sanitizer }} \
               -Dtests=enabled \
               -Dmount_backend=${{ matrix.mount_backend }} \
               -Dcli=false \
@@ -106,7 +109,7 @@ jobs:
         run: ./meson/meson compile -Cbuild
       - name: verify the binary has no unexpected runtime dependencies
         # off until stage 3: it examines the uenv binary
-        if: false && matrix.sanitizer == 'none'
+        if: false && matrix.build.sanitizer == 'none'
         run: |
           set -euo pipefail
           ldd build/uenv
