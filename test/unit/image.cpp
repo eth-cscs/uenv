@@ -26,14 +26,6 @@ uenv::config my_env_config() {
             .meta = {{n("uarch"), "zen2"}, {n("system"), "eiger"}}};
 }
 
-uenv::image_view view_of(std::vector<std::pair<const char*, const char*>> inc) {
-    uenv::image_view v;
-    for (auto [alias, name] : inc) {
-        v.include.push_back({n(alias), n(name)});
-    }
-    return v;
-}
-
 // the views of the image my-env, in 1-composition.md, "An example"
 std::map<uenv::name, uenv::image_view> my_env_views() {
     return {{n("dev"), view_of({{"prgenv-gnu", "prgenv"}, {"tools", "tools"}})},

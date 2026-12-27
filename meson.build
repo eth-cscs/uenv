@@ -152,6 +152,7 @@ lib_uenv_src = [
         'src/uenv/parse.cpp',
         'src/uenv/print.cpp',
         'src/uenv/repository.cpp',
+        'src/uenv/session.cpp',
         'src/uenv/settings.cpp',
         'src/uenv/telemetry.cpp',
         'src/uenv/uenv.cpp',

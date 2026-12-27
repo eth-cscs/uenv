@@ -139,6 +139,7 @@ unit_src = [
         'unit/strings.cpp',
         'unit/ready_fork.cpp',
         'unit/repository.cpp',
+        'unit/session.cpp',
         'unit/settings.cpp',
         'unit/setns.cpp',
         'unit/subprocess.cpp',

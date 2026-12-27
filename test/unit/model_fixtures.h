@@ -13,6 +13,7 @@
 
 #include <oci/digest.h>
 #include <oci/types.h>
+#include <uenv/image.h>
 #include <uenv/layer.h>
 #include <uenv/layer_rules.h>
 #include <uenv/mount_point.h>
@@ -128,5 +129,64 @@ inline const layer_spec tools{.name = "tools",
                               .views = {"tools"},
                               .default_view = "tools",
                               .meta = {{n("uarch"), "zen2"}}};
+
+inline const layer_spec gdb{.name = "gdb",
+                            .mount = "/user-environment",
+                            .overlay = true,
+                            .digest = 'e',
+                            .views = {"gdb"},
+                            .default_view = "gdb"};
+
+// an image view that includes the layer views in inc, as (alias, view)
+inline uenv::image_view
+view_of(std::vector<std::pair<const char*, const char*>> inc) {
+    uenv::image_view v;
+    for (auto [alias, name] : inc) {
+        v.include.push_back({n(alias), n(name)});
+    }
+    return v;
+}
+
+// an image with the layers, at their build mount points, and the views
+inline uenv::composed_image
+make_image(const char* name, std::vector<layer_spec> layers,
+           std::map<uenv::name, uenv::image_view> views = {},
+           std::optional<const char*> default_view = {}) {
+    std::vector<uenv::named_layer> nl;
+    for (const auto& l : layers) {
+        nl.push_back(at_home(l));
+    }
+    std::optional<uenv::name> d;
+    if (default_view) {
+        d = n(*default_view);
+    }
+    return uenv::make_composed_image(
+               std::nullopt,
+               {.name = n(name), .version = n("1.0"), .release = n("v1")},
+               std::move(nl), std::move(views), d)
+        .value();
+}
+
+// the image my-env of 1-composition.md, "An example"
+inline uenv::composed_image my_env() {
+    return make_image(
+        "my-env", {prgenv, tools},
+        {{n("dev"), view_of({{"prgenv-gnu", "prgenv"}, {"tools", "tools"}})},
+         {n("modules"), view_of({{"prgenv-gnu", "modules"}})}},
+        "dev");
+}
+
+// the images py-env and dbg-env of 1-composition.md, "Runtime merge": an
+// overlay layer on prgenv-gnu
+inline uenv::composed_image py_env() {
+    return make_image(
+        "py-env", {prgenv, pyenv},
+        {{n("py"), view_of({{"prgenv-gnu", "prgenv"}, {"pyenv", "pyenv"}})}},
+        "py");
+}
+inline uenv::composed_image dbg_env() {
+    return make_image("dbg-env", {prgenv, gdb},
+                      {{n("dbg"), view_of({{"gdb", "gdb"}})}}, "dbg");
+}
 
 } // namespace fixtures
