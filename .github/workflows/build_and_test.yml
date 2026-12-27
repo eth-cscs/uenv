@@ -10,6 +10,9 @@ defaults:
 on:
   merge_group:
   pull_request:
+    # PRs to composable run composable.yml, which tests only what each stage
+    # of the implementation plan has changed
+    branches-ignore: [composable]
   push:
     branches: [main]
 
