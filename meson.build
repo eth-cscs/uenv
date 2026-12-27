@@ -157,6 +157,7 @@ lib_uenv_src = [
         'src/util/detach.cpp',
         'src/util/envvars.cpp',
         'src/util/fs.cpp',
+        'src/util/jcs.cpp',
         'src/util/lex.cpp',
         'src/util/lustre.cpp',
         'src/util/parse.cpp',
