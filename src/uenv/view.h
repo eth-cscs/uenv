@@ -6,9 +6,12 @@
 #include <compare>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <fmt/core.h>
 
+#include <uenv/mount_point.h>
 #include <uenv/name.h>
 #include <util/envvars.h>
 
@@ -83,6 +86,33 @@ inline std::string format_as(const view_request& v) {
     return v.item ? fmt::format("{}:{}", *v.item, v.name) : v.name.string();
 }
 
+/// The placeholder for the root of a layer, in the values of a layer view.
+/// The mount point of a relocatable layer is not known when it is built:
+/// replace_root puts the mount point of the layer in its place.
+inline constexpr std::string_view uenv_root_placeholder = "@uenv-root@";
+
+/// A view of a layer: a description, and the patch to apply. The values of
+/// the patch can contain uenv_root_placeholder.
+struct layer_view {
+    std::string description;
+    envvars::patch env;
+};
+
+/// A view of an image: the layer views in include, and then env, are applied
+/// in order. env holds concrete paths: it has no placeholder.
+struct image_view {
+    std::string description;
+    std::vector<layer_view_ref> include;
+    envvars::patch env;
+};
+
+/// The patch p with each uenv_root_placeholder in a value replaced by mount:
+/// an exact replacement of the text. It does not change ${@NAME@}, which is
+/// read from the environment when the patch is applied.
+envvars::patch replace_root(const envvars::patch& p, const mount_point& mount);
+
+// To be removed: layer_view replaces it. It goes in step 1.6 of the plan for
+// the composable uenv, when the reader of a v1 env.json makes layer views.
 struct concrete_view {
     /// the name of the view
     std::string name;
