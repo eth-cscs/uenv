@@ -38,9 +38,12 @@ jobs:
       matrix:
         mount_backend: [kernel, fuse]
         build:
-          - buildtype: release
+          # name is for the ccache key, which can not contain a comma
+          - name: release
+            buildtype: release
             sanitizer: none
-          - buildtype: debug
+          - name: debug-asan-ubsan
+            buildtype: debug
             sanitizer: address,undefined
     runs-on: ubuntu-24.04
     container:
@@ -55,7 +58,7 @@ jobs:
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ccache-linux-${{ matrix.build.buildtype }}-${{ matrix.build.sanitizer }}-${{ matrix.mount_backend }}
+          key: ccache-linux-${{ matrix.build.name }}-${{ matrix.mount_backend }}
       - name: Install compiler and build tools
         run: |
             apt install --no-install-recommends --yes \
