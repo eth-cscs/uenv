@@ -115,6 +115,8 @@ unit_src = [
         'unit/lex.cpp',
         'unit/main.cpp',
         'unit/mount.cpp',
+        'unit/mount_point.cpp',
+        'unit/name.cpp',
         'unit/oci_auth.cpp',
         'unit/oci_client.cpp',
         'unit/oci_digest.cpp',
@@ -141,6 +143,7 @@ unit_src = [
         'unit/telemetry.cpp',
         'unit/unique_fd.cpp',
         'unit/url.cpp',
+        'unit/view.cpp',
         'unit/util_parse.cpp',
 ]
 
