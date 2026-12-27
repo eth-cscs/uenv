@@ -98,23 +98,44 @@ promote(const layer& l, const std::map<uenv::name, std::string>& meta) {
         image_views_of(l, l.config.name), l.default_view);
 }
 
-bool is_layer(const image_or_layer& x) {
-    return std::holds_alternative<layer>(x);
+image_or_layer::image_or_layer(composed_image image)
+    : value_(std::move(image)) {
 }
 
-const uenv::config& config_of(const image_or_layer& x) {
-    if (const auto* l = std::get_if<layer>(&x)) {
+image_or_layer::image_or_layer(layer l) : value_(std::move(l)) {
+}
+
+bool image_or_layer::is_layer() const {
+    return std::holds_alternative<layer>(value_);
+}
+
+const uenv::config& image_or_layer::config() const {
+    if (const auto* l = std::get_if<layer>(&value_)) {
         return l->config;
     }
-    return std::get<composed_image>(x).config();
+    return std::get<composed_image>(value_).config();
 }
 
-std::vector<named_layer> layers_of(const image_or_layer& x) {
-    if (const auto* l = std::get_if<layer>(&x)) {
+std::vector<named_layer> image_or_layer::layers() const {
+    if (const auto* l = std::get_if<layer>(&value_)) {
         return {named_layer{
             .alias = l->config.name, .mount = l->mount, .layer = *l}};
     }
-    return std::get<composed_image>(x).layers();
+    return std::get<composed_image>(value_).layers();
+}
+
+std::map<uenv::name, image_view> image_or_layer::views() const {
+    if (const auto* l = std::get_if<layer>(&value_)) {
+        return image_views_of(*l, l->config.name);
+    }
+    return std::get<composed_image>(value_).views();
+}
+
+std::optional<uenv::name> image_or_layer::default_view() const {
+    if (const auto* l = std::get_if<layer>(&value_)) {
+        return l->default_view;
+    }
+    return std::get<composed_image>(value_).default_view();
 }
 
 std::map<uenv::name, image_view> image_views_of(const layer& l,

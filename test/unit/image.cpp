@@ -157,19 +157,39 @@ TEST_CASE("image_or_layer", "[image]") {
                                   my_env_views(), n("dev"))
             .value();
 
-    REQUIRE(uenv::is_layer(layer));
-    REQUIRE_FALSE(uenv::is_layer(image));
+    REQUIRE(layer.is_layer());
+    REQUIRE_FALSE(image.is_layer());
 
-    REQUIRE(uenv::config_of(layer).name == n("tools"));
-    REQUIRE(uenv::config_of(image).name == n("my-env"));
+    REQUIRE(layer.config().name == n("tools"));
+    REQUIRE(image.config().name == n("my-env"));
 
     // a layer is at its build mount point, with its name as its alias
-    const auto ll = uenv::layers_of(layer);
+    const auto ll = layer.layers();
     REQUIRE(ll.size() == 1u);
     REQUIRE(ll[0].alias == n("tools"));
     REQUIRE(ll[0].mount == mp("/user-environment/tools"));
-    REQUIRE(aliases(uenv::layers_of(image)) ==
+    REQUIRE(aliases(image.layers()) ==
             std::vector<std::string>{"prgenv-gnu", "tools"});
+
+    // the views of an image are its image views
+    REQUIRE(image.views().size() == 2u);
+    REQUIRE(image.views().at(n("dev")).include.size() == 2u);
+    REQUIRE(image.default_view() == n("dev"));
+    // a layer gets an image view for each layer view, as in a raise
+    REQUIRE(layer.views().size() == 1u);
+    REQUIRE(layer.views().at(n("tools")).include ==
+            std::vector<uenv::layer_view_ref>{{n("tools"), n("tools")}});
+    REQUIRE(layer.default_view() == n("tools"));
+    const uenv::image_or_layer bare = make_layer(mlenv);
+    REQUIRE(bare.views().empty());
+    REQUIRE_FALSE(bare.default_view());
+
+    // a copy is a value of its own
+    auto copy = image;
+    REQUIRE(copy.config() == image.config());
+    copy = layer;
+    REQUIRE(copy.is_layer());
+    REQUIRE_FALSE(image.is_layer());
 }
 
 TEST_CASE("image_views_of: one image view for each layer view", "[image]") {

@@ -87,14 +87,27 @@ class composed_image {
 //
 
 // An image (an index), or a layer on its own (a layer manifest). A squashfs
-// file that a user gives is a layer with no layer manifest.
-using image_or_layer = std::variant<composed_image, layer>;
+// file that a user gives is a layer with no layer manifest. The functions
+// give what both kinds have, for the runtime merge.
+class image_or_layer {
+  public:
+    image_or_layer(composed_image image);
+    image_or_layer(layer l);
 
-bool is_layer(const image_or_layer& x);
-const uenv::config& config_of(const image_or_layer& x);
-// the layers of an image, or the one layer of a layer: at its build mount
-// point, with its name as its alias
-std::vector<named_layer> layers_of(const image_or_layer& x);
+    bool is_layer() const;
+    const uenv::config& config() const;
+    // the layers of an image, or the one layer of a layer: at its build mount
+    // point, with its name as its alias
+    std::vector<named_layer> layers() const;
+    // the views of an image, or an image view for each view of a layer, as in
+    // a raise
+    std::map<uenv::name, image_view> views() const;
+    std::optional<uenv::name> default_view() const;
+
+  private:
+    std::variant<composed_image, layer> value_;
+};
+
 // an image view for each view of the layer l, which has the alias alias: the
 // image view includes the layer view, and has the same name
 std::map<uenv::name, image_view> image_views_of(const layer& l,

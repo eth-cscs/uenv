@@ -6,7 +6,6 @@
 #include <optional>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <fmt/core.h>
@@ -42,37 +41,21 @@ bool has_alias(const std::vector<named_layer>& layers,
                        [&](const named_layer& l) { return l.alias == alias; });
 }
 
-// the image views of an item, named as in its config: for a layer, one for
-// each layer view, as in a raise
-std::map<uenv::name, image_view> item_views(const image_or_layer& x) {
-    if (const auto* l = std::get_if<layer>(&x)) {
-        return image_views_of(*l, l->config.name);
-    }
-    return std::get<composed_image>(x).views();
-}
-
-std::optional<uenv::name> item_default_view(const image_or_layer& x) {
-    if (const auto* l = std::get_if<layer>(&x)) {
-        return l->default_view;
-    }
-    return std::get<composed_image>(x).default_view();
-}
-
 // one item with no alias and no mount point: the item as it is, and its views
 // keep their names, with no item
 merged_items merge_one(const resolved_uenv& it) {
     const auto& src = it.source;
     merged_items out;
-    out.layers = layers_of(src);
-    session_item si{.name = config_of(src).name};
+    out.layers = src.layers();
+    session_item si{.name = src.config().name};
     for (const auto& l : out.layers) {
         si.layers.push_back(l.alias);
     }
     out.session_items.push_back(std::move(si));
-    for (auto& [name, v] : item_views(src)) {
+    for (auto& [name, v] : src.views()) {
         out.views.emplace(image_view_name{.name = name}, std::move(v));
     }
-    if (auto d = item_default_view(src)) {
+    if (auto d = src.default_view()) {
         out.default_views.push_back({.name = *d});
     }
     return out;
@@ -92,7 +75,7 @@ merge(std::vector<resolved_uenv> items) {
     merged_items out;
     for (const auto& it : items) {
         const auto& src = it.source;
-        const auto& cfg = config_of(src);
+        const auto& cfg = src.config();
         const uenv::name item_name = it.alias.value_or(cfg.name);
 
         for (const auto& other : out.session_items) {
@@ -104,10 +87,10 @@ merge(std::vector<resolved_uenv> items) {
             }
         }
 
-        auto item_layers = layers_of(src);
+        auto item_layers = src.layers();
         // only a layer can move: an image stays at the mount points of its
         // image config
-        if (it.mount && !is_layer(src) &&
+        if (it.mount && !src.is_layer() &&
             (item_layers.size() != 1u ||
              *it.mount != item_layers.front().mount)) {
             return util::unexpected{fmt::format(
@@ -160,13 +143,13 @@ merge(std::vector<resolved_uenv> items) {
         // the image views of the item, with the name of the item. Each
         // include names a layer of the item: the checks of an image, and
         // image_views_of for a layer, make sure of it.
-        for (auto& [name, v] : item_views(src)) {
+        for (auto& [name, v] : src.views()) {
             for (auto& inc : v.include) {
                 inc.alias = rename.at(inc.alias);
             }
             out.views[{.item = item_name, .name = name}] = std::move(v);
         }
-        if (auto d = item_default_view(src)) {
+        if (auto d = src.default_view()) {
             out.default_views.push_back({.item = item_name, .name = *d});
         }
     }
