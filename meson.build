@@ -140,6 +140,7 @@ lib_uenv_src = [
         'src/uenv/complete.cpp',
         'src/uenv/elastic.cpp',
         'src/uenv/env.cpp',
+        'src/uenv/image.cpp',
         'src/uenv/join_context.cpp',
         'src/uenv/layer.cpp',
         'src/uenv/layer_rules.cpp',

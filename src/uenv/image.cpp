@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+#include <uenv/image.h>
+#include <uenv/layer.h>
+#include <uenv/layer_rules.h>
+#include <uenv/name.h>
+#include <uenv/view.h>
+#include <util/expected.h>
+
+namespace uenv {
+
+composed_image::composed_image(std::optional<oci::digest> digest,
+                               std::vector<named_layer> layers,
+                               uenv::config cfg,
+                               std::map<uenv::name, image_view> views,
+                               std::optional<uenv::name> default_view)
+    : digest_(std::move(digest)), layers_(std::move(layers)),
+      config_(std::move(cfg)), views_(std::move(views)),
+      default_view_(std::move(default_view)) {
+}
+
+const std::optional<oci::digest>& composed_image::digest() const {
+    return digest_;
+}
+const std::vector<named_layer>& composed_image::layers() const {
+    return layers_;
+}
+const uenv::config& composed_image::config() const {
+    return config_;
+}
+const std::map<uenv::name, image_view>& composed_image::views() const {
+    return views_;
+}
+const std::optional<uenv::name>& composed_image::default_view() const {
+    return default_view_;
+}
+
+util::expected<composed_image, std::string>
+composed_image::checked(std::optional<oci::digest> digest, uenv::config cfg,
+                        std::vector<named_layer> layers,
+                        std::map<uenv::name, image_view> views,
+                        std::optional<uenv::name> default_view) {
+    if (layers.empty()) {
+        return util::unexpected{"an image must have at least one layer"};
+    }
+    sort_layers(layers);
+
+    // each check of an image always applies: the first break is the error
+    if (auto b = check_layers(layers); !b.empty()) {
+        return util::unexpected{std::move(b.front().error)};
+    }
+    std::vector<uenv::name> defaults;
+    if (default_view) {
+        defaults.push_back(*default_view);
+    }
+    if (auto b = check_views(layers, views, defaults); !b.empty()) {
+        return util::unexpected{std::move(b.front().error)};
+    }
+
+    return composed_image(std::move(digest), std::move(layers), std::move(cfg),
+                          std::move(views), std::move(default_view));
+}
+
+util::expected<composed_image, std::string>
+make_composed_image(std::optional<oci::digest> digest, config cfg,
+                    std::vector<named_layer> layers,
+                    std::map<uenv::name, image_view> views,
+                    std::optional<uenv::name> default_view) {
+    return composed_image::checked(std::move(digest), std::move(cfg),
+                                   std::move(layers), std::move(views),
+                                   std::move(default_view));
+}
+
+util::expected<composed_image, std::string> raise_layer(const layer& l) {
+    return composed_image::checked(
+        std::nullopt, l.config,
+        {named_layer{.alias = l.config.name, .mount = l.mount, .layer = l}},
+        image_views_of(l, l.config.name), l.default_view);
+}
+
+util::expected<composed_image, std::string>
+promote(const layer& l, const std::map<uenv::name, std::string>& meta) {
+    auto cfg = l.config;
+    for (const auto& [key, value] : meta) {
+        cfg.meta.insert_or_assign(key, value);
+    }
+    return composed_image::checked(
+        std::nullopt, std::move(cfg),
+        {named_layer{.alias = l.config.name, .mount = l.mount, .layer = l}},
+        image_views_of(l, l.config.name), l.default_view);
+}
+
+bool is_layer(const image_or_layer& x) {
+    return std::holds_alternative<layer>(x);
+}
+
+const uenv::config& config_of(const image_or_layer& x) {
+    if (const auto* l = std::get_if<layer>(&x)) {
+        return l->config;
+    }
+    return std::get<composed_image>(x).config();
+}
+
+std::vector<named_layer> layers_of(const image_or_layer& x) {
+    if (const auto* l = std::get_if<layer>(&x)) {
+        return {named_layer{
+            .alias = l->config.name, .mount = l->mount, .layer = *l}};
+    }
+    return std::get<composed_image>(x).layers();
+}
+
+std::map<uenv::name, image_view> image_views_of(const layer& l,
+                                                const uenv::name& alias) {
+    std::map<uenv::name, image_view> views;
+    for (const auto& [name, _] : l.views) {
+        views[name] = image_view{.include = {{.alias = alias, .view = name}}};
+    }
+    return views;
+}
+
+} // namespace uenv

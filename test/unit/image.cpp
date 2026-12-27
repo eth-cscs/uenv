@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_all.hpp>
+
+#include <uenv/image.h>
+#include <uenv/layer.h>
+#include <uenv/view.h>
+
+#include "model_fixtures.h"
+
+using namespace fixtures;
+
+namespace {
+
+uenv::config my_env_config() {
+    return {.name = n("my-env"),
+            .version = n("1.0"),
+            .release = n("v1"),
+            .description = "compilers and my tools",
+            .meta = {{n("uarch"), "zen2"}, {n("system"), "eiger"}}};
+}
+
+uenv::image_view view_of(std::vector<std::pair<const char*, const char*>> inc) {
+    uenv::image_view v;
+    for (auto [alias, name] : inc) {
+        v.include.push_back({n(alias), n(name)});
+    }
+    return v;
+}
+
+// the views of the image my-env, in 1-composition.md, "An example"
+std::map<uenv::name, uenv::image_view> my_env_views() {
+    return {{n("dev"), view_of({{"prgenv-gnu", "prgenv"}, {"tools", "tools"}})},
+            {n("modules"), view_of({{"prgenv-gnu", "modules"}})}};
+}
+
+} // namespace
+
+TEST_CASE("make_composed_image: the image my-env", "[image]") {
+    // the layers in any order: the image sorts them
+    auto img = uenv::make_composed_image(digest('f'), my_env_config(),
+                                         {at_home(tools), at_home(prgenv)},
+                                         my_env_views(), n("dev"));
+    REQUIRE(img);
+    REQUIRE(img->digest() == digest('f'));
+    REQUIRE(aliases(img->layers()) ==
+            std::vector<std::string>{"prgenv-gnu", "tools"});
+    REQUIRE(img->config() == my_env_config());
+    REQUIRE(img->views().size() == 2u);
+    REQUIRE(img->default_view() == n("dev"));
+
+    // not stored yet: no digest
+    auto unstored = uenv::make_composed_image(std::nullopt, my_env_config(),
+                                              {at_home(prgenv)}, {}, {});
+    REQUIRE(unstored);
+    REQUIRE_FALSE(unstored->digest());
+}
+
+TEST_CASE("make_composed_image: an overlay stack keeps its order", "[image]") {
+    auto img = uenv::make_composed_image(
+        std::nullopt, my_env_config(),
+        {at_home(tools), at_home(prgenv), at_home(pyenv), at_home(mlenv)}, {},
+        {});
+    REQUIRE(img);
+    REQUIRE(aliases(img->layers()) ==
+            std::vector<std::string>{"prgenv-gnu", "pyenv", "mlenv", "tools"});
+}
+
+TEST_CASE("make_composed_image: each check of an image is an error",
+          "[image]") {
+    auto error = [](std::vector<uenv::named_layer> layers,
+                    std::map<uenv::name, uenv::image_view> views = {},
+                    std::optional<uenv::name> default_view = {}) {
+        auto img = uenv::make_composed_image(
+            std::nullopt, my_env_config(), std::move(layers), std::move(views),
+            std::move(default_view));
+        REQUIRE_FALSE(img);
+        return img.error();
+    };
+
+    REQUIRE(error({}) == "an image must have at least one layer");
+    REQUIRE(error({at("x", "/a", tools), at("x", "/b", tools)}) ==
+            "two layers have the same alias 'x'");
+    // a break that a session can relax is an error in an image, with no hint
+    REQUIRE(error({at("prgenv-gnu", "/opt/gnu", prgenv)}) ==
+            "the layer 'prgenv-gnu' is not relocatable: it can only be mounted "
+            "at /user-environment, not /opt/gnu");
+    REQUIRE(error({at_home(pyenv)}) ==
+            "the layer 'pyenv' is an overlay layer: it needs a base below it "
+            "at /user-environment");
+    REQUIRE(error({at_home(prgenv)}, my_env_views()) ==
+            "the image view 'dev' includes 'tools:tools', but there is no "
+            "layer with the alias 'tools'");
+    REQUIRE(error({at_home(prgenv)}, {}, n("dev")) ==
+            "the default view 'dev' is not a view of the image");
+}
+
+TEST_CASE("raise_layer: the raise of the layer tools", "[image]") {
+    const auto l = make_layer(tools);
+    auto img = uenv::raise_layer(l);
+    REQUIRE(img);
+    REQUIRE_FALSE(img->digest());
+    REQUIRE(img->config() == l.config);
+    REQUIRE(img->layers().size() == 1u);
+    REQUIRE(img->layers()[0].alias == n("tools"));
+    REQUIRE(img->layers()[0].mount == mp("/user-environment/tools"));
+    REQUIRE(img->layers()[0].layer.digest() == digest('d'));
+    // an image view for each layer view
+    REQUIRE(img->views().size() == 1u);
+    const auto& v = img->views().at(n("tools"));
+    REQUIRE(v.include ==
+            std::vector<uenv::layer_view_ref>{{n("tools"), n("tools")}});
+    REQUIRE(v.env.scalars().empty());
+    REQUIRE(v.env.prefix_paths().empty());
+    REQUIRE(img->default_view() == n("tools"));
+
+    // a layer with no views and no default view
+    auto bare = uenv::raise_layer(
+        make_layer({.name = "bare", .mount = "/bare", .digest = 'e'}));
+    REQUIRE(bare);
+    REQUIRE(bare->views().empty());
+    REQUIRE_FALSE(bare->default_view());
+}
+
+TEST_CASE("raise_layer: an overlay layer can not be raised", "[image]") {
+    auto img = uenv::raise_layer(make_layer(pyenv));
+    REQUIRE_FALSE(img);
+    REQUIRE(img.error() == "the layer 'pyenv' is an overlay layer: it needs a "
+                           "base below it at /user-environment");
+}
+
+TEST_CASE("promote: the raise, with more meta", "[image]") {
+    const auto l = make_layer(tools);
+    auto img =
+        uenv::promote(l, {{n("system"), "daint"}, {n("uarch"), "gh200"}});
+    REQUIRE(img);
+    REQUIRE_FALSE(img->digest());
+    // a new key is added, and a key of the layer gets the new value
+    REQUIRE(img->config().meta ==
+            std::map<uenv::name, std::string>{{n("system"), "daint"},
+                                              {n("uarch"), "gh200"}});
+    REQUIRE(img->config().name == n("tools"));
+    // the layers and the views are those of the raise
+    auto raised = uenv::raise_layer(l);
+    REQUIRE(aliases(img->layers()) == aliases(raised->layers()));
+    REQUIRE(img->views().size() == raised->views().size());
+    REQUIRE(img->default_view() == raised->default_view());
+    // the layer is not changed
+    REQUIRE(img->layers()[0].layer.config.meta == l.config.meta);
+
+    REQUIRE_FALSE(uenv::promote(make_layer(pyenv), {}));
+}
+
+TEST_CASE("image_or_layer", "[image]") {
+    const uenv::image_or_layer layer = make_layer(tools);
+    const uenv::image_or_layer image =
+        uenv::make_composed_image(digest('f'), my_env_config(),
+                                  {at_home(prgenv), at_home(tools)},
+                                  my_env_views(), n("dev"))
+            .value();
+
+    REQUIRE(uenv::is_layer(layer));
+    REQUIRE_FALSE(uenv::is_layer(image));
+
+    REQUIRE(uenv::config_of(layer).name == n("tools"));
+    REQUIRE(uenv::config_of(image).name == n("my-env"));
+
+    // a layer is at its build mount point, with its name as its alias
+    const auto ll = uenv::layers_of(layer);
+    REQUIRE(ll.size() == 1u);
+    REQUIRE(ll[0].alias == n("tools"));
+    REQUIRE(ll[0].mount == mp("/user-environment/tools"));
+    REQUIRE(aliases(uenv::layers_of(image)) ==
+            std::vector<std::string>{"prgenv-gnu", "tools"});
+}
+
+TEST_CASE("image_views_of: one image view for each layer view", "[image]") {
+    const auto views = uenv::image_views_of(make_layer(prgenv), n("gnu"));
+    REQUIRE(views.size() == 2u);
+    REQUIRE(views.at(n("prgenv")).include ==
+            std::vector<uenv::layer_view_ref>{{n("gnu"), n("prgenv")}});
+    REQUIRE(views.at(n("modules")).include ==
+            std::vector<uenv::layer_view_ref>{{n("gnu"), n("modules")}});
+    REQUIRE(uenv::image_views_of(make_layer(mlenv), n("ml")).empty());
+}

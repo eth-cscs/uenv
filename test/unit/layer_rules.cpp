@@ -8,99 +8,14 @@
 
 #include <catch2/catch_all.hpp>
 
-#include <oci/digest.h>
-#include <oci/types.h>
 #include <uenv/layer.h>
 #include <uenv/layer_rules.h>
-#include <uenv/mount_point.h>
-#include <uenv/name.h>
 #include <uenv/view.h>
 
-namespace {
+#include "model_fixtures.h"
 
+using namespace fixtures;
 using kind_t = uenv::rule_break::kind_t;
-
-uenv::name n(const char* text) {
-    return uenv::name::parse(text).value();
-}
-
-uenv::mount_point mp(const char* text) {
-    return uenv::mount_point::parse(text).value();
-}
-
-struct layer_spec {
-    const char* name;
-    const char* mount;
-    bool relocatable = false;
-    bool overlay = false;
-    // the digest of the layer manifest: none for a squashfs file
-    std::optional<char> digest = {};
-    std::optional<std::string> file = {};
-    std::vector<const char*> views = {};
-};
-
-uenv::layer make_layer(const layer_spec& s) {
-    std::map<uenv::name, uenv::layer_view> views;
-    for (auto v : s.views) {
-        views[n(v)] = {};
-    }
-    auto cfg = uenv::layer_config::make({.name = n(s.name)}, mp(s.mount),
-                                        s.relocatable, s.overlay, views, {})
-                   .value();
-    uenv::storage store{.size = 1, .file = s.file};
-    std::optional<oci::descriptor> manifest;
-    if (s.digest) {
-        const auto d =
-            oci::digest::parse("sha256:" + std::string(64, *s.digest)).value();
-        store.digest = d;
-        manifest = oci::descriptor{.media_type = "m", .digest = d, .size = 1};
-    }
-    return uenv::layer::make(cfg, store, manifest).value();
-}
-
-// a layer at its build mount point, with its name as its alias
-uenv::named_layer at_home(const layer_spec& s) {
-    return {.alias = n(s.name), .mount = mp(s.mount), .layer = make_layer(s)};
-}
-
-uenv::named_layer at(const char* alias, const char* mount,
-                     const layer_spec& s) {
-    return {.alias = n(alias), .mount = mp(mount), .layer = make_layer(s)};
-}
-
-const layer_spec prgenv{.name = "prgenv-gnu",
-                        .mount = "/user-environment",
-                        .digest = 'a',
-                        .views = {"default", "modules"}};
-const layer_spec pyenv{.name = "pyenv",
-                       .mount = "/user-environment",
-                       .overlay = true,
-                       .digest = 'b',
-                       .views = {"pyenv"}};
-const layer_spec mlenv{.name = "mlenv",
-                       .mount = "/user-environment",
-                       .overlay = true,
-                       .digest = 'c'};
-const layer_spec tools{.name = "tools",
-                       .mount = "/user-environment/tools",
-                       .relocatable = true,
-                       .digest = 'd',
-                       .views = {"tools"}};
-
-std::vector<uenv::named_layer> sorted(std::vector<uenv::named_layer> layers) {
-    uenv::sort_layers(layers);
-    return layers;
-}
-
-std::vector<std::string> aliases(const std::vector<uenv::named_layer>& v) {
-    std::vector<std::string> out;
-    for (auto& l : v) {
-        out.push_back(l.alias.string());
-    }
-    return out;
-}
-
-} // namespace
 
 TEST_CASE("sort_layers sorts by mount point, and keeps each stack in order",
           "[layer_rules]") {
@@ -251,7 +166,7 @@ TEST_CASE("check_views: the includes and the default views", "[layer_rules]") {
     };
 
     std::map<uenv::name, uenv::image_view> views{
-        {n("dev"), view({{"prgenv-gnu", "default"}, {"tools", "tools"}})},
+        {n("dev"), view({{"prgenv-gnu", "prgenv"}, {"tools", "tools"}})},
         {n("plain"), {}}};
     REQUIRE(uenv::check_views(layers, views, {n("dev")}).empty());
     REQUIRE(uenv::check_views(layers, views, {}).empty());
