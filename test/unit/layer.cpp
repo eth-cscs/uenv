@@ -36,7 +36,7 @@ oci::descriptor manifest_of(char c) {
                            .size = 1234};
 }
 
-// the layer "tools" of 1-composition.md, "Layers"
+// tools: a relocatable layer, with one view
 uenv::config tools_config() {
     return {.name = n("tools"),
             .version = n("1.0"),

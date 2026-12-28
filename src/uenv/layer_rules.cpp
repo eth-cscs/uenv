@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <fmt/core.h>
@@ -143,8 +144,6 @@ std::vector<rule_break> views_breaks(const std::vector<named_layer>& layers,
     return out;
 }
 
-} // namespace
-
 void sort_layers(std::vector<named_layer>& layers) {
     std::stable_sort(layers.begin(), layers.end(),
                      [](const named_layer& a, const named_layer& b) {
@@ -152,6 +151,7 @@ void sort_layers(std::vector<named_layer>& layers) {
                      });
 }
 
+// the breaks of the rules of the layers, which are sorted
 std::vector<rule_break> check_layers(const std::vector<named_layer>& layers) {
     std::vector<rule_break> out;
 
@@ -188,6 +188,31 @@ std::vector<rule_break> check_layers(const std::vector<named_layer>& layers) {
         first = end;
     }
     return out;
+}
+
+} // namespace
+
+checked_layers::checked_layers(std::vector<named_layer> layers,
+                               std::vector<rule_break> breaks)
+    : layers_(std::move(layers)), breaks_(std::move(breaks)) {
+}
+
+checked_layers checked_layers::make(std::vector<named_layer> layers) {
+    sort_layers(layers);
+    auto breaks = check_layers(layers);
+    return checked_layers(std::move(layers), std::move(breaks));
+}
+
+const std::vector<named_layer>& checked_layers::layers() const {
+    return layers_;
+}
+
+const std::vector<rule_break>& checked_layers::breaks() const {
+    return breaks_;
+}
+
+std::vector<named_layer> checked_layers::take() && {
+    return std::move(layers_);
 }
 
 std::vector<rule_break>

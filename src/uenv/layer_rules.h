@@ -38,23 +38,39 @@ struct rule_break {
     std::string warning = {};
 };
 
-// Sort layers by their image mount point. The sort is stable: the layers of
-// an overlay stack have the same mount point, and keep their order, from the
-// bottom to the top. A parent mount point comes before the mount points in
-// it, so the result is also an order in which to mount the layers.
-void sort_layers(std::vector<named_layer>& layers);
+// A list of layers, sorted, with each break of the rules of the list. Only
+// make() makes one, so the layers are always sorted, and the breaks are those
+// of the layers. Which breaks are errors is for the caller to decide.
+class checked_layers {
+  public:
+    // Sort the layers by their mount point. The sort is stable: the layers of
+    // an overlay stack have the same mount point, and keep their order, from
+    // the bottom to the top. A parent mount point comes before the mount
+    // points in it, so the result is also an order in which to mount the
+    // layers. Then find the breaks of the rules:
+    //  - two layers with the same alias
+    //  - a layer that is not relocatable, at a mount point that is not its
+    //    build mount point (move)
+    //  - the same layer two times in one overlay stack
+    //  - an overlay layer at the bottom of a stack, or alone at a mount point
+    //    (overlay)
+    //  - a layer above the bottom of a stack that is not an overlay layer
+    //    (overlay)
+    static checked_layers make(std::vector<named_layer> layers);
 
-// The breaks of the rules of the layers in `layers`, which sort_layers has
-// sorted:
-//  - two layers with the same alias
-//  - a layer that is not relocatable, at a mount point that is not its build
-//    mount point (move)
-//  - the same layer two times in one overlay stack
-//  - an overlay layer at the bottom of a stack, or alone at a mount point
-//    (overlay)
-//  - a layer above the bottom of a stack that is not an overlay layer
-//    (overlay)
-std::vector<rule_break> check_layers(const std::vector<named_layer>& layers);
+    const std::vector<named_layer>& layers() const;
+    // in the order of the layers
+    const std::vector<rule_break>& breaks() const;
+    // the sorted layers, to move into an image or a session
+    std::vector<named_layer> take() &&;
+
+  private:
+    checked_layers(std::vector<named_layer> layers,
+                   std::vector<rule_break> breaks);
+
+    std::vector<named_layer> layers_;
+    std::vector<rule_break> breaks_;
+};
 
 // The breaks of the rules of the views of an image, with the layers in
 // `layers`:
@@ -62,7 +78,7 @@ std::vector<rule_break> check_layers(const std::vector<named_layer>& layers);
 //    exist
 //  - a default view that is not a view
 // Each break is hard. The views of a stored image have names, and the views
-// of a session have the name of the item too.
+// of a session have the name of their uenv too.
 std::vector<rule_break>
 check_views(const std::vector<named_layer>& layers,
             const std::map<uenv::name, image_view>& views,

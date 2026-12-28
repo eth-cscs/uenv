@@ -58,7 +58,8 @@ struct uenv_info {
 
 /// A resolved uenv paired with an optional CLI-provided mount override.
 /// Passed to concretise_env after resolve_uenv has been called by the caller.
-struct resolved_uenv {
+/// To be removed: resolved_uenv in session.h replaces it, in step 1.6.
+struct v1_resolved_uenv {
     uenv_info info;
     // mount point explicitly provided on the CLI (overrides metadata mount)
     std::optional<std::string> mount_override;
@@ -103,13 +104,13 @@ resolve_uenv(const uenv_description& desc, const repo_list& repos);
 
 /// Parse a raw CLI uenv description string, apply system filtering, and
 /// resolve each entry against the provided repos. Returns the vector of
-/// resolved_uenv ready to pass to concretise_env.
-util::expected<std::vector<resolved_uenv>, std::string>
+/// v1_resolved_uenv ready to pass to concretise_env.
+util::expected<std::vector<v1_resolved_uenv>, std::string>
 resolve_uenv_args(const std::string& uenv_description, const repo_list& repos,
                   std::optional<std::string> system_name = std::nullopt);
 
 util::expected<env, std::string>
-concretise_env(const std::vector<resolved_uenv>& uenvs,
+concretise_env(const std::vector<v1_resolved_uenv>& uenvs,
                const std::optional<std::string>& view_args,
                const std::string& uenv_description, const repo_list& repos,
                bool use_default_views);
