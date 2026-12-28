@@ -5,11 +5,13 @@
 
 // The objects that uenv stores and pushes, as OCI objects: the media types,
 // the encoding, the configs of a layer and of an image, the layer manifest, the
-// wrapper manifest and the index, the objects of a layer or an image, and their
-// tags. The OCI types themselves (descriptor, manifest, index, blob, tag) are
-// in src/oci.
+// wrapper manifest and the index, the objects of a layer or an image, how to
+// load them, and their tags. The OCI types themselves (descriptor, manifest,
+// index, blob, tag) are in src/oci.
 
 #include <cstdint>
+#include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -224,6 +226,38 @@ struct image_objects {
 // The objects of an image. Each layer of the image must have a layer manifest.
 util::expected<image_objects, std::string>
 make_image_objects(const composed_image& img);
+
+//
+// loading
+//
+
+// The bytes of the blob with the digest d, or why they can not be read. The
+// loader checks the bytes against the digest, and against the size in the
+// descriptor that refers to them: a reader does not have to.
+using blob_reader =
+    std::function<util::expected<std::string, std::string>(const oci::digest&)>;
+
+// The local file of the file system image with the digest d, if there is one.
+using file_locator =
+    std::function<std::optional<std::filesystem::path>(const oci::digest&)>;
+
+// An image or a layer on its own, as it was loaded, and the descriptor of each
+// blob that it refers to.
+struct loaded_object {
+    image_or_layer object;
+    // each blob once, the index or the layer manifest first: the media type,
+    // the digest and the size, not the content. The file system images are in
+    // the list, but they are not read.
+    std::vector<oci::descriptor> descriptors;
+};
+
+// Load the image whose index, or the layer whose layer manifest, has the
+// digest d. The layer manifests, the configs and the wrapper manifest are read
+// with read, and checked with the readers above. The file of each file system
+// image is the one that locate gives.
+util::expected<loaded_object, std::string>
+load_object(const oci::digest& d, const blob_reader& read,
+            const file_locator& locate);
 
 //
 // tags
