@@ -49,6 +49,13 @@ util::expected<label_query, std::string>
 query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
                const std::optional<std::string>& default_system);
 
+// Parse a label as a query: [+]label, where '+' is the layer marker, for
+// example +netcdf/4.9:v1@daint, or [+]id. An empty label matches each image,
+// and "+" on its own each layer.
+util::expected<label_query, std::string>
+parse_label_query(std::string_view text, const label_keys& keys,
+                  const std::optional<std::string>& default_system);
+
 // A repository of the configuration, open to read.
 struct opened_store {
     repo_description repo;

@@ -308,6 +308,27 @@ TEST_CASE("parse env_view list", "[parse]") {
     }
 }
 
+TEST_CASE("parse the layer marker", "[parse]") {
+    auto m = uenv::parse_layer_marker("+netcdf/4.9:v1");
+    REQUIRE(m.layer);
+    REQUIRE(m.rest == "netcdf/4.9:v1");
+    m = uenv::parse_layer_marker("netcdf/4.9:v1");
+    REQUIRE_FALSE(m.layer);
+    REQUIRE(m.rest == "netcdf/4.9:v1");
+    m = uenv::parse_layer_marker("+");
+    REQUIRE(m.layer);
+    REQUIRE(m.rest.empty());
+    m = uenv::parse_layer_marker("");
+    REQUIRE_FALSE(m.layer);
+    REQUIRE(m.rest.empty());
+    // only the first character is a marker
+    m = uenv::parse_layer_marker("app/1.0+cuda");
+    REQUIRE_FALSE(m.layer);
+    m = uenv::parse_layer_marker("++app");
+    REQUIRE(m.layer);
+    REQUIRE(m.rest == "+app");
+}
+
 TEST_CASE("parse the entries of a uenv list", "[parse]") {
     {
         auto r = uenv::parse_uenv_list_entries("prgenv-gnu/24.11:v1");

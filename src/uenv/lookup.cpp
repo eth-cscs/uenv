@@ -16,6 +16,7 @@
 #include <uenv/lookup.h>
 #include <uenv/name.h>
 #include <uenv/oci_format.h>
+#include <uenv/parse.h>
 #include <uenv/record_db.h>
 #include <uenv/repo_config.h>
 #include <uenv/store.h>
@@ -98,6 +99,23 @@ query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
     }
     if (label.uarch) {
         q.query.meta[keys.percent] = *label.uarch;
+    }
+    return q;
+}
+
+util::expected<label_query, std::string>
+parse_label_query(std::string_view text, const label_keys& keys,
+                  const std::optional<std::string>& default_system) {
+    const auto marked = parse_layer_marker(text);
+    auto label = parse_uenv_label(std::string{marked.rest});
+    if (!label) {
+        return unexpected{fmt::format("invalid label '{}': {}", text,
+                                      label.error().message())};
+    }
+    auto q = query_of_label(marked.layer, *label, keys, default_system);
+    if (!q) {
+        return unexpected{
+            fmt::format("invalid label '{}': {}", text, q.error())};
     }
     return q;
 }

@@ -35,6 +35,13 @@ parse_env_view_description(const std::string& arg);
 util::expected<std::vector<uenv_description>, parse_error>
 parse_uenv_args(const std::string& arg);
 
+// The layer marker '+' at the start of a label, and the text after it.
+struct layer_marker {
+    bool layer = false;
+    std::string_view rest;
+};
+layer_marker parse_layer_marker(std::string_view in);
+
 // One uenv of the list of uenv run, uenv start and srun --uenv, as it is
 // written: [alias=][+](label|path)[:mount]. The '+' is the layer marker.
 struct uenv_list_entry {

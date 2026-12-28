@@ -165,6 +165,52 @@ TEST_CASE("lookup: the query of a label", "[lookup]") {
     }
 }
 
+TEST_CASE("lookup: parse_label_query", "[lookup]") {
+    auto parse = [](const char* text) {
+        return uenv::parse_label_query(text, {}, "daint");
+    };
+    auto q = parse("+netcdf/4.9:v1%zen2");
+    REQUIRE(q);
+    REQUIRE(q->layer);
+    REQUIRE(q->query.name == n("netcdf"));
+    REQUIRE(q->query.version == n("4.9"));
+    REQUIRE(q->query.release == n("v1"));
+    REQUIRE(q->query.meta == std::map<uenv::name, std::string>{
+                                 {n("system"), "daint"}, {n("uarch"), "zen2"}});
+    q = parse("prgenv-gnu@*");
+    REQUIRE(q);
+    REQUIRE_FALSE(q->layer);
+    REQUIRE(q->query.meta.empty());
+    // an id, with and without the marker
+    const auto hex = std::string{digest('a').hex()};
+    q = parse(("+" + hex.substr(0, 16)).c_str());
+    REQUIRE(q);
+    REQUIRE(q->layer);
+    REQUIRE(q->query.id);
+    q = parse(("sha256:" + hex).c_str());
+    REQUIRE(q);
+    REQUIRE(q->query.id ==
+            std::variant<oci::digest, util::uenv_id>{digest('a')});
+    // each image, or each layer, of the system
+    for (const auto* text : {"", "+"}) {
+        q = parse(text);
+        REQUIRE(q);
+        REQUIRE(q->layer == (text[0] == '+'));
+        REQUIRE_FALSE(q->query.name);
+        REQUIRE_FALSE(q->query.id);
+        REQUIRE(q->query.meta ==
+                std::map<uenv::name, std::string>{{n("system"), "daint"}});
+    }
+    // errors
+    for (const auto* text : {"++app", "app/", "app b", "app:/mnt"}) {
+        CAPTURE(text);
+        q = parse(text);
+        REQUIRE_FALSE(q);
+        REQUIRE(
+            q.error().starts_with(fmt::format("invalid label '{}': ", text)));
+    }
+}
+
 TEST_CASE("lookup: find_unique", "[lookup]") {
     two_repos r;
     const auto base = layer("prgenv-gnu", 'c', "/user-environment");

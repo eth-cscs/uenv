@@ -514,6 +514,15 @@ parse_env_view_description(const std::string& arg) {
     return views;
 }
 
+layer_marker parse_layer_marker(std::string_view in) {
+    auto L = lex::lexer(in);
+    if (L.current_kind() != lex::tok::plus) {
+        return layer_marker{.rest = in};
+    }
+    L.next();
+    return layer_marker{.layer = true, .rest = in.substr(L.peek().loc)};
+}
+
 util::expected<std::vector<uenv_list_entry>, parse_error>
 parse_uenv_list_entries(const std::string& arg) {
     const std::string sanitised = util::strip(arg);
