@@ -217,6 +217,8 @@ changing that code path, check they are actually running rather than skipping.
 - `src/uenv/` - Core library shared between CLI and Slurm plugin
   - Environment management (`env.h/cpp`, `uenv.h/cpp`)
   - Repository/database operations (`repository.h/cpp`)
+  - Configuration of repositories: `repo_list`, `repo_label`,
+    `default_repo_path()` (`repo_config.h/cpp`)
   - Parsing (`parse.h/cpp`, `lex.h` in util)
   - Mounting (`mount.h/cpp`, plus exactly one of `mount_kernel.h/cpp` or
     `mount_rootless.h/cpp` — chosen by the `mount_backend` build option, see
@@ -253,7 +255,7 @@ layer, which a site sets in `/etc/uenv/config.toml`, e.g.
 `path = "/ritom/scratch/cscs/${USER}/.uenv-images"` with `priority = 9`.
 Repository paths expand `${VAR}` (not bare `$VAR`) and are then validated with
 `parse_path`. With no such entry, `default_repo_path()`
-(`src/uenv/repository.cpp`) falls back to `$SCRATCH/.uenv-images`, then
+(`src/uenv/repo_config.cpp`) falls back to `$SCRATCH/.uenv-images`, then
 `$HOME/.uenv/repo`. The name matters: `repo_list::accumulate` lets an entry from
 a more specific layer replace one with the same name, so the configured
 `default` entry replaces the built-in fallback.
