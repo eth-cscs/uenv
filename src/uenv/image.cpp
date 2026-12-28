@@ -129,6 +129,14 @@ bool image_or_layer::is_layer() const {
     return std::holds_alternative<layer>(value_);
 }
 
+const composed_image& image_or_layer::as_image() const {
+    return std::get<composed_image>(value_);
+}
+
+const layer& image_or_layer::as_layer() const {
+    return std::get<layer>(value_);
+}
+
 const label_config& image_or_layer::label() const {
     if (const auto* l = std::get_if<layer>(&value_)) {
         return l->label;

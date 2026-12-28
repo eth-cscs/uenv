@@ -1,11 +1,15 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <algorithm>
+#include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <catch2/catch_all.hpp>
@@ -19,6 +23,7 @@
 #include <uenv/oci_format.h>
 #include <uenv/view.h>
 #include <util/envvars.h>
+#include <util/expected.h>
 
 #include "model_fixtures.h"
 
@@ -846,4 +851,304 @@ TEST_CASE("oci_format: encode", "[oci_format]") {
     // what JCS can not encode
     REQUIRE_FALSE(of::encode(json(1.5)));
     REQUIRE_FALSE(of::encode(json{{"a", std::string{"\xff"}}}));
+}
+
+//
+// loading
+//
+
+namespace {
+
+// a blob store in memory
+struct memory_blobs {
+    std::map<std::string, std::string> blobs;
+    // the digests that were read, in order
+    std::shared_ptr<std::vector<oci::digest>> reads =
+        std::make_shared<std::vector<oci::digest>>();
+
+    void add(const oci::blob& b) {
+        blobs[b.digest().string()] = text_of(b);
+    }
+    of::blob_reader reader() const {
+        return [this](const oci::digest& d)
+                   -> util::expected<std::string, std::string> {
+            reads->push_back(d);
+            auto it = blobs.find(d.string());
+            if (it == blobs.end()) {
+                return util::unexpected{std::string{"it is not in the store"}};
+            }
+            return it->second;
+        };
+    }
+};
+
+std::optional<std::filesystem::path> in_store(const oci::digest& d) {
+    return std::filesystem::path{"/store"} / d.hex();
+}
+
+of::layer_objects prgenv_gnu_objects() {
+    return of::make_layer_objects(prgenv_gnu_config(),
+                                  {.size = 1048576, .digest = squashfs_a})
+        .value();
+}
+
+of::layer_objects tools_objects() {
+    return of::make_layer_objects(tools_config(),
+                                  {.size = 65536, .digest = squashfs_b})
+        .value();
+}
+
+// the objects of my-env, and of its layers
+memory_blobs my_env_blobs() {
+    memory_blobs m;
+    for (const auto& o : {prgenv_gnu_objects(), tools_objects()}) {
+        m.add(o.config);
+        m.add(o.manifest);
+    }
+    const auto o = of::make_image_objects(my_env_image()).value();
+    m.add(o.config);
+    m.add(o.wrapper);
+    m.add(o.index);
+    return m;
+}
+
+std::vector<oci::digest> digests(const std::vector<oci::descriptor>& v) {
+    std::vector<oci::digest> out;
+    for (const auto& d : v) {
+        out.push_back(d.digest);
+    }
+    return out;
+}
+
+std::vector<std::string> view_names(const auto& views) {
+    std::vector<std::string> out;
+    for (const auto& [name, v] : views) {
+        out.push_back(name.string());
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("oci_format: load an image", "[oci_format]") {
+    const auto m = my_env_blobs();
+    const auto objects = of::make_image_objects(my_env_image()).value();
+    const auto index = objects.index.digest();
+    auto r = of::load_object(index, m.reader(), in_store);
+    REQUIRE(r);
+    REQUIRE_FALSE(r->object.is_layer());
+    const auto& img = r->object.as_image();
+    REQUIRE_THROWS_AS(r->object.as_layer(), std::bad_variant_access);
+
+    const auto want = my_env_image();
+    REQUIRE(img.digest() == index);
+    REQUIRE(img.label() == want.label());
+    REQUIRE(img.description() == "compilers and my tools");
+    REQUIRE(view_names(img.views()) ==
+            std::vector<std::string>{"dev", "modules"});
+    REQUIRE(img.views().at(n("dev")).include ==
+            want.views().at(n("dev")).include);
+    REQUIRE(img.default_view() == n("dev"));
+    REQUIRE(img.layers().size() == 2u);
+    for (std::size_t i = 0; i < 2u; ++i) {
+        const auto& got = img.layers()[i];
+        const auto& expected = want.layers()[i];
+        REQUIRE(got.alias == expected.alias);
+        REQUIRE(got.mount == expected.mount);
+        // the descriptor of the manifest, without the annotations of the
+        // index entry
+        REQUIRE(got.layer.manifest == expected.layer.manifest);
+        REQUIRE(got.layer.label == expected.layer.label);
+        REQUIRE(got.layer.description == expected.layer.description);
+        REQUIRE(got.layer.mount == expected.layer.mount);
+        REQUIRE(view_names(got.layer.views) ==
+                view_names(expected.layer.views));
+        REQUIRE(got.layer.store.digest == expected.layer.store.digest);
+        REQUIRE(got.layer.store.size == expected.layer.store.size);
+        REQUIRE(got.layer.store.file == in_store(*expected.layer.store.digest));
+    }
+
+    // each blob once, the index first; the squashfs files are not read
+    REQUIRE(digests(r->blobs) ==
+            std::vector<oci::digest>{
+                index, objects.wrapper.digest(), objects.config.digest(),
+                oci::empty_config_descriptor().digest,
+                prgenv_gnu_objects().manifest.digest(),
+                prgenv_gnu_objects().config.digest(), squashfs_a,
+                tools_objects().manifest.digest(),
+                tools_objects().config.digest(), squashfs_b});
+    REQUIRE(r->blobs[0].size == objects.index.size());
+    REQUIRE(r->blobs[6].size == 1048576u);
+    REQUIRE(r->blobs[6].media_type == of::media_type_squashfs);
+    for (const auto& d : *m.reads) {
+        REQUIRE(d != squashfs_a);
+        REQUIRE(d != squashfs_b);
+    }
+}
+
+TEST_CASE("oci_format: load a layer", "[oci_format]") {
+    const auto m = my_env_blobs();
+    const auto objects = tools_objects();
+    auto r = of::load_object(objects.manifest.digest(), m.reader(), in_store);
+    REQUIRE(r);
+    REQUIRE(r->object.is_layer());
+    REQUIRE_THROWS_AS(r->object.as_image(), std::bad_variant_access);
+    const auto& l = r->object.as_layer();
+    REQUIRE(l.manifest == of::layer_descriptor(objects.manifest));
+    REQUIRE(l.digest() == objects.manifest.digest());
+    REQUIRE(l.label == tools_config().label);
+    REQUIRE(l.description == "uv-based Python tools");
+    REQUIRE(l.mount == mp("/user-environment/tools"));
+    REQUIRE(l.relocatable);
+    REQUIRE(l.default_view == n("tools"));
+    REQUIRE(l.store.digest == squashfs_b);
+    REQUIRE(l.store.size == 65536u);
+    REQUIRE(l.store.file == in_store(squashfs_b));
+    REQUIRE(digests(r->blobs) ==
+            std::vector<oci::digest>{objects.manifest.digest(),
+                                     objects.config.digest(), squashfs_b});
+
+    // with no locator, the layer has no local file
+    auto bare =
+        of::load_object(objects.manifest.digest(), m.reader(), {}).value();
+    REQUIRE_FALSE(bare.object.as_layer().store.file);
+}
+
+TEST_CASE("oci_format: a layer in an image twice is loaded once",
+          "[oci_format]") {
+    const auto tools = stored_layer(tools_config(), squashfs_b, 65536);
+    const auto img =
+        uenv::make_composed_image(
+            std::nullopt, my_env_config().label, "",
+            {{n("a"), mp("/opt/a"), tools}, {n("b"), mp("/opt/b"), tools}}, {},
+            std::nullopt)
+            .value();
+    const auto objects = of::make_image_objects(img).value();
+    memory_blobs m;
+    m.add(tools_objects().config);
+    m.add(tools_objects().manifest);
+    m.add(objects.config);
+    m.add(objects.wrapper);
+    m.add(objects.index);
+
+    auto r = of::load_object(objects.index.digest(), m.reader(), in_store);
+    REQUIRE(r);
+    REQUIRE(r->object.as_image().layers().size() == 2u);
+    REQUIRE(r->blobs.size() == 7u);
+    // the layer config is read once
+    REQUIRE(std::count(m.reads->begin(), m.reads->end(),
+                       tools_objects().config.digest()) == 1);
+}
+
+TEST_CASE("oci_format: what load_object refuses", "[oci_format]") {
+    const auto objects = of::make_image_objects(my_env_image()).value();
+    const auto index = objects.index.digest();
+    auto error = [&](const memory_blobs& m, const oci::digest& d) {
+        auto r = of::load_object(d, m.reader(), in_store);
+        REQUIRE_FALSE(r);
+        return r.error();
+    };
+
+    // a blob that is not in the store
+    {
+        auto m = my_env_blobs();
+        m.blobs.erase(tools_objects().config.digest().string());
+        REQUIRE(error(m, index) ==
+                fmt::format("unable to read the layer config {}: it is not in "
+                            "the store",
+                            tools_objects().config.digest()));
+        REQUIRE(error(m, squashfs_a) ==
+                fmt::format("unable to read the object {}: it is not in the "
+                            "store",
+                            squashfs_a));
+    }
+    // a reader that gives the wrong bytes
+    {
+        auto m = my_env_blobs();
+        m.blobs[objects.config.digest().string()] = "{}";
+        REQUIRE(error(m, index) ==
+                fmt::format("the image config {} does not have its digest",
+                            objects.config.digest()));
+    }
+    // a descriptor with the wrong size
+    {
+        auto m = my_env_blobs();
+        auto wrapper = of::wrapper_descriptor(objects.wrapper);
+        wrapper.size += 1;
+        const auto bad =
+            of::encode(
+                of::make_index(
+                    wrapper,
+                    {{of::layer_descriptor(prgenv_gnu_objects().manifest),
+                      n("prgenv-gnu"), mp("/user-environment")}})
+                    .value())
+                .value();
+        m.add(bad);
+        REQUIRE(error(m, bad.digest()) ==
+                fmt::format("the wrapper manifest {} has {} bytes, and the "
+                            "descriptor that refers to it says {}",
+                            objects.wrapper.digest(), objects.wrapper.size(),
+                            objects.wrapper.size() + 1));
+    }
+    // an object that is not a layer manifest or an index
+    {
+        auto m = my_env_blobs();
+        REQUIRE(error(m, objects.config.digest()) ==
+                fmt::format("the object {} is not a layer manifest or the "
+                            "index of an image",
+                            objects.config.digest()));
+        // the wrapper is a manifest, but not a layer manifest
+        REQUIRE(error(m, objects.wrapper.digest())
+                    .starts_with(fmt::format("the layer {}: layer manifest: ",
+                                             objects.wrapper.digest())));
+    }
+    // an image whose layers break a rule of an image
+    {
+        auto m = my_env_blobs();
+        const auto tools = of::layer_descriptor(tools_objects().manifest);
+        const auto bad =
+            of::encode(of::make_index(of::wrapper_descriptor(objects.wrapper),
+                                      {{tools, n("a"), mp("/opt/a")},
+                                       {tools, n("a"), mp("/opt/b")}})
+                           .value())
+                .value();
+        m.add(bad);
+        REQUIRE(error(m, bad.digest())
+                    .starts_with(fmt::format("the image {}: ", bad.digest())));
+    }
+}
+
+TEST_CASE("oci_format: a blob that two layers share is listed once",
+          "[oci_format]") {
+    // the same file system image, with a different layer config
+    auto other_config = tools_config();
+    other_config.description = "a new description";
+    const auto other_objects =
+        of::make_layer_objects(other_config,
+                               {.size = 65536, .digest = squashfs_b})
+            .value();
+    const auto img = uenv::make_composed_image(
+                         std::nullopt, my_env_config().label, "",
+                         {{n("a"), mp("/opt/a"),
+                           stored_layer(tools_config(), squashfs_b, 65536)},
+                          {n("b"), mp("/opt/b"),
+                           stored_layer(other_config, squashfs_b, 65536)}},
+                         {}, std::nullopt)
+                         .value();
+    const auto objects = of::make_image_objects(img).value();
+    memory_blobs m;
+    for (const auto& o : {tools_objects(), other_objects}) {
+        m.add(o.config);
+        m.add(o.manifest);
+    }
+    m.add(objects.config);
+    m.add(objects.wrapper);
+    m.add(objects.index);
+
+    auto r = of::load_object(objects.index.digest(), m.reader(), in_store);
+    REQUIRE(r);
+    REQUIRE(std::count_if(r->blobs.begin(), r->blobs.end(), [](const auto& d) {
+                return d.digest == squashfs_b;
+            }) == 1);
+    REQUIRE(r->blobs.size() == 9u);
 }

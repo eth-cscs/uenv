@@ -103,6 +103,10 @@ class image_or_layer {
     image_or_layer(layer l);
 
     bool is_layer() const;
+    // the image, if !is_layer(), or the layer, if is_layer(). It is an error to
+    // ask for the other kind: std::bad_variant_access is thrown.
+    const composed_image& as_image() const;
+    const layer& as_layer() const;
     const label_config& label() const;
     // the layers of an image, or the one layer of a layer: at its build mount
     // point, with its name as its alias

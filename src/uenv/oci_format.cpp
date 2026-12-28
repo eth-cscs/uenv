@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1042,6 +1043,209 @@ make_image_objects(const composed_image& img) {
     return image_objects{.config = std::move(*config),
                          .wrapper = std::move(*wrapper),
                          .index = std::move(*index_blob)};
+}
+
+//
+// loading
+//
+
+namespace {
+
+// The loader of one image or layer: each blob that it reads is checked, and
+// recorded in the list of blobs once.
+class loader {
+  public:
+    loader(const blob_reader& read, const file_locator& locate)
+        : read_(read), locate_(locate) {
+    }
+
+    // the bytes of the blob with the digest d, checked against d and, if the
+    // size is known, against the size
+    util::expected<std::string, std::string>
+    read(const oci::digest& d, std::optional<std::size_t> size,
+         std::string_view what) {
+        auto bytes = read_(d);
+        if (!bytes) {
+            return util::unexpected{fmt::format("unable to read the {} {}: {}",
+                                                what, d, bytes.error())};
+        }
+        if (oci::blob::make(*bytes).digest() != d) {
+            return util::unexpected{
+                fmt::format("the {} {} does not have its digest", what, d)};
+        }
+        if (size && *size != bytes->size()) {
+            return util::unexpected{fmt::format(
+                "the {} {} has {} bytes, and the descriptor that refers to it "
+                "says {}",
+                what, d, bytes->size(), *size)};
+        }
+        return bytes;
+    }
+
+    // add a blob to the list, if it is not in it
+    void reached(const oci::descriptor& d) {
+        if (seen_.insert(d.digest.string()).second) {
+            blobs_.push_back(oci::descriptor{.media_type = d.media_type,
+                                             .digest = d.digest,
+                                             .size = d.size});
+        }
+    }
+
+    // the layer whose layer manifest has the bytes body
+    util::expected<layer, std::string> load_layer(const std::string& body) {
+        const auto blob = oci::blob::make(body);
+        const auto desc = layer_descriptor(blob);
+        if (auto it = layers_.find(desc.digest.string()); it != layers_.end()) {
+            return it->second;
+        }
+        auto m = parse_layer_manifest(body);
+        if (!m) {
+            return util::unexpected{
+                fmt::format("the layer {}: {}", desc.digest, m.error())};
+        }
+        reached(desc);
+        auto config = read(m->config.digest, m->config.size, "layer config");
+        if (!config) {
+            return util::unexpected{std::move(config.error())};
+        }
+        reached(m->config);
+        auto cfg = parse_layer_config(*config);
+        if (!cfg) {
+            return util::unexpected{
+                fmt::format("the layer {}: {}", desc.digest, cfg.error())};
+        }
+        reached(m->squashfs);
+        storage store{.size = m->squashfs.size, .digest = m->squashfs.digest};
+        if (locate_) {
+            store.file = locate_(m->squashfs.digest);
+        }
+        auto l = layer::make(std::move(*cfg), std::move(store), desc);
+        if (!l) {
+            return util::unexpected{
+                fmt::format("the layer {}: {}", desc.digest, l.error())};
+        }
+        layers_.emplace(desc.digest.string(), *l);
+        return l;
+    }
+
+    // the image whose index has the digest d and the bytes body
+    util::expected<composed_image, std::string>
+    load_image(const oci::digest& d, const std::string& body) {
+        auto entries = parse_image_index(body);
+        if (!entries) {
+            return util::unexpected{
+                fmt::format("the image {}: {}", d, entries.error())};
+        }
+        auto wrapper = read(entries->wrapper.digest, entries->wrapper.size,
+                            "wrapper manifest");
+        if (!wrapper) {
+            return util::unexpected{std::move(wrapper.error())};
+        }
+        auto w = parse_wrapper_manifest(*wrapper);
+        if (!w) {
+            return util::unexpected{
+                fmt::format("the image {}: {}", d, w.error())};
+        }
+        reached(entries->wrapper);
+        auto config = read(w->config.digest, w->config.size, "image config");
+        if (!config) {
+            return util::unexpected{std::move(config.error())};
+        }
+        reached(w->config);
+        // the one layer of the wrapper manifest, which OCI requires
+        reached(oci::empty_config_descriptor());
+        auto cfg = parse_image_config(*config);
+        if (!cfg) {
+            return util::unexpected{
+                fmt::format("the image {}: {}", d, cfg.error())};
+        }
+        std::vector<named_layer> layers;
+        for (const auto& e : entries->layers) {
+            auto manifest =
+                read(e.manifest.digest, e.manifest.size,
+                     fmt::format("layer manifest of '{}'", e.alias));
+            if (!manifest) {
+                return util::unexpected{std::move(manifest.error())};
+            }
+            auto l = load_layer(*manifest);
+            if (!l) {
+                return util::unexpected{std::move(l.error())};
+            }
+            layers.push_back(named_layer{
+                .alias = e.alias, .mount = e.mount, .layer = std::move(*l)});
+        }
+        auto img = make_composed_image(d, std::move(cfg->label),
+                                       std::move(cfg->description),
+                                       std::move(layers), std::move(cfg->views),
+                                       std::move(cfg->default_view));
+        if (!img) {
+            return util::unexpected{
+                fmt::format("the image {}: {}", d, img.error())};
+        }
+        return img;
+    }
+
+    std::vector<oci::descriptor> take_blobs() && {
+        return std::move(blobs_);
+    }
+
+  private:
+    const blob_reader& read_;
+    const file_locator& locate_;
+    std::set<std::string> seen_;
+    std::vector<oci::descriptor> blobs_;
+    // the layers that are loaded, by the digest of the layer manifest: a
+    // layer can be in an image more than once
+    std::map<std::string, layer> layers_;
+};
+
+// the media type of an OCI manifest or index, if body is a JSON object that
+// has one
+std::optional<std::string> media_type_of(std::string_view body) {
+    auto j = nlohmann::json::parse(body, nullptr, false);
+    if (!j.is_object()) {
+        return std::nullopt;
+    }
+    auto it = j.find("mediaType");
+    if (it == j.end() || !it->is_string()) {
+        return std::nullopt;
+    }
+    return it->get<std::string>();
+}
+
+} // namespace
+
+util::expected<loaded_object, std::string>
+load_object(const oci::digest& d, const blob_reader& read,
+            const file_locator& locate) {
+    loader l{read, locate};
+    auto body = l.read(d, std::nullopt, "object");
+    if (!body) {
+        return util::unexpected{std::move(body.error())};
+    }
+    const auto type = media_type_of(*body);
+    if (type == oci::media_type_manifest) {
+        auto layer = l.load_layer(*body);
+        if (!layer) {
+            return util::unexpected{std::move(layer.error())};
+        }
+        return loaded_object{.object = std::move(*layer),
+                             .blobs = std::move(l).take_blobs()};
+    }
+    if (type == oci::media_type_index) {
+        oci::descriptor index{.media_type = std::string{oci::media_type_index},
+                              .digest = d,
+                              .size = body->size()};
+        l.reached(index);
+        auto img = l.load_image(d, *body);
+        if (!img) {
+            return util::unexpected{std::move(img.error())};
+        }
+        return loaded_object{.object = std::move(*img),
+                             .blobs = std::move(l).take_blobs()};
+    }
+    return util::unexpected{fmt::format(
+        "the object {} is not a layer manifest or the index of an image", d)};
 }
 
 //
