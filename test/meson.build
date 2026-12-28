@@ -143,6 +143,7 @@ unit_src = [
         'unit/ready_fork.cpp',
         'unit/record_db.cpp',
         'unit/repo_config.cpp',
+        'unit/store.cpp',
         'unit/repository.cpp',
         'unit/session.cpp',
         'unit/settings.cpp',

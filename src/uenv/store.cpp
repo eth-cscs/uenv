@@ -1,0 +1,397 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include <cerrno>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <unistd.h>
+
+#include <fmt/core.h>
+#include <fmt/std.h>
+#include <spdlog/spdlog.h>
+
+#include <oci/digest.h>
+#include <oci/manifest.h>
+#include <oci/types.h>
+#include <uenv/oci_format.h>
+#include <uenv/record_db.h>
+#include <uenv/store.h>
+#include <uenv/uenv.h>
+#include <util/expected.h>
+#include <util/fs.h>
+#include <util/lustre.h>
+#include <util/sha.h>
+#include <util/sqlite.h>
+
+namespace uenv {
+
+namespace fs = std::filesystem;
+using util::unexpected;
+
+namespace {
+
+// The state of a repository directory.
+enum class layout { none, v1_only, v2, invalid };
+
+// none: root does not exist, or is a directory with no repository in it
+layout layout_of(const fs::path& root) {
+    std::error_code ec;
+    if (fs::exists(root / "v2" / "index.db", ec)) {
+        return layout::v2;
+    }
+    if (fs::exists(root / "index.db", ec)) {
+        return layout::v1_only;
+    }
+    if (!fs::exists(root, ec) || fs::is_directory(root, ec)) {
+        return layout::none;
+    }
+    return layout::invalid;
+}
+
+// A short hash of <pid>.<hostname>, for the names of the files that a process
+// writes in tmp/: processes on different nodes never write the same file. A
+// hash has the same length and characters for any host name.
+std::string process_hash() {
+    char host[256] = {0};
+    gethostname(host, sizeof(host) - 1);
+    return util::sha256_string(fmt::format("{}.{}", getpid(), host))
+        .string()
+        .substr(0, 8);
+}
+
+// Write bytes to the file part, and rename it to path, so that a reader sees
+// the whole file or none of it. part is removed on error.
+util::expected<void, std::string>
+write_renamed(const fs::path& part, const fs::path& path,
+              std::span<const std::byte> bytes) {
+    std::error_code ec;
+    auto fail = [&](std::string message) {
+        fs::remove(part, ec);
+        return unexpected{std::move(message)};
+    };
+    std::FILE* f = std::fopen(part.c_str(), "wb");
+    if (f == nullptr) {
+        return unexpected{fmt::format("unable to write {}: {}", part.string(),
+                                      std::strerror(errno))};
+    }
+    const bool written =
+        std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+    // a write that the file system refuses late, for example at a quota, is
+    // reported by the close
+    if (std::fclose(f) != 0 || !written) {
+        return fail(fmt::format("unable to write {}: {}", part.string(),
+                                std::strerror(errno)));
+    }
+    fs::rename(part, path, ec);
+    if (ec) {
+        return fail(fmt::format("unable to move {} to {}: {}", part.string(),
+                                path.string(), ec.message()));
+    }
+    return {};
+}
+
+std::span<const std::byte> bytes_of(std::string_view text) {
+    return {reinterpret_cast<const std::byte*>(text.data()), text.size()};
+}
+
+uenv_date now_utc() {
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    return uenv_date{tm};
+}
+
+layer_record layer_record_of(const layer& l) {
+    // a layer that was loaded from a store has a layer manifest and a
+    // digest of its file system image
+    return layer_record{.digest = *l.digest(),
+                        .label = l.label,
+                        .mount = l.mount,
+                        .relocatable = l.relocatable,
+                        .squashfs = *l.store.digest,
+                        .squashfs_size = l.store.size};
+}
+
+} // namespace
+
+store::store(fs::path root, record_db db, bool writable)
+    : root_(std::move(root)), db_(std::move(db)), writable_(writable) {
+}
+
+util::expected<store, std::string> store::open(const fs::path& root,
+                                               util::sqlite::open_mode mode) {
+    if (mode == util::sqlite::open_mode::create) {
+        return unexpected{fmt::format(
+            "the repository {} can not be created by open", root.string())};
+    }
+    switch (layout_of(root)) {
+    case layout::v1_only:
+        return unexpected{fmt::format(
+            "the repository {} has only a v1 part: run `uenv repo update` to "
+            "convert it",
+            root.string())};
+    case layout::none:
+        return unexpected{
+            fmt::format("there is no repository at {}", root.string())};
+    case layout::invalid:
+        return unexpected{fmt::format("{} is not a repository", root.string())};
+    case layout::v2:
+        break;
+    }
+    auto db = record_db::open(root / "v2" / "index.db", mode);
+    if (!db) {
+        return unexpected{std::move(db.error())};
+    }
+    return store{root, std::move(*db),
+                 mode == util::sqlite::open_mode::readwrite};
+}
+
+util::expected<store, std::string> store::create(const fs::path& root) {
+    switch (layout_of(root)) {
+    case layout::v2:
+        return open(root, util::sqlite::open_mode::readwrite);
+    case layout::v1_only:
+        return unexpected{fmt::format(
+            "the repository {} has only a v1 part: run `uenv repo update` to "
+            "convert it",
+            root.string())};
+    case layout::invalid:
+        return unexpected{fmt::format("{} is not a repository", root.string())};
+    case layout::none:
+        break;
+    }
+
+    // Each step can be made again, and the database is made last: it marks the
+    // v2 part as complete. Thus a create that stops is completed by the next
+    // one, and two creates at the same time make one repository.
+    const auto v2 = root / "v2";
+    std::error_code ec;
+    fs::create_directories(v2, ec);
+    if (ec) {
+        return unexpected{
+            fmt::format("unable to create {}: {}", v2.string(), ec.message())};
+    }
+    // before anything is made in v2/, which inherits the striping
+    if (lustre::is_lustre(v2)) {
+        if (auto p = lustre::load_path(v2, {})) {
+            if (!lustre::is_striped(*p)) {
+                lustre::set_striping(*p, lustre::default_striping);
+            }
+        }
+    }
+    for (const auto& dir : {v2 / "blobs" / "sha256", v2 / "tmp"}) {
+        fs::create_directories(dir, ec);
+        if (ec) {
+            return unexpected{fmt::format("unable to create {}: {}",
+                                          dir.string(), ec.message())};
+        }
+    }
+    const auto hash = process_hash();
+    // with no database, the v2 part is not complete: the files are written
+    // again, with the same content
+    if (auto r = write_renamed(
+            v2 / "tmp" / fmt::format("oci-layout.{}.part", hash),
+            v2 / "oci-layout", bytes_of(R"({"imageLayoutVersion":"1.0.0"})"));
+        !r) {
+        return unexpected{std::move(r.error())};
+    }
+    // an empty index: the maintenance of the repository writes the images
+    auto index = oci_format::encode(oci::image_index{});
+    if (!index) {
+        return unexpected{std::move(index.error())};
+    }
+    if (auto r =
+            write_renamed(v2 / "tmp" / fmt::format("index.json.{}.part", hash),
+                          v2 / "index.json", index->bytes());
+        !r) {
+        return unexpected{std::move(r.error())};
+    }
+    auto db = record_db::open(v2 / "index.db", util::sqlite::open_mode::create);
+    if (!db) {
+        return unexpected{std::move(db.error())};
+    }
+    return store{root, std::move(*db), true};
+}
+
+const fs::path& store::root() const {
+    return root_;
+}
+
+fs::path store::blob_path(const oci::digest& d) const {
+    return root_ / "v2" / "blobs" / d.algorithm() / d.hex();
+}
+
+bool store::has_blob(const oci::digest& d) const {
+    std::error_code ec;
+    return fs::is_regular_file(blob_path(d), ec);
+}
+
+util::expected<void, std::string> store::check_writable() const {
+    if (!writable_) {
+        return unexpected{fmt::format(
+            "the repository {} was opened to read only", root_.string())};
+    }
+    return {};
+}
+
+util::expected<void, std::string> store::put_bytes(const oci::blob& b) {
+    if (auto r = check_writable(); !r) {
+        return r;
+    }
+    const auto path = blob_path(b.digest());
+    if (has_blob(b.digest())) {
+        util::touch(path);
+        return {};
+    }
+    return write_renamed(
+        root_ / "v2" / "tmp" /
+            fmt::format("{}.{}.part", b.digest().hex(), process_hash()),
+        path, b.bytes());
+}
+
+util::expected<oci::digest, std::string>
+store::put_file(const fs::path& src,
+                std::function<void(std::uint64_t)> progress) {
+    if (auto r = check_writable(); !r) {
+        return unexpected{std::move(r.error())};
+    }
+    // the digest is known only after the copy
+    const auto part =
+        root_ / "v2" / "tmp" / fmt::format("import.{}.part", process_hash());
+    auto sha = util::copy_file_hashed(src, part, std::move(progress));
+    if (!sha) {
+        return unexpected{std::move(sha.error())};
+    }
+    const auto d = oci::digest::sha256(*sha);
+    std::error_code ec;
+    if (has_blob(d)) {
+        fs::remove(part, ec);
+        util::touch(blob_path(d));
+        return d;
+    }
+    fs::rename(part, blob_path(d), ec);
+    if (ec) {
+        fs::remove(part, ec);
+        return unexpected{fmt::format("unable to move {} into the store: {}",
+                                      src.string(), ec.message())};
+    }
+    return d;
+}
+
+util::expected<std::string, std::string>
+store::read_blob(const oci::digest& d) const {
+    if (!has_blob(d)) {
+        return unexpected{fmt::format("the blob {} is not in the store", d)};
+    }
+    auto bytes = util::read_regular_file(blob_path(d), max_read_size);
+    if (!bytes) {
+        return unexpected{fmt::format(
+            "the blob {} can not be read: it is larger than {} bytes, or it is "
+            "not a regular file",
+            d, max_read_size)};
+    }
+    if (oci::blob::make(*bytes).digest() != d) {
+        return unexpected{fmt::format(
+            "the blob {} in the store does not have its digest", d)};
+    }
+    return std::move(*bytes);
+}
+
+util::expected<oci_format::loaded_object, std::string>
+store::load(const oci::digest& d) const {
+    return oci_format::load_object(
+        d, [this](const oci::digest& b) { return read_blob(b); },
+        // the path also if the file is missing: a start checks each file
+        [this](const oci::digest& b) -> std::optional<fs::path> {
+            return blob_path(b);
+        });
+}
+
+util::expected<void, std::string> store::record(const oci::digest& d) {
+    if (auto r = check_writable(); !r) {
+        return r;
+    }
+    auto loaded = load(d);
+    if (!loaded) {
+        return unexpected{std::move(loaded.error())};
+    }
+    // each blob is in the store, with its size: the file system images are
+    // not read by the load
+    std::uint64_t size = 0;
+    std::vector<oci::digest> blobs;
+    for (const auto& b : loaded->descriptors) {
+        std::error_code ec;
+        const auto n = fs::file_size(blob_path(b.digest), ec);
+        if (ec) {
+            return unexpected{
+                fmt::format("the blob {} of {} is not in the store: {}",
+                            b.digest, d, ec.message())};
+        }
+        if (n != b.size) {
+            return unexpected{fmt::format(
+                "the blob {} of {} has {} bytes in the store, and its "
+                "descriptor says {}",
+                b.digest, d, n, b.size)};
+        }
+        size += n;
+        blobs.push_back(b.digest);
+    }
+
+    const auto added = now_utc();
+    const auto& object = loaded->object;
+    if (object.is_layer()) {
+        return db_.add(
+            standalone_layer{.layer = layer_record_of(object.as_layer()),
+                             .added = added,
+                             .size = size},
+            blobs);
+    }
+    const auto& img = object.as_image();
+    image_record r{.digest = d,
+                   .label = img.label(),
+                   .added = added,
+                   .size = size,
+                   .layers = {}};
+    for (const auto& l : img.layers()) {
+        r.layers.push_back(image_layer{.alias = l.alias,
+                                       .mount = l.mount,
+                                       .layer = layer_record_of(l.layer)});
+    }
+    return db_.add(r, blobs);
+}
+
+util::expected<std::vector<oci::digest>, std::string>
+store::remove(const oci::digest& d) {
+    if (auto r = check_writable(); !r) {
+        return unexpected{std::move(r.error())};
+    }
+    auto released = db_.remove(d);
+    if (!released) {
+        return released;
+    }
+    for (const auto& b : *released) {
+        std::error_code ec;
+        fs::remove(blob_path(b), ec);
+        if (ec) {
+            spdlog::warn("unable to delete the blob {}: {}",
+                         blob_path(b).string(), ec.message());
+        }
+    }
+    return released;
+}
+
+record_db& store::records() {
+    return db_;
+}
+
+} // namespace uenv
