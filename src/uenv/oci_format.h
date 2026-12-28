@@ -4,18 +4,23 @@
 #pragma once
 
 // The objects that uenv stores and pushes, as OCI objects: the media types,
-// the encoding, and the configs of a layer and of an image. The OCI types
-// themselves (descriptor, manifest, index, blob) are in src/oci.
+// the encoding, the configs of a layer and of an image, the layer manifest, the
+// wrapper manifest and the index. The OCI types themselves (descriptor,
+// manifest, index, blob) are in src/oci.
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include <oci/manifest.h>
 #include <oci/types.h>
 #include <uenv/layer.h>
+#include <uenv/mount_point.h>
 #include <uenv/name.h>
 #include <uenv/view.h>
 #include <util/envvars.h>
@@ -44,6 +49,11 @@ inline constexpr std::string_view artifact_type_wrapper =
 inline constexpr std::string_view artifact_type_image =
     "application/vnd.uenv.image.v1";
 
+// the annotations of a layer entry of an index: the alias and the image mount
+// point of the layer
+inline constexpr std::string_view annotation_alias = "vnd.uenv.layer";
+inline constexpr std::string_view annotation_mount = "vnd.uenv.mount";
+
 // Check that the media type found is the media type expected. The media types
 // of uenv have the form application/vnd.uenv.<type>.v<N>[+json]: when found is
 // the same type with a different version, the message says which versions
@@ -59,6 +69,8 @@ util::expected<void, std::string> check_media_type(std::string_view found,
 // object that uenv makes is encoded this way, so that the same object always
 // has the same digest.
 util::expected<oci::blob, std::string> encode(const nlohmann::json& j);
+util::expected<oci::blob, std::string> encode(const oci::manifest& m);
+util::expected<oci::blob, std::string> encode(const oci::image_index& i);
 
 //
 // the environment grammar
@@ -110,5 +122,68 @@ util::expected<layer_config, std::string>
 parse_layer_config(std::string_view body);
 util::expected<image_config, std::string>
 parse_image_config(std::string_view body);
+
+//
+// the manifests and the index
+//
+
+// A layer manifest: an OCI image manifest with the layer config as its config,
+// and the file system image as its one layer.
+struct layer_manifest {
+    oci::descriptor config;
+    oci::descriptor squashfs;
+};
+
+// The wrapper manifest of an image: an OCI image manifest with the image config
+// as its config. OCI requires one layer, so its layer is the empty descriptor.
+struct wrapper_manifest {
+    oci::descriptor config;
+};
+
+// A layer entry of the index of an image: the layer manifest, and the alias
+// and the mount point of the layer in the image.
+struct index_entry {
+    oci::descriptor manifest;
+    uenv::name alias;
+    mount_point mount;
+};
+
+// The entries of the index of an image: the wrapper manifest first, then the
+// layer manifests. Layers with the same mount point are an overlay stack, in
+// the order of the entries, from the bottom to the top.
+struct image_entries {
+    oci::descriptor wrapper;
+    std::vector<index_entry> layers;
+};
+
+// The descriptors of the manifests, for the entries of an index.
+oci::descriptor layer_descriptor(const oci::blob& layer_manifest);
+oci::descriptor wrapper_descriptor(const oci::blob& wrapper_manifest);
+
+oci::manifest make_layer_manifest(const oci::blob& layer_config,
+                                  const oci::digest& squashfs,
+                                  std::uint64_t squashfs_size);
+oci::manifest make_wrapper_manifest(const oci::blob& image_config);
+
+// The index of an image. The layer entries are sorted by mount point, with a
+// stable sort, so that the same image always has the same index. Each layer
+// entry has the media type, the digest and the size of its manifest, and the
+// alias and the mount point as annotations: other fields of the manifest
+// descriptor are not written. An image has at least one layer.
+util::expected<oci::image_index, std::string>
+make_index(const oci::descriptor& wrapper, std::vector<index_entry> layers);
+
+// The readers check what uenv needs: the OCI media type of the manifest or the
+// index, its artifact type, and the media type of each config and each layer.
+// They are strict about the form of an index: the wrapper is the first entry
+// and the only wrapper, there is at least one layer entry, each layer entry has
+// an alias and a mount point, and no entry is an index. They keep the order of
+// the entries.
+util::expected<layer_manifest, std::string>
+parse_layer_manifest(std::string_view body);
+util::expected<wrapper_manifest, std::string>
+parse_wrapper_manifest(std::string_view body);
+util::expected<image_entries, std::string>
+parse_image_index(std::string_view body);
 
 } // namespace uenv::oci_format

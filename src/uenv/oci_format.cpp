@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <algorithm>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -11,6 +13,7 @@
 #include <fmt/core.h>
 #include <nlohmann/json.hpp>
 
+#include <oci/manifest.h>
 #include <oci/types.h>
 #include <uenv/layer.h>
 #include <uenv/mount_point.h>
@@ -349,12 +352,29 @@ util::expected<void, std::string> check_media_type(std::string_view found,
 // the encoding
 //
 
-util::expected<oci::blob, std::string> encode(const json& j) {
+namespace {
+
+template <typename Json>
+util::expected<oci::blob, std::string> encode_json(const Json& j) {
     auto bytes = util::jcs(j);
     if (!bytes) {
         return util::unexpected{std::move(bytes.error())};
     }
     return oci::blob::make(*bytes);
+}
+
+} // namespace
+
+util::expected<oci::blob, std::string> encode(const json& j) {
+    return encode_json(j);
+}
+
+util::expected<oci::blob, std::string> encode(const oci::manifest& m) {
+    return encode_json(oci::to_json(m));
+}
+
+util::expected<oci::blob, std::string> encode(const oci::image_index& i) {
+    return encode_json(oci::to_json(i));
 }
 
 //
@@ -674,6 +694,273 @@ parse_image_config(std::string_view body) {
     }
     return image_config::make(std::move(*shared), std::move(*views),
                               std::move(*default_view));
+}
+
+//
+// the manifests and the index
+//
+
+namespace {
+
+// the descriptor of a manifest, with an artifact type
+oci::descriptor manifest_descriptor(const oci::blob& manifest,
+                                    std::string_view artifact_type) {
+    auto d = manifest.descriptor_of(std::string{oci::media_type_manifest});
+    d.artifact_type = std::string{artifact_type};
+    return d;
+}
+
+// check the media type of a descriptor, and that it has a size: OCI requires
+// the size, and the parser of src/oci gives 0 when it is absent
+util::expected<void, std::string> check_descriptor(const oci::descriptor& d,
+                                                   std::string_view media_type,
+                                                   std::string_view what) {
+    if (auto r = check_media_type(d.media_type, media_type); !r) {
+        return util::unexpected{fmt::format("{}: {}", what, r.error())};
+    }
+    if (d.size == 0) {
+        return util::unexpected{fmt::format("{}: the size is 0", what)};
+    }
+    return {};
+}
+
+// parse a manifest, and check its media type and artifact type
+util::expected<oci::manifest, std::string>
+parse_uenv_manifest(std::string_view body, std::string_view artifact_type,
+                    std::string_view what) {
+    auto m = oci::parse_manifest(body);
+    if (!m) {
+        return util::unexpected{fmt::format("{}: {}", what, m.error())};
+    }
+    if (m->media_type != oci::media_type_manifest) {
+        return util::unexpected{
+            fmt::format("{}: the media type '{}' is not an OCI image manifest",
+                        what, m->media_type)};
+    }
+    if (auto r = check_media_type(m->artifact_type, artifact_type); !r) {
+        return util::unexpected{fmt::format("{}: {}", what, r.error())};
+    }
+    return m;
+}
+
+// the uenv type of an artifact type, for example "layer" for
+// application/vnd.uenv.layer.v1, if it is a media type of uenv
+std::optional<std::string> uenv_type_of(std::string_view artifact_type) {
+    auto t = parse_uenv_media_type(artifact_type);
+    if (!t) {
+        return std::nullopt;
+    }
+    return t->type;
+}
+
+} // namespace
+
+oci::descriptor layer_descriptor(const oci::blob& layer_manifest) {
+    return manifest_descriptor(layer_manifest, artifact_type_layer);
+}
+
+oci::descriptor wrapper_descriptor(const oci::blob& wrapper_manifest) {
+    return manifest_descriptor(wrapper_manifest, artifact_type_wrapper);
+}
+
+oci::manifest make_layer_manifest(const oci::blob& layer_config,
+                                  const oci::digest& squashfs,
+                                  std::uint64_t squashfs_size) {
+    return oci::manifest{.artifact_type = std::string{artifact_type_layer},
+                         .config = layer_config.descriptor_of(
+                             std::string{media_type_layer_config}),
+                         .layers = {oci::descriptor{
+                             .media_type = std::string{media_type_squashfs},
+                             .digest = squashfs,
+                             .size = static_cast<std::size_t>(squashfs_size)}}};
+}
+
+oci::manifest make_wrapper_manifest(const oci::blob& image_config) {
+    return oci::manifest{.artifact_type = std::string{artifact_type_wrapper},
+                         .config = image_config.descriptor_of(
+                             std::string{media_type_image_config}),
+                         .layers = {oci::empty_config_descriptor()}};
+}
+
+util::expected<oci::image_index, std::string>
+make_index(const oci::descriptor& wrapper, std::vector<index_entry> layers) {
+    if (layers.empty()) {
+        return util::unexpected{
+            std::string{"the index of an image needs at least one layer"}};
+    }
+    std::stable_sort(layers.begin(), layers.end(),
+                     [](const index_entry& a, const index_entry& b) {
+                         return a.mount < b.mount;
+                     });
+    oci::image_index index{.artifact_type = std::string{artifact_type_image}};
+    index.manifests.push_back(
+        oci::descriptor{.media_type = std::string{oci::media_type_manifest},
+                        .digest = wrapper.digest,
+                        .size = wrapper.size,
+                        .artifact_type = std::string{artifact_type_wrapper}});
+    for (const auto& e : layers) {
+        index.manifests.push_back(oci::descriptor{
+            .media_type = std::string{oci::media_type_manifest},
+            .digest = e.manifest.digest,
+            .size = e.manifest.size,
+            .artifact_type = std::string{artifact_type_layer},
+            .annotations = {
+                {std::string{annotation_alias}, e.alias.string()},
+                {std::string{annotation_mount}, e.mount.string()}}});
+    }
+    return index;
+}
+
+util::expected<layer_manifest, std::string>
+parse_layer_manifest(std::string_view body) {
+    constexpr std::string_view what = "layer manifest";
+    auto m = parse_uenv_manifest(body, artifact_type_layer, what);
+    if (!m) {
+        return util::unexpected{std::move(m.error())};
+    }
+    if (auto r = check_descriptor(m->config, media_type_layer_config,
+                                  fmt::format("{}: the config", what));
+        !r) {
+        return util::unexpected{std::move(r.error())};
+    }
+    if (m->layers.size() != 1u) {
+        return util::unexpected{
+            fmt::format("{}: has {} layers, and a layer manifest has one", what,
+                        m->layers.size())};
+    }
+    if (auto r = check_descriptor(m->layers[0], media_type_squashfs,
+                                  fmt::format("{}: the squashfs", what));
+        !r) {
+        return util::unexpected{std::move(r.error())};
+    }
+    return layer_manifest{.config = std::move(m->config),
+                          .squashfs = std::move(m->layers[0])};
+}
+
+util::expected<wrapper_manifest, std::string>
+parse_wrapper_manifest(std::string_view body) {
+    constexpr std::string_view what = "wrapper manifest";
+    auto m = parse_uenv_manifest(body, artifact_type_wrapper, what);
+    if (!m) {
+        return util::unexpected{std::move(m.error())};
+    }
+    if (auto r = check_descriptor(m->config, media_type_image_config,
+                                  fmt::format("{}: the config", what));
+        !r) {
+        return util::unexpected{std::move(r.error())};
+    }
+    return wrapper_manifest{.config = std::move(m->config)};
+}
+
+util::expected<image_entries, std::string>
+parse_image_index(std::string_view body) {
+    constexpr std::string_view what = "image index";
+    auto index = oci::parse_index(body);
+    if (!index) {
+        return util::unexpected{fmt::format("{}: {}", what, index.error())};
+    }
+    if (index->media_type != oci::media_type_index) {
+        return util::unexpected{
+            fmt::format("{}: the media type '{}' is not an OCI image index",
+                        what, index->media_type)};
+    }
+    if (auto r = check_media_type(index->artifact_type, artifact_type_image);
+        !r) {
+        return util::unexpected{fmt::format("{}: {}", what, r.error())};
+    }
+    if (index->manifests.empty()) {
+        return util::unexpected{fmt::format("{}: has no entries", what)};
+    }
+
+    std::optional<oci::descriptor> wrapper;
+    std::vector<index_entry> layers;
+    for (std::size_t i = 0; i < index->manifests.size(); ++i) {
+        auto& d = index->manifests[i];
+        const auto entry = fmt::format("{}: entry {}", what, i);
+        if (d.media_type == oci::media_type_index) {
+            return util::unexpected{fmt::format(
+                "{} is an index: an index of an image refers only to "
+                "manifests",
+                entry)};
+        }
+        if (d.media_type != oci::media_type_manifest) {
+            return util::unexpected{
+                fmt::format("{} has the media type '{}', not '{}'", entry,
+                            d.media_type, oci::media_type_manifest)};
+        }
+        if (!d.artifact_type) {
+            return util::unexpected{
+                fmt::format("{} has no artifact type", entry)};
+        }
+        if (d.size == 0) {
+            return util::unexpected{fmt::format("{}: the size is 0", entry)};
+        }
+
+        // the wrapper is any version of the wrapper type, so that a later
+        // version gets the message of check_media_type
+        const auto type = uenv_type_of(*d.artifact_type);
+        if (type && *type == *uenv_type_of(artifact_type_wrapper)) {
+            if (auto r =
+                    check_media_type(*d.artifact_type, artifact_type_wrapper);
+                !r) {
+                return util::unexpected{
+                    fmt::format("{}: {}", entry, r.error())};
+            }
+            // a wrapper after the first entry: the first entry is the
+            // wrapper, or the reader stopped at it
+            if (wrapper) {
+                return util::unexpected{
+                    fmt::format("{}: has more than one wrapper", what)};
+            }
+            wrapper = std::move(d);
+            continue;
+        }
+        if (i == 0) {
+            return util::unexpected{
+                fmt::format("{}: the first entry is not the wrapper", what)};
+        }
+        if (auto r = check_media_type(*d.artifact_type, artifact_type_layer);
+            !r) {
+            return util::unexpected{fmt::format("{}: {}", entry, r.error())};
+        }
+
+        auto annotation = [&](std::string_view key)
+            -> util::expected<std::string, std::string> {
+            auto it = d.annotations.find(std::string{key});
+            if (it == d.annotations.end()) {
+                return util::unexpected{
+                    fmt::format("{} has no annotation '{}'", entry, key)};
+            }
+            return it->second;
+        };
+        auto alias_text = annotation(annotation_alias);
+        if (!alias_text) {
+            return util::unexpected{std::move(alias_text.error())};
+        }
+        auto alias = to_name(
+            *alias_text, fmt::format("{}: the alias '{}'", entry, *alias_text));
+        if (!alias) {
+            return util::unexpected{std::move(alias.error())};
+        }
+        auto mount_text = annotation(annotation_mount);
+        if (!mount_text) {
+            return util::unexpected{std::move(mount_text.error())};
+        }
+        auto mount = mount_point::parse(*mount_text);
+        if (!mount) {
+            return util::unexpected{
+                fmt::format("{}: the mount point '{}' is not valid: {}", entry,
+                            *mount_text, mount.error().message())};
+        }
+        layers.push_back(index_entry{.manifest = std::move(d),
+                                     .alias = std::move(*alias),
+                                     .mount = std::move(*mount)});
+    }
+    if (layers.empty()) {
+        return util::unexpected{fmt::format("{}: has no layers", what)};
+    }
+    return image_entries{.wrapper = std::move(*wrapper),
+                         .layers = std::move(layers)};
 }
 
 } // namespace uenv::oci_format

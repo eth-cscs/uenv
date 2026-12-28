@@ -170,6 +170,296 @@ TEST_CASE("oci_format: the image config of my-env", "[oci_format]") {
 }
 
 //
+// the manifests and the index of the example
+//
+
+namespace {
+
+const oci::digest squashfs_a = sha256(std::string(64, 'a'));
+const oci::digest squashfs_b = sha256(std::string(64, 'b'));
+
+oci::blob encoded_manifest(const oci::manifest& m) {
+    return of::encode(m).value();
+}
+
+oci::blob prgenv_gnu_manifest() {
+    return encoded_manifest(of::make_layer_manifest(
+        encoded(prgenv_gnu_config()), squashfs_a, 1048576));
+}
+
+oci::blob tools_manifest() {
+    return encoded_manifest(
+        of::make_layer_manifest(encoded(tools_config()), squashfs_b, 65536));
+}
+
+oci::blob my_env_wrapper() {
+    return encoded_manifest(
+        of::make_wrapper_manifest(encoded(my_env_config())));
+}
+
+// the layer entries of my-env, in the order of the index
+std::vector<of::index_entry> my_env_layers() {
+    return {{of::layer_descriptor(prgenv_gnu_manifest()), n("prgenv-gnu"),
+             mp("/user-environment")},
+            {of::layer_descriptor(tools_manifest()), n("tools"),
+             mp("/user-environment/tools")}};
+}
+
+oci::image_index my_env_index() {
+    return of::make_index(of::wrapper_descriptor(my_env_wrapper()),
+                          my_env_layers())
+        .value();
+}
+
+// the JSON of an object as text, after a change to its JSON
+template <typename T, typename F> std::string changed(const T& object, F&& f) {
+    auto j = json::parse(oci::to_json(object).dump());
+    f(j);
+    return j.dump();
+}
+
+} // namespace
+
+TEST_CASE("oci_format: the layer manifests of the example", "[oci_format]") {
+    const auto l1 = prgenv_gnu_manifest();
+    REQUIRE(
+        text_of(l1) ==
+        R"({"artifactType":"application/vnd.uenv.layer.v1","config":{"digest":"sha256:6d324ce6f875044302014f880215ff630464b968cec8bed84646a259f365cbd1","mediaType":"application/vnd.uenv.layer-config.v1+json","size":447},"layers":[{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"application/vnd.uenv.squashfs.v1","size":1048576}],"mediaType":"application/vnd.oci.image.manifest.v1+json","schemaVersion":2})");
+    REQUIRE(l1.digest() == sha256("e3fa87c61fe9f5cfbe31bcc87312474f"
+                                  "ef759cf8eb0862f7e1c2cc888c6ef11e"));
+    const auto l2 = tools_manifest();
+    REQUIRE(l2.digest() == sha256("be3735aa1d04f0d24a4b666801de3fdd"
+                                  "f3dc3af7f30409ead0cd31ad9af708fb"));
+    REQUIRE(l2.size() == 440u);
+}
+
+TEST_CASE("oci_format: the wrapper manifest and the index of the example",
+          "[oci_format]") {
+    const auto w = my_env_wrapper();
+    REQUIRE(
+        text_of(w) ==
+        R"({"artifactType":"application/vnd.uenv.image-config.v1","config":{"digest":"sha256:cc0a815f1750c9c32c44fbfa4989451af1eddb5325a8a8dc2dc07e5eb259a815","mediaType":"application/vnd.uenv.image-config.v1+json","size":319},"layers":[{"data":"e30=","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","mediaType":"application/vnd.oci.empty.v1+json","size":2}],"mediaType":"application/vnd.oci.image.manifest.v1+json","schemaVersion":2})");
+    REQUIRE(w.digest() == sha256("519804977c0511a2801a243542e9f5e2"
+                                 "72e4302f4bf71b6d53876bf1b3788b66"));
+
+    const auto i = of::encode(my_env_index()).value();
+    REQUIRE(
+        text_of(i) ==
+        R"({"artifactType":"application/vnd.uenv.image.v1","manifests":[{"artifactType":"application/vnd.uenv.image-config.v1","digest":"sha256:519804977c0511a2801a243542e9f5e272e4302f4bf71b6d53876bf1b3788b66","mediaType":"application/vnd.oci.image.manifest.v1+json","size":458},{"annotations":{"vnd.uenv.layer":"prgenv-gnu","vnd.uenv.mount":"/user-environment"},"artifactType":"application/vnd.uenv.layer.v1","digest":"sha256:e3fa87c61fe9f5cfbe31bcc87312474fef759cf8eb0862f7e1c2cc888c6ef11e","mediaType":"application/vnd.oci.image.manifest.v1+json","size":442},{"annotations":{"vnd.uenv.layer":"tools","vnd.uenv.mount":"/user-environment/tools"},"artifactType":"application/vnd.uenv.layer.v1","digest":"sha256:be3735aa1d04f0d24a4b666801de3fddf3dc3af7f30409ead0cd31ad9af708fb","mediaType":"application/vnd.oci.image.manifest.v1+json","size":440}],"mediaType":"application/vnd.oci.image.index.v1+json","schemaVersion":2})");
+    REQUIRE(i.digest() == sha256("54c4c27e707bff53e096fcc5b93b780e"
+                                 "2be5680ca0f93c6229adf6035dfe5a0b"));
+}
+
+TEST_CASE("oci_format: make_index sorts the layers by mount point",
+          "[oci_format]") {
+    const auto wrapper = of::wrapper_descriptor(my_env_wrapper());
+    auto layers = my_env_layers();
+    std::swap(layers[0], layers[1]);
+    REQUIRE(
+        of::encode(of::make_index(wrapper, layers).value()).value().digest() ==
+        of::encode(my_env_index()).value().digest());
+
+    // the sort is stable: the layers of a stack keep their order, whatever
+    // their digests
+    const of::index_entry bottom{of::layer_descriptor(tools_manifest()),
+                                 n("bottom"), mp("/ue")};
+    const of::index_entry top{of::layer_descriptor(prgenv_gnu_manifest()),
+                              n("top"), mp("/ue")};
+    const of::index_entry other{of::layer_descriptor(tools_manifest()),
+                                n("other"), mp("/a")};
+    for (const auto& order :
+         std::vector<std::vector<of::index_entry>>{{bottom, top, other},
+                                                   {bottom, other, top},
+                                                   {other, bottom, top}}) {
+        const auto index = of::make_index(wrapper, order).value();
+        REQUIRE(index.manifests.size() == 4u);
+        REQUIRE(index.manifests[1].annotations.at("vnd.uenv.layer") == "other");
+        REQUIRE(index.manifests[2].annotations.at("vnd.uenv.layer") ==
+                "bottom");
+        REQUIRE(index.manifests[3].annotations.at("vnd.uenv.layer") == "top");
+    }
+
+    // an image has at least one layer
+    REQUIRE_FALSE(of::make_index(wrapper, {}));
+}
+
+TEST_CASE("oci_format: the manifests and the index round-trip",
+          "[oci_format]") {
+    {
+        const auto l = of::parse_layer_manifest(text_of(prgenv_gnu_manifest()));
+        REQUIRE(l);
+        REQUIRE(l->config ==
+                encoded(prgenv_gnu_config())
+                    .descriptor_of(std::string{of::media_type_layer_config}));
+        REQUIRE(l->squashfs.digest == squashfs_a);
+        REQUIRE(l->squashfs.size == 1048576u);
+    }
+    {
+        const auto w = of::parse_wrapper_manifest(text_of(my_env_wrapper()));
+        REQUIRE(w);
+        REQUIRE(w->config ==
+                encoded(my_env_config())
+                    .descriptor_of(std::string{of::media_type_image_config}));
+    }
+    {
+        const auto i = of::encode(my_env_index()).value();
+        const auto e = of::parse_image_index(text_of(i));
+        REQUIRE(e);
+        REQUIRE(e->wrapper.digest == my_env_wrapper().digest());
+        REQUIRE(e->layers.size() == 2u);
+        REQUIRE(e->layers[0].alias == n("prgenv-gnu"));
+        REQUIRE(e->layers[0].mount == mp("/user-environment"));
+        REQUIRE(e->layers[0].manifest.digest == prgenv_gnu_manifest().digest());
+        REQUIRE(e->layers[1].alias == n("tools"));
+        REQUIRE(e->layers[1].mount == mp("/user-environment/tools"));
+        // the same entries make the same index
+        REQUIRE(of::encode(of::make_index(e->wrapper, e->layers).value())
+                    .value()
+                    .digest() == i.digest());
+    }
+}
+
+TEST_CASE("oci_format: the reader keeps the order of the index",
+          "[oci_format]") {
+    // the reader accepts the mount points in any order, and keeps the order
+    // of the entries: the order of a stack is the order of its entries
+    const auto text = changed(my_env_index(), [](json& j) {
+        auto& ms = j["manifests"];
+        std::swap(ms[1], ms[2]);
+    });
+    const auto e = of::parse_image_index(text);
+    REQUIRE(e);
+    REQUIRE(e->layers[0].alias == n("tools"));
+    REQUIRE(e->layers[1].alias == n("prgenv-gnu"));
+}
+
+TEST_CASE("oci_format: a layer manifest is read strictly", "[oci_format]") {
+    const auto m = of::make_layer_manifest(encoded(prgenv_gnu_config()),
+                                           squashfs_a, 1048576);
+    auto fails = [&](auto&& f) {
+        return !of::parse_layer_manifest(changed(m, f));
+    };
+    REQUIRE_FALSE(of::parse_layer_manifest("not json"));
+    REQUIRE(fails([](json& j) { j["mediaType"] = "application/json"; }));
+    REQUIRE(fails([](json& j) { j.erase("artifactType"); }));
+    REQUIRE(fails([](json& j) {
+        j["artifactType"] = std::string{of::artifact_type_wrapper};
+    }));
+    REQUIRE(fails([](json& j) {
+        j["config"]["mediaType"] = std::string{of::media_type_image_config};
+    }));
+    REQUIRE(fails([](json& j) { j.erase("config"); }));
+    REQUIRE(fails([](json& j) { j["config"].erase("size"); }));
+    REQUIRE(fails([](json& j) { j["layers"] = json::array(); }));
+    REQUIRE(fails([](json& j) { j["layers"].push_back(j["layers"][0]); }));
+    REQUIRE(fails([](json& j) {
+        j["layers"][0]["mediaType"] = "application/x-squashfs";
+    }));
+    REQUIRE(fails([](json& j) { j["layers"][0].erase("size"); }));
+    {
+        // a later version of the layer type
+        auto r = of::parse_layer_manifest(changed(m, [](json& j) {
+            j["artifactType"] = "application/vnd.uenv.layer.v2";
+        }));
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().starts_with("layer manifest: the object has the "
+                                      "media type "
+                                      "application/vnd.uenv.layer.v2"));
+        REQUIRE(r.error().ends_with("Use a later version of uenv."));
+    }
+    // unknown fields are ignored
+    REQUIRE_FALSE(fails([](json& j) { j["annotations"] = {{"k", "v"}}; }));
+}
+
+TEST_CASE("oci_format: a wrapper manifest is read strictly", "[oci_format]") {
+    const auto m = of::make_wrapper_manifest(encoded(my_env_config()));
+    auto fails = [&](auto&& f) {
+        return !of::parse_wrapper_manifest(changed(m, f));
+    };
+    REQUIRE_FALSE(fails([](json&) {}));
+    REQUIRE(fails([](json& j) {
+        j["artifactType"] = std::string{of::artifact_type_layer};
+    }));
+    REQUIRE(fails([](json& j) {
+        j["config"]["mediaType"] = std::string{of::media_type_layer_config};
+    }));
+    REQUIRE(fails([](json& j) { j["config"]["size"] = 0; }));
+    // a layer manifest is not a wrapper
+    REQUIRE_FALSE(of::parse_wrapper_manifest(text_of(prgenv_gnu_manifest())));
+}
+
+TEST_CASE("oci_format: an index is read strictly", "[oci_format]") {
+    const auto index = my_env_index();
+    auto error = [&](auto&& f) -> std::string {
+        auto r = of::parse_image_index(changed(index, f));
+        return r ? std::string{} : r.error();
+    };
+    REQUIRE(error([](json&) {}).empty());
+    REQUIRE_FALSE(of::parse_image_index("not json"));
+    // a manifest is not an index
+    REQUIRE_FALSE(of::parse_image_index(text_of(prgenv_gnu_manifest())));
+    REQUIRE_FALSE(error([](json& j) { j.erase("artifactType"); }).empty());
+    REQUIRE_FALSE(error([](json& j) {
+                      j["artifactType"] = std::string{of::artifact_type_layer};
+                  }).empty());
+    REQUIRE(error([](json& j) { j["manifests"] = json::array(); }) ==
+            "image index: has no entries");
+    REQUIRE(error([](json& j) {
+                j["manifests"].erase(1);
+                j["manifests"].erase(1);
+            }) == "image index: has no layers");
+    REQUIRE(error([](json& j) { j["manifests"].erase(0); }) ==
+            "image index: the first entry is not the wrapper");
+    REQUIRE(error([](json& j) {
+                std::swap(j["manifests"][0], j["manifests"][1]);
+            }) == "image index: the first entry is not the wrapper");
+    REQUIRE(error([](json& j) {
+                j["manifests"].push_back(j["manifests"][0]);
+            }) == "image index: has more than one wrapper");
+    REQUIRE(error([](json& j) {
+                j["manifests"][1]["mediaType"] =
+                    "application/vnd.oci.image.index.v1+json";
+            }).starts_with("image index: entry 1 is an index"));
+    REQUIRE(error([](json& j) {
+                j["manifests"][1]["mediaType"] = "application/json";
+            }).starts_with("image index: entry 1 has the media type"));
+    REQUIRE(error([](json& j) { j["manifests"][1].erase("artifactType"); }) ==
+            "image index: entry 1 has no artifact type");
+    REQUIRE(error([](json& j) { j["manifests"][1].erase("size"); }) ==
+            "image index: entry 1: the size is 0");
+    REQUIRE_FALSE(error([](json& j) {
+                      j["manifests"][1]["artifactType"] =
+                          "application/vnd.oci.image.config.v1+json";
+                  }).empty());
+    REQUIRE(error([](json& j) {
+                j["manifests"][0]["artifactType"] =
+                    "application/vnd.uenv.image-config.v2";
+            }).ends_with("Use a later version of uenv."));
+    // the annotations of a layer entry
+    REQUIRE(error([](json& j) {
+                j["manifests"][1]["annotations"].erase("vnd.uenv.layer");
+            }) == "image index: entry 1 has no annotation 'vnd.uenv.layer'");
+    REQUIRE(error([](json& j) {
+                j["manifests"][2]["annotations"].erase("vnd.uenv.mount");
+            }) == "image index: entry 2 has no annotation 'vnd.uenv.mount'");
+    REQUIRE(error([](json& j) {
+                j["manifests"][1]["annotations"]["vnd.uenv.layer"] = "a b";
+            })
+                .starts_with("image index: entry 1: the alias 'a b' is not a "
+                             "name"));
+    REQUIRE(error([](json& j) {
+                j["manifests"][1]["annotations"]["vnd.uenv.mount"] = "rel";
+            })
+                .starts_with("image index: entry 1: the mount point 'rel' is "
+                             "not valid"));
+    // other annotations are ignored
+    REQUIRE(error([](json& j) {
+                j["manifests"][1]["annotations"]["other"] = "x";
+                j["annotations"] = {{"other", "x"}};
+            }).empty());
+}
+
+//
 // the readers
 //
 
