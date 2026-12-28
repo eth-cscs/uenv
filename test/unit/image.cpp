@@ -22,7 +22,6 @@ uenv::label_config my_env_label() {
     return {.name = n("my-env"),
             .version = n("1.0"),
             .release = n("v1"),
-            .description = "compilers and my tools",
             .meta = {{n("uarch"), "zen2"}, {n("system"), "eiger"}}};
 }
 
@@ -36,19 +35,21 @@ std::map<uenv::name, uenv::image_view> my_env_views() {
 
 TEST_CASE("make_composed_image: the image my-env", "[image]") {
     // the layers in any order: the image sorts them
-    auto img = uenv::make_composed_image(digest('f'), my_env_label(),
-                                         {at_home(tools), at_home(prgenv)},
-                                         my_env_views(), n("dev"));
+    auto img = uenv::make_composed_image(
+        digest('f'), my_env_label(), "compilers and my tools",
+        {at_home(tools), at_home(prgenv)}, my_env_views(), n("dev"));
     REQUIRE(img);
     REQUIRE(img->digest() == digest('f'));
     REQUIRE(aliases(img->layers()) ==
             std::vector<std::string>{"prgenv-gnu", "tools"});
     REQUIRE(img->label() == my_env_label());
+    REQUIRE(img->description() == "compilers and my tools");
     REQUIRE(img->views().size() == 2u);
     REQUIRE(img->default_view() == n("dev"));
 
     // not stored yet: no digest
     auto unstored = uenv::make_composed_image(std::nullopt, my_env_label(),
+                                              "compilers and my tools",
                                               {at_home(prgenv)}, {}, {});
     REQUIRE(unstored);
     REQUIRE_FALSE(unstored->digest());
@@ -56,7 +57,7 @@ TEST_CASE("make_composed_image: the image my-env", "[image]") {
 
 TEST_CASE("make_composed_image: an overlay stack keeps its order", "[image]") {
     auto img = uenv::make_composed_image(
-        std::nullopt, my_env_label(),
+        std::nullopt, my_env_label(), "compilers and my tools",
         {at_home(tools), at_home(prgenv), at_home(pyenv), at_home(mlenv)}, {},
         {});
     REQUIRE(img);
@@ -70,8 +71,8 @@ TEST_CASE("make_composed_image: each check of an image is an error",
                     std::map<uenv::name, uenv::image_view> views = {},
                     std::optional<uenv::name> default_view = {}) {
         auto img = uenv::make_composed_image(
-            std::nullopt, my_env_label(), std::move(layers), std::move(views),
-            std::move(default_view));
+            std::nullopt, my_env_label(), "compilers and my tools",
+            std::move(layers), std::move(views), std::move(default_view));
         REQUIRE_FALSE(img);
         return img.error();
     };
@@ -94,11 +95,14 @@ TEST_CASE("make_composed_image: each check of an image is an error",
 }
 
 TEST_CASE("raise_layer: the raise of the layer tools", "[image]") {
-    const auto l = make_layer(tools);
+    auto spec = tools;
+    spec.description = "uv-based Python tools";
+    const auto l = make_layer(spec);
     auto img = uenv::raise_layer(l);
     REQUIRE(img);
     REQUIRE_FALSE(img->digest());
     REQUIRE(img->label() == l.label);
+    REQUIRE(img->description() == "uv-based Python tools");
     REQUIRE(img->layers().size() == 1u);
     REQUIRE(img->layers()[0].alias == n("tools"));
     REQUIRE(img->layers()[0].mount == mp("/user-environment/tools"));
@@ -128,7 +132,9 @@ TEST_CASE("raise_layer: an overlay layer can not be raised", "[image]") {
 }
 
 TEST_CASE("promote: the raise, with more meta", "[image]") {
-    const auto l = make_layer(tools);
+    auto spec = tools;
+    spec.description = "uv-based Python tools";
+    const auto l = make_layer(spec);
     auto img =
         uenv::promote(l, {{n("system"), "daint"}, {n("uarch"), "gh200"}});
     REQUIRE(img);
@@ -138,6 +144,7 @@ TEST_CASE("promote: the raise, with more meta", "[image]") {
             std::map<uenv::name, std::string>{{n("system"), "daint"},
                                               {n("uarch"), "gh200"}});
     REQUIRE(img->label().name == n("tools"));
+    REQUIRE(img->description() == "uv-based Python tools");
     // the layers and the views are those of the raise
     auto raised = uenv::raise_layer(l);
     REQUIRE(aliases(img->layers()) == aliases(raised->layers()));
@@ -152,9 +159,9 @@ TEST_CASE("promote: the raise, with more meta", "[image]") {
 TEST_CASE("image_or_layer", "[image]") {
     const uenv::image_or_layer layer = make_layer(tools);
     const uenv::image_or_layer image =
-        uenv::make_composed_image(digest('f'), my_env_label(),
-                                  {at_home(prgenv), at_home(tools)},
-                                  my_env_views(), n("dev"))
+        uenv::make_composed_image(
+            digest('f'), my_env_label(), "compilers and my tools",
+            {at_home(prgenv), at_home(tools)}, my_env_views(), n("dev"))
             .value();
 
     REQUIRE(layer.is_layer());

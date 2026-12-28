@@ -34,12 +34,12 @@ std::map<uenv::name, image_view> image_views_of(const layer& l) {
 
 composed_image::composed_image(std::optional<oci::digest> digest,
                                std::vector<named_layer> layers,
-                               label_config label,
+                               label_config label, std::string description,
                                std::map<uenv::name, image_view> views,
                                std::optional<uenv::name> default_view)
     : digest_(std::move(digest)), layers_(std::move(layers)),
-      label_(std::move(label)), views_(std::move(views)),
-      default_view_(std::move(default_view)) {
+      label_(std::move(label)), description_(std::move(description)),
+      views_(std::move(views)), default_view_(std::move(default_view)) {
 }
 
 const std::optional<oci::digest>& composed_image::digest() const {
@@ -51,6 +51,9 @@ const std::vector<named_layer>& composed_image::layers() const {
 const label_config& composed_image::label() const {
     return label_;
 }
+const std::string& composed_image::description() const {
+    return description_;
+}
 const std::map<uenv::name, image_view>& composed_image::views() const {
     return views_;
 }
@@ -60,6 +63,7 @@ const std::optional<uenv::name>& composed_image::default_view() const {
 
 util::expected<composed_image, std::string>
 composed_image::checked(std::optional<oci::digest> digest, label_config label,
+                        std::string description,
                         std::vector<named_layer> layers,
                         std::map<uenv::name, image_view> views,
                         std::optional<uenv::name> default_view) {
@@ -81,23 +85,23 @@ composed_image::checked(std::optional<oci::digest> digest, label_config label,
     }
 
     return composed_image(std::move(digest), std::move(checked).take(),
-                          std::move(label), std::move(views),
-                          std::move(default_view));
+                          std::move(label), std::move(description),
+                          std::move(views), std::move(default_view));
 }
 
 util::expected<composed_image, std::string>
 make_composed_image(std::optional<oci::digest> digest, label_config label,
-                    std::vector<named_layer> layers,
+                    std::string description, std::vector<named_layer> layers,
                     std::map<uenv::name, image_view> views,
                     std::optional<uenv::name> default_view) {
     return composed_image::checked(std::move(digest), std::move(label),
-                                   std::move(layers), std::move(views),
-                                   std::move(default_view));
+                                   std::move(description), std::move(layers),
+                                   std::move(views), std::move(default_view));
 }
 
 util::expected<composed_image, std::string> raise_layer(const layer& l) {
     return composed_image::checked(
-        std::nullopt, l.label,
+        std::nullopt, l.label, l.description,
         {named_layer{.alias = l.label.name, .mount = l.mount, .layer = l}},
         image_views_of(l), l.default_view);
 }
@@ -109,7 +113,7 @@ promote(const layer& l, const std::map<uenv::name, std::string>& meta) {
         label.meta.insert_or_assign(key, value);
     }
     return composed_image::checked(
-        std::nullopt, std::move(label),
+        std::nullopt, std::move(label), l.description,
         {named_layer{.alias = l.label.name, .mount = l.mount, .layer = l}},
         image_views_of(l), l.default_view);
 }

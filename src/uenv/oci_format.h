@@ -98,7 +98,7 @@ env_from_json(const nlohmann::json& j);
 // the configs
 //
 
-// The config of an image: its label, and the image views.
+// The config of an image: its label, its description, and the image views.
 //
 // Make one with make(), which checks the rules that cross the fields. The
 // includes of the views name layers of the image, which the config does not
@@ -106,10 +106,13 @@ env_from_json(const nlohmann::json& j);
 struct image_config {
     // an image config, if default_view is one of views
     static util::expected<image_config, std::string>
-    make(label_config label, std::map<uenv::name, image_view> views,
+    make(label_config label, std::string description,
+         std::map<uenv::name, image_view> views,
          std::optional<uenv::name> default_view);
 
     label_config label;
+    // for people: empty means absent, and the stored form omits it
+    std::string description;
     std::map<uenv::name, image_view> views;
     std::optional<uenv::name> default_view;
 };

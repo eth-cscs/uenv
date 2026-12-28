@@ -37,11 +37,13 @@ struct storage {
 struct layer_config {
     // a layer config, if default_view is one of views
     static util::expected<layer_config, std::string>
-    make(label_config label, mount_point mount, bool relocatable, bool overlay,
-         std::map<uenv::name, layer_view> views,
+    make(label_config label, std::string description, mount_point mount,
+         bool relocatable, bool overlay, std::map<uenv::name, layer_view> views,
          std::optional<uenv::name> default_view);
 
     label_config label;
+    // for people: empty means absent, and the stored form omits it
+    std::string description;
     // the build mount point
     mount_point mount;
     // the layer can be mounted at a different mount point
@@ -75,6 +77,7 @@ struct layer {
 
     // the fields of the layer config
     label_config label;
+    std::string description;
     mount_point mount;
     bool relocatable = false;
     bool overlay = false;

@@ -14,8 +14,9 @@
 namespace uenv {
 
 util::expected<layer_config, std::string>
-layer_config::make(label_config label, mount_point mount, bool relocatable,
-                   bool overlay, std::map<uenv::name, layer_view> views,
+layer_config::make(label_config label, std::string description,
+                   mount_point mount, bool relocatable, bool overlay,
+                   std::map<uenv::name, layer_view> views,
                    std::optional<uenv::name> default_view) {
     if (default_view && !views.contains(*default_view)) {
         return util::unexpected{fmt::format(
@@ -23,6 +24,7 @@ layer_config::make(label_config label, mount_point mount, bool relocatable,
             *default_view, label)};
     }
     return layer_config{.label = std::move(label),
+                        .description = std::move(description),
                         .mount = std::move(mount),
                         .relocatable = relocatable,
                         .overlay = overlay,
@@ -42,6 +44,7 @@ layer::make(layer_config cfg, storage store,
     return layer{.manifest = std::move(manifest),
                  .store = std::move(store),
                  .label = std::move(cfg.label),
+                 .description = std::move(cfg.description),
                  .mount = std::move(cfg.mount),
                  .relocatable = cfg.relocatable,
                  .overlay = cfg.overlay,

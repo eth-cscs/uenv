@@ -32,7 +32,6 @@ uenv::label_config label(const char* name, const char* version = "1.0",
     return {.name = n(name),
             .version = n(version),
             .release = n("v1"),
-            .description = fmt::format("the {}", name),
             .meta = std::move(meta)};
 }
 

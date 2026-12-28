@@ -11,18 +11,16 @@
 
 namespace uenv {
 
-// What a layer or an image is: the fields that a label describes, and a
-// description. A layer config and an image config each have one, and a label
-// such as prgenv-gnu/25.6:v1@daint%gh200 is a query on these fields: the
-// system and the uarch are keys of meta.
+// What a layer or an image is: the fields that a label describes. A layer
+// config and an image config each have one, and a label such as
+// prgenv-gnu/25.6:v1@daint%gh200 is a query on these fields: the system and
+// the uarch are keys of meta.
 struct label_config {
     uenv::name name;
     // absent only for a squashfs file that a user starts directly: a stored
     // config always has them
     std::optional<uenv::name> version;
     std::optional<uenv::name> release;
-    // empty means absent: the stored form omits it
-    std::string description;
     // facts that a site defines: the build facts of a layer, for example the
     // uarch, or where an image is deployed, for example the system
     std::map<uenv::name, std::string> meta;

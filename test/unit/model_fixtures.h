@@ -59,6 +59,7 @@ struct layer_spec {
     std::vector<const char*> views = {};
     std::optional<const char*> default_view = {};
     std::map<uenv::name, std::string> meta = {};
+    const char* description = "";
 };
 
 inline uenv::layer make_layer(const layer_spec& s) {
@@ -70,13 +71,14 @@ inline uenv::layer make_layer(const layer_spec& s) {
     if (s.default_view) {
         default_view = n(*s.default_view);
     }
-    auto cfg = uenv::layer_config::make({.name = n(s.name),
-                                         .version = n("1.0"),
-                                         .release = n("v1"),
-                                         .meta = s.meta},
-                                        mp(s.mount), s.relocatable, s.overlay,
-                                        views, default_view)
-                   .value();
+    auto cfg =
+        uenv::layer_config::make({.name = n(s.name),
+                                  .version = n("1.0"),
+                                  .release = n("v1"),
+                                  .meta = s.meta},
+                                 s.description, mp(s.mount), s.relocatable,
+                                 s.overlay, views, default_view)
+            .value();
     uenv::storage store{.size = 1};
     if (s.pulled) {
         store.file =
@@ -170,7 +172,7 @@ make_image(const char* name, std::vector<layer_spec> layers,
     }
     return uenv::make_composed_image(
                std::nullopt,
-               {.name = n(name), .version = n("1.0"), .release = n("v1")},
+               {.name = n(name), .version = n("1.0"), .release = n("v1")}, "",
                std::move(nl), std::move(views), d)
         .value();
 }

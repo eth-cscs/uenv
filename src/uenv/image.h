@@ -25,12 +25,13 @@ class composed_image;
 // is not stored yet.
 util::expected<composed_image, std::string>
 make_composed_image(std::optional<oci::digest> digest, label_config label,
-                    std::vector<named_layer> layers,
+                    std::string description, std::vector<named_layer> layers,
                     std::map<uenv::name, image_view> views,
                     std::optional<uenv::name> default_view);
 
-// The raise of a layer: an image with the layer at its build mount point, with
-// the name of the layer as its alias, and an image view for each layer view.
+// The raise of a layer: an image with the label and the description of the
+// layer, the layer at its build mount point, with the name of the layer as its
+// alias, and an image view for each layer view.
 // It has no digest: the raise stores nothing.
 util::expected<composed_image, std::string> raise_layer(const layer& l);
 
@@ -53,6 +54,7 @@ class composed_image {
     // other, from the bottom to the top
     const std::vector<named_layer>& layers() const;
     const label_config& label() const;
+    const std::string& description() const;
     const std::map<uenv::name, image_view>& views() const;
     const std::optional<uenv::name>& default_view() const;
 
@@ -60,18 +62,21 @@ class composed_image {
     // sort the layers, then apply the checks
     static util::expected<composed_image, std::string>
     checked(std::optional<oci::digest> digest, label_config label,
-            std::vector<named_layer> layers,
+            std::string description, std::vector<named_layer> layers,
             std::map<uenv::name, image_view> views,
             std::optional<uenv::name> default_view);
 
     composed_image(std::optional<oci::digest> digest,
                    std::vector<named_layer> layers, label_config label,
+                   std::string description,
                    std::map<uenv::name, image_view> views,
                    std::optional<uenv::name> default_view);
 
-    friend util::expected<composed_image, std::string> make_composed_image(
-        std::optional<oci::digest>, label_config, std::vector<named_layer>,
-        std::map<uenv::name, image_view>, std::optional<uenv::name>);
+    friend util::expected<composed_image, std::string>
+        make_composed_image(std::optional<oci::digest>, label_config,
+                            std::string, std::vector<named_layer>,
+                            std::map<uenv::name, image_view>,
+                            std::optional<uenv::name>);
     friend util::expected<composed_image, std::string>
     raise_layer(const layer&);
     friend util::expected<composed_image, std::string>
@@ -80,6 +85,7 @@ class composed_image {
     std::optional<oci::digest> digest_;
     std::vector<named_layer> layers_;
     label_config label_;
+    std::string description_;
     std::map<uenv::name, image_view> views_;
     std::optional<uenv::name> default_view_;
 };

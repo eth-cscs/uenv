@@ -38,14 +38,13 @@ using util::sqlite::value;
 // images, or that is also a layer on its own, has one row.
 const std::vector<std::string> schema = {
     R"(CREATE TABLE images (
-    digest      TEXT PRIMARY KEY,
-    id          TEXT NOT NULL,
-    added       TEXT NOT NULL,
-    size        INTEGER NOT NULL,
-    name        TEXT NOT NULL,
-    version     TEXT NOT NULL,
-    release     TEXT NOT NULL,
-    description TEXT NOT NULL))",
+    digest  TEXT PRIMARY KEY,
+    id      TEXT NOT NULL,
+    added   TEXT NOT NULL,
+    size    INTEGER NOT NULL,
+    name    TEXT NOT NULL,
+    version TEXT NOT NULL,
+    release TEXT NOT NULL))",
     R"(CREATE TABLE image_meta (
     image TEXT NOT NULL REFERENCES images(digest) ON DELETE CASCADE,
     key   TEXT NOT NULL,
@@ -59,7 +58,6 @@ const std::vector<std::string> schema = {
     name          TEXT NOT NULL,
     version       TEXT NOT NULL,
     release       TEXT NOT NULL,
-    description   TEXT NOT NULL,
     mount         TEXT NOT NULL,
     relocatable   INTEGER NOT NULL))",
     R"(CREATE TABLE layer_meta (
@@ -194,14 +192,9 @@ label_of_row(const row& r, std::map<uenv::name, std::string> meta) {
     if (!release) {
         return unexpected{std::move(release.error())};
     }
-    auto description = r.text("description");
-    if (!description) {
-        return unexpected{std::move(description.error())};
-    }
     return label_config{.name = std::move(*n),
                         .version = std::move(*version),
                         .release = std::move(*release),
-                        .description = std::move(*description),
                         .meta = std::move(meta)};
 }
 
@@ -254,12 +247,12 @@ util::expected<void, std::string> insert_layer(database& db,
     if (auto r = insert(
             db,
             "INSERT OR IGNORE INTO layers (digest, id, squashfs, "
-            "squashfs_size, name, version, release, description, "
-            "mount, relocatable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "squashfs_size, name, version, release, mount, relocatable) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             {l.digest.string(), oci_format::id_of(l.digest).string(),
              l.squashfs.string(), static_cast<std::int64_t>(l.squashfs_size),
              l.label.name.string(), l.label.version->string(),
-             l.label.release->string(), l.label.description, l.mount.string(),
+             l.label.release->string(), l.mount.string(),
              std::int64_t{l.relocatable ? 1 : 0}});
         !r) {
         return r;
@@ -629,12 +622,10 @@ record_db::add(const image_record& r, const std::vector<oci::digest>& blobs) {
         if (auto q = insert(
                 db_,
                 "INSERT OR IGNORE INTO images (digest, id, added, size, name, "
-                "version, release, description) VALUES (?, ?, ?, ?, ?, ?, ?, "
-                "?)",
+                "version, release) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 {d, oci_format::id_of(r.digest).string(), date_text(r.added),
                  static_cast<std::int64_t>(r.size), r.label.name.string(),
-                 r.label.version->string(), r.label.release->string(),
-                 r.label.description});
+                 r.label.version->string(), r.label.release->string()});
             !q) {
             return q;
         }

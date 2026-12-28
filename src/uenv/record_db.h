@@ -28,7 +28,9 @@
 
 namespace uenv {
 
-// A layer: the fields of its layer config, and its layer manifest.
+// A layer, as the database records it: the fields of its layer config that a
+// lookup needs, and its layer manifest. The rest of the layer config, such as
+// the description and the views, is read from the blob of the config.
 struct layer_record {
     // the digest of the layer manifest: the identity of the layer
     oci::digest digest;
@@ -53,7 +55,9 @@ struct image_layer {
     friend bool operator==(const image_layer&, const image_layer&) = default;
 };
 
-// An image: the fields of its image config, and its layers.
+// An image, as the database records it: the label of its image config, and its
+// layers. The rest of the image config, such as the description and the
+// views, is read from the blob of the config.
 struct image_record {
     // the digest of the index: the identity of the image
     oci::digest digest;

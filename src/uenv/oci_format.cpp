@@ -205,14 +205,9 @@ util::expected<label_config, std::string> parse_label(const json& j,
     if (!release) {
         return util::unexpected{std::move(release.error())};
     }
-    auto description = optional_string(j, "description", what);
-    if (!description) {
-        return util::unexpected{std::move(description.error())};
-    }
     label_config c{.name = std::move(*n),
                    .version = std::move(*version),
-                   .release = std::move(*release),
-                   .description = description->value_or("")};
+                   .release = std::move(*release)};
 
     const auto* meta = find_field(j, "meta");
     if (!meta) {
@@ -238,6 +233,13 @@ util::expected<label_config, std::string> parse_label(const json& j,
     return c;
 }
 
+// the description of a config: empty means absent, and the stored form omits it
+void set_description(json& j, const std::string& description) {
+    if (!description.empty()) {
+        j["description"] = description;
+    }
+}
+
 util::expected<json, std::string> label_json(const label_config& c,
                                              std::string_view what) {
     if (!c.version || !c.release) {
@@ -250,9 +252,6 @@ util::expected<json, std::string> label_json(const label_config& c,
     j["name"] = c.name.string();
     j["version"] = c.version->string();
     j["release"] = c.release->string();
-    if (!c.description.empty()) {
-        j["description"] = c.description;
-    }
     json meta = json::object();
     for (const auto& [key, value] : c.meta) {
         meta[key.string()] = value;
@@ -513,7 +512,8 @@ util::expected<envvars::patch, std::string> env_from_json(const json& j) {
 //
 
 util::expected<image_config, std::string>
-image_config::make(label_config label, std::map<uenv::name, image_view> views,
+image_config::make(label_config label, std::string description,
+                   std::map<uenv::name, image_view> views,
                    std::optional<uenv::name> default_view) {
     if (default_view && !views.contains(*default_view)) {
         return util::unexpected{fmt::format(
@@ -521,6 +521,7 @@ image_config::make(label_config label, std::map<uenv::name, image_view> views,
             *default_view, label)};
     }
     return image_config{.label = std::move(label),
+                        .description = std::move(description),
                         .views = std::move(views),
                         .default_view = std::move(default_view)};
 }
@@ -530,6 +531,7 @@ util::expected<json, std::string> to_json(const layer_config& c) {
     if (!j) {
         return j;
     }
+    set_description(*j, c.description);
     (*j)["mount"] = c.mount.string();
     (*j)["relocatable"] = c.relocatable;
     (*j)["overlay"] = c.overlay;
@@ -554,6 +556,7 @@ util::expected<json, std::string> to_json(const image_config& c) {
     if (!j) {
         return j;
     }
+    set_description(*j, c.description);
     json views = json::object();
     for (const auto& [name, v] : c.views) {
         json jv = json::object();
@@ -589,6 +592,10 @@ parse_layer_config(std::string_view body) {
     auto label = parse_label(*j, what);
     if (!label) {
         return util::unexpected{std::move(label.error())};
+    }
+    auto description = optional_string(*j, "description", what);
+    if (!description) {
+        return util::unexpected{std::move(description.error())};
     }
     auto mount = required_string(*j, "mount", what);
     if (!mount) {
@@ -630,9 +637,9 @@ parse_layer_config(std::string_view body) {
     if (!default_view) {
         return util::unexpected{std::move(default_view.error())};
     }
-    return layer_config::make(std::move(*label), std::move(*mp), *relocatable,
-                              *overlay, std::move(*views),
-                              std::move(*default_view));
+    return layer_config::make(std::move(*label), description->value_or(""),
+                              std::move(*mp), *relocatable, *overlay,
+                              std::move(*views), std::move(*default_view));
 }
 
 util::expected<image_config, std::string>
@@ -645,6 +652,10 @@ parse_image_config(std::string_view body) {
     auto label = parse_label(*j, what);
     if (!label) {
         return util::unexpected{std::move(label.error())};
+    }
+    auto description = optional_string(*j, "description", what);
+    if (!description) {
+        return util::unexpected{std::move(description.error())};
     }
     auto views = parse_views<image_view>(
         *j, what,
@@ -692,8 +703,8 @@ parse_image_config(std::string_view body) {
     if (!default_view) {
         return util::unexpected{std::move(default_view.error())};
     }
-    return image_config::make(std::move(*label), std::move(*views),
-                              std::move(*default_view));
+    return image_config::make(std::move(*label), description->value_or(""),
+                              std::move(*views), std::move(*default_view));
 }
 
 //
@@ -1006,6 +1017,7 @@ make_image_objects(const composed_image& img) {
     }
     // the views of a composed_image are checked: the image config is valid
     auto j = to_json(image_config{.label = img.label(),
+                                  .description = img.description(),
                                   .views = img.views(),
                                   .default_view = img.default_view()});
     if (!j) {

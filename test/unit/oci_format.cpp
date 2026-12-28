@@ -44,12 +44,10 @@ envvars::patch prepend(const char* var, const char* value) {
 }
 
 uenv::label_config label(const char* name, const char* version,
-                         const char* description,
                          std::map<uenv::name, std::string> meta) {
     return {.name = n(name),
             .version = n(version),
             .release = n("v1"),
-            .description = description,
             .meta = std::move(meta)};
 }
 
@@ -58,8 +56,8 @@ uenv::label_config label(const char* name, const char* version,
 uenv::layer_config prgenv_gnu_config() {
     return uenv::layer_config::make(
                label("prgenv-gnu", "25.6",
-                     "GNU compiler, MPI and common libraries",
                      {{n("uarch"), "zen2"}, {n("built-on"), "eiger"}}),
+               "GNU compiler, MPI and common libraries",
                mp("/user-environment"), false, false,
                {{n("prgenv"),
                  {.env = prepend("PATH", "/user-environment/env/prgenv/bin")}},
@@ -71,9 +69,10 @@ uenv::layer_config prgenv_gnu_config() {
 
 uenv::layer_config tools_config() {
     return uenv::layer_config::make(
-               label("tools", "1.0", "uv-based Python tools",
+               label("tools", "1.0",
                      {{n("uarch"), "zen2"}, {n("built-on"), "eiger"}}),
-               mp("/user-environment/tools"), true, false,
+               "uv-based Python tools", mp("/user-environment/tools"), true,
+               false,
                {{n("tools"), {.env = prepend("PATH", "@uenv-root@/bin")}}},
                n("tools"))
         .value();
@@ -83,8 +82,9 @@ of::image_config my_env_config() {
     envvars::patch dev_env;
     dev_env.update_scalar("MY_TOOLS_ROOT", "/user-environment/tools");
     return of::image_config::make(
-               label("my-env", "1.0", "compilers and my tools",
+               label("my-env", "1.0",
                      {{n("uarch"), "zen2"}, {n("system"), "eiger"}}),
+               "compilers and my tools",
                {{n("dev"),
                  {.include = {{n("prgenv-gnu"), n("prgenv")},
                               {n("tools"), n("tools")}},
@@ -478,7 +478,7 @@ uenv::layer stored_layer(const uenv::layer_config& cfg,
 uenv::composed_image my_env_image() {
     const auto c = my_env_config();
     return uenv::make_composed_image(
-               std::nullopt, c.label,
+               std::nullopt, c.label, c.description,
                {{n("prgenv-gnu"), mp("/user-environment"),
                  stored_layer(prgenv_gnu_config(), squashfs_a, 1048576)},
                 {n("tools"), mp("/user-environment/tools"),
@@ -520,7 +520,7 @@ TEST_CASE("oci_format: the objects of an image", "[oci_format]") {
         const auto img = make_image("img", {prgenv, tools}).layers();
         auto moved =
             uenv::make_composed_image(
-                std::nullopt, my_env_config().label,
+                std::nullopt, my_env_config().label, "",
                 {img[0], {n("my-tools"), mp("/opt/tools"), img[1].layer}}, {},
                 std::nullopt)
                 .value();
@@ -620,7 +620,7 @@ TEST_CASE("oci_format: the optional fields of a config", "[oci_format]") {
         R"({"name":"a","version":"1","release":"v1","meta":{},"mount":"/a",)"
         R"("relocatable":false,"overlay":true,"views":{"v":{}},"new":1})");
     REQUIRE(l);
-    REQUIRE(l->label.description.empty());
+    REQUIRE(l->description.empty());
     REQUIRE_FALSE(l->default_view);
     REQUIRE(l->overlay);
     REQUIRE(l->views.at(n("v")).env.prefix_paths().empty());
