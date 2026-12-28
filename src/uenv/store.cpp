@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <system_error>
@@ -388,6 +390,173 @@ store::remove(const oci::digest& d) {
         }
     }
     return released;
+}
+
+util::expected<update_report, std::string>
+store::update(const update_options& options) {
+    if (!options.dry_run) {
+        if (auto r = check_writable(); !r) {
+            return unexpected{std::move(r.error())};
+        }
+    }
+    update_report report;
+
+    // 1. the records that refer to a blob that is not in the store
+    auto images = db_.images({});
+    if (!images) {
+        return unexpected{std::move(images.error())};
+    }
+    auto layers = db_.standalone_layers({});
+    if (!layers) {
+        return unexpected{std::move(layers.error())};
+    }
+    std::vector<update_report::missing_record> records;
+    for (const auto& r : *images) {
+        records.push_back(
+            {.digest = r.digest, .label = r.label, .layer = false});
+    }
+    for (const auto& r : *layers) {
+        records.push_back(
+            {.digest = r.layer.digest, .label = r.layer.label, .layer = true});
+    }
+    // the blobs that the records that stay use: the same in a dry run
+    std::set<std::string> keep;
+    for (auto& r : records) {
+        auto blobs = db_.blobs_of(r.digest);
+        if (!blobs) {
+            return unexpected{std::move(blobs.error())};
+        }
+        const bool missing =
+            std::any_of(blobs->begin(), blobs->end(),
+                        [this](const auto& b) { return !has_blob(b); });
+        if (!missing) {
+            for (const auto& b : *blobs) {
+                keep.insert(b.hex());
+            }
+            continue;
+        }
+        if (!options.dry_run) {
+            if (auto x = db_.remove(r.digest); !x) {
+                return unexpected{std::move(x.error())};
+            }
+        }
+        report.missing.push_back(std::move(r));
+    }
+
+    // 2. the prune
+    auto prune = [&](const fs::path& p) {
+        if (!options.force && util::modified_within(p, grace_period)) {
+            report.recent.push_back(p);
+            return;
+        }
+        std::error_code ec;
+        const auto size = fs::file_size(p, ec);
+        // a file whose modification time can not be read, or that is gone
+        if (ec) {
+            return;
+        }
+        report.pruned.push_back(p);
+        report.released += size;
+        if (!options.dry_run) {
+            fs::remove(p, ec);
+            if (ec) {
+                spdlog::warn("unable to delete {}: {}", p.string(),
+                             ec.message());
+            }
+        }
+    };
+    // the regular files in dir that match, in the order of their names
+    auto files_in = [](const fs::path& dir, auto&& match) {
+        std::vector<fs::path> out;
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(dir, ec)) {
+            std::error_code fec;
+            if (e.is_regular_file(fec) && match(e.path())) {
+                out.push_back(e.path());
+            }
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    const auto v2 = root_ / "v2";
+    for (const auto& p : files_in(v2 / "blobs" / "sha256", [](const auto& p) {
+             return util::sha256::parse(p.filename().string()).has_value();
+         })) {
+        if (!keep.contains(p.filename().string())) {
+            prune(p);
+        }
+    }
+    for (const auto& p : files_in(v2 / "tmp", [](const auto& p) {
+             return p.extension() == ".part";
+         })) {
+        prune(p);
+    }
+
+    // 3. the OCI index
+    if (!options.dry_run) {
+        if (auto r = write_index_json(); !r) {
+            return unexpected{std::move(r.error())};
+        }
+    }
+    return report;
+}
+
+util::expected<void, std::string> store::write_index_json() {
+    auto images = db_.images({});
+    if (!images) {
+        return unexpected{std::move(images.error())};
+    }
+    auto layers = db_.standalone_layers({});
+    if (!layers) {
+        return unexpected{std::move(layers.error())};
+    }
+    oci::image_index index;
+    auto add = [&](const oci::digest& d, const label_config& label,
+                   std::string_view media_type, std::string_view artifact_type)
+        -> util::expected<void, std::string> {
+        std::error_code ec;
+        const auto size = fs::file_size(blob_path(d), ec);
+        // deleted by a process that runs at the same time: index.json can be
+        // old
+        if (ec) {
+            return {};
+        }
+        auto tag = oci_format::make_tag(label, d);
+        if (!tag) {
+            return unexpected{std::move(tag.error())};
+        }
+        index.manifests.push_back(oci::descriptor{
+            .media_type = std::string{media_type},
+            .digest = d,
+            .size = size,
+            .artifact_type = std::string{artifact_type},
+            .annotations = {
+                {std::string{oci::annotation_ref_name}, tag->string()}}});
+        return {};
+    };
+    for (const auto& r : *images) {
+        if (auto x = add(r.digest, r.label, oci::media_type_index,
+                         oci_format::artifact_type_image);
+            !x) {
+            return x;
+        }
+    }
+    for (const auto& r : *layers) {
+        if (auto x =
+                add(r.layer.digest, r.layer.label, oci::media_type_manifest,
+                    oci_format::artifact_type_layer);
+            !x) {
+            return x;
+        }
+    }
+    auto bytes = oci_format::encode(index);
+    if (!bytes) {
+        return unexpected{std::move(bytes.error())};
+    }
+    const auto v2 = root_ / "v2";
+    return write_renamed(v2 / "tmp" /
+                             fmt::format("index.json.{}.part", process_hash()),
+                         v2 / "index.json", bytes->bytes());
 }
 
 record_db& store::records() {

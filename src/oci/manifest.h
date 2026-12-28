@@ -33,6 +33,11 @@ inline constexpr std::string_view empty_config_hex =
     "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 inline constexpr std::string_view empty_config_data = "e30=";
 
+// the annotation of an entry of the index.json of an OCI image layout that
+// gives its tag
+inline constexpr std::string_view annotation_ref_name =
+    "org.opencontainers.image.ref.name";
+
 // layer media types used by uenv artifacts.
 inline constexpr std::string_view media_type_layer_tar =
     "application/vnd.oci.image.layer.v1.tar";

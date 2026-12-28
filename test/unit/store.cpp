@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -387,4 +388,195 @@ TEST_CASE("store: a repository opened to read is not written", "[store]") {
     REQUIRE(s.records().images({}).value().size() == 1u);
     // it can be read
     REQUIRE(s.load(index));
+}
+
+//
+// update
+//
+
+namespace {
+
+// an image my-env of the layers base and tools, and tools on its own, all
+// recorded
+struct maintained {
+    fs::path dir = util::make_temp_dir().value();
+    store s = store::create(dir / "repo").value();
+    uenv::layer base = put_layer(s, dir, "base", "/user-environment", "base");
+    uenv::layer tools = put_layer(s, dir, "tools", "/opt/tools", "tools fs");
+    oci::digest index = put_image(s, "my-env",
+                                  {{n("base"), mp("/user-environment"), base},
+                                   {n("tools"), mp("/opt/tools"), tools}});
+
+    maintained() {
+        REQUIRE(s.record(index));
+        REQUIRE(s.record(*tools.digest()));
+    }
+
+    fs::path v2() const {
+        return dir / "repo" / "v2";
+    }
+};
+
+void make_old(const fs::path& p) {
+    fs::last_write_time(p, fs::file_time_type::clock::now() -
+                               std::chrono::hours(48));
+}
+
+std::vector<std::string> names(const std::vector<fs::path>& v) {
+    std::vector<std::string> out;
+    for (const auto& p : v) {
+        out.push_back(p.filename().string());
+    }
+    return out;
+}
+
+// the entries of index.json: the tag of each, and the entry
+std::map<std::string, oci::descriptor> index_json(const fs::path& v2) {
+    auto index =
+        oci::parse_index(util::read_file(v2 / "index.json").value()).value();
+    std::map<std::string, oci::descriptor> out;
+    for (const auto& d : index.manifests) {
+        out.insert_or_assign(
+            d.annotations.at(std::string{oci::annotation_ref_name}), d);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("store: update writes index.json", "[store]") {
+    maintained m;
+    auto r = m.s.update();
+    REQUIRE(r);
+    REQUIRE(r->missing.empty());
+    REQUIRE(r->pruned.empty());
+    REQUIRE(r->released == 0u);
+    REQUIRE(r->recent.empty());
+    REQUIRE(files_in(m.v2() / "tmp").empty());
+
+    // the image and the layer on its own, by their tags
+    const auto image = m.s.records().images({}).value().front();
+    const auto image_tag = of::make_tag(image.label, m.index).value().string();
+    const auto layer_tag =
+        of::make_tag(m.tools.label, *m.tools.digest()).value().string();
+    const auto entries = index_json(m.v2());
+    REQUIRE(entries.size() == 2u);
+    const auto& i = entries.at(image_tag);
+    REQUIRE(i.digest == m.index);
+    REQUIRE(i.media_type == oci::media_type_index);
+    REQUIRE(i.artifact_type == std::string{of::artifact_type_image});
+    REQUIRE(i.size == fs::file_size(m.s.blob_path(m.index)));
+    const auto& l = entries.at(layer_tag);
+    REQUIRE(l.digest == *m.tools.digest());
+    REQUIRE(l.media_type == oci::media_type_manifest);
+    REQUIRE(l.artifact_type == std::string{of::artifact_type_layer});
+}
+
+TEST_CASE("store: update deletes the records of missing blobs", "[store]") {
+    maintained m;
+    // the image refers to the squashfs of base, which the layer on its own
+    // does not
+    fs::remove(m.s.blob_path(*m.base.store.digest));
+    const auto files = files_in(m.v2() / "blobs" / "sha256");
+
+    // a dry run changes nothing, and gives the report of the update
+    auto dry = m.s.update({.force = true, .dry_run = true});
+    REQUIRE(dry);
+    REQUIRE(files_in(m.v2() / "blobs" / "sha256") == files);
+    REQUIRE(m.s.records().images({}).value().size() == 1u);
+
+    auto r = m.s.update({.force = true});
+    REQUIRE(r);
+    REQUIRE(r->missing.size() == 1u);
+    REQUIRE(r->missing[0].digest == m.index);
+    REQUIRE(r->missing[0].label.name == n("my-env"));
+    REQUIRE_FALSE(r->missing[0].layer);
+    // the blobs of the image that the layer on its own does not use: the
+    // index, the wrapper, the image config, the empty blob, and the layer
+    // manifest and the layer config of base
+    REQUIRE(r->pruned.size() == 6u);
+    REQUIRE(names(dry->pruned) == names(r->pruned));
+    REQUIRE(dry->released == r->released);
+    REQUIRE(dry->missing.size() == 1u);
+
+    REQUIRE(m.s.records().images({}).value().empty());
+    REQUIRE(m.s.records().standalone_layers({}).value().size() == 1u);
+    REQUIRE(files_in(m.v2() / "blobs" / "sha256").size() == 3u);
+    REQUIRE(m.s.load(*m.tools.digest()));
+    const auto entries = index_json(m.v2());
+    REQUIRE(entries.size() == 1u);
+    REQUIRE(entries.begin()->second.digest == *m.tools.digest());
+}
+
+TEST_CASE("store: update keeps what changed in the grace period", "[store]") {
+    maintained m;
+    const auto unused = oci::blob::make(std::string_view{"not recorded"});
+    REQUIRE(m.s.put_bytes(unused));
+    const auto blob = m.s.blob_path(unused.digest());
+    const auto part = m.v2() / "tmp" / "abc.12345678.part";
+    write(part, "half a download");
+
+    // new: kept
+    auto r = m.s.update();
+    REQUIRE(r);
+    REQUIRE(r->pruned.empty());
+    REQUIRE(names(r->recent) == std::vector<std::string>{unused.digest().hex(),
+                                                         "abc.12345678.part"});
+    REQUIRE(fs::exists(blob));
+    REQUIRE(fs::exists(part));
+
+    // a time in the future, from a clock that was wrong, is not new
+    fs::last_write_time(blob, fs::file_time_type::clock::now() +
+                                  std::chrono::hours(48));
+    make_old(part);
+    r = m.s.update({.dry_run = true});
+    REQUIRE(r);
+    REQUIRE(names(r->pruned) == std::vector<std::string>{unused.digest().hex(),
+                                                         "abc.12345678.part"});
+    REQUIRE(r->released == unused.size() + 15u);
+    REQUIRE(r->recent.empty());
+
+    // force deletes what is new
+    write(part, "half a download");
+    REQUIRE(m.s.put_bytes(unused));
+    r = m.s.update({.force = true});
+    REQUIRE(r);
+    REQUIRE(r->pruned.size() == 2u);
+    REQUIRE_FALSE(fs::exists(blob));
+    REQUIRE_FALSE(fs::exists(part));
+    // what the records use is kept
+    REQUIRE(m.s.load(m.index));
+}
+
+TEST_CASE("store: update keeps the files that it does not know", "[store]") {
+    maintained m;
+    for (const auto& p : {m.v2() / "blobs" / "sha256" / "README",
+                          m.v2() / "tmp" / "notes.txt"}) {
+        write(p, "x");
+        make_old(p);
+    }
+    fs::create_directory(m.v2() / "blobs" / "sha256" / std::string(64, 'a'));
+    auto r = m.s.update({.force = true});
+    REQUIRE(r);
+    REQUIRE(r->pruned.empty());
+    REQUIRE(fs::exists(m.v2() / "blobs" / "sha256" / "README"));
+    REQUIRE(fs::exists(m.v2() / "tmp" / "notes.txt"));
+    REQUIRE(
+        fs::is_directory(m.v2() / "blobs" / "sha256" / std::string(64, 'a')));
+}
+
+TEST_CASE("store: update of a repository opened to read", "[store]") {
+    maintained m;
+    fs::remove(m.s.blob_path(*m.base.store.digest));
+    auto s = store::open(m.dir / "repo", mode::readonly).value();
+    // the report of a dry run
+    auto r = s.update({.dry_run = true});
+    REQUIRE(r);
+    REQUIRE(r->missing.size() == 1u);
+    auto u = s.update();
+    REQUIRE_FALSE(u);
+    REQUIRE(u.error() ==
+            fmt::format("the repository {} was opened to read only",
+                        (m.dir / "repo").string()));
+    REQUIRE(m.s.records().images({}).value().size() == 1u);
 }

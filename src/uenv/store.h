@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -11,12 +12,43 @@
 
 #include <oci/digest.h>
 #include <oci/types.h>
+#include <uenv/label_config.h>
 #include <uenv/oci_format.h>
 #include <uenv/record_db.h>
 #include <util/expected.h>
 #include <util/sqlite.h>
 
 namespace uenv {
+
+// The options of store::update.
+struct update_options {
+    // also delete the files that changed in the grace period. Use it only when
+    // no add or pull writes to the repository.
+    bool force = false;
+    // change nothing: the report says what an update would do
+    bool dry_run = false;
+};
+
+// What store::update did, or would do.
+struct update_report {
+    // a record that refers to a blob that is not in the store
+    struct missing_record {
+        oci::digest digest;
+        label_config label;
+        // a layer on its own, else an image
+        bool layer = false;
+    };
+    // the records that are deleted
+    std::vector<missing_record> missing;
+    // the files that are deleted: each blob that no record uses, and each
+    // .part file in tmp/
+    std::vector<std::filesystem::path> pruned;
+    // the bytes of the files that are deleted
+    std::uint64_t released = 0;
+    // the files that no record uses, that changed in the grace period: they
+    // are kept
+    std::vector<std::filesystem::path> recent;
+};
 
 // The v2 part of a local repository, in repo/v2/:
 //
@@ -95,6 +127,23 @@ class store {
     util::expected<std::vector<oci::digest>, std::string>
     remove(const oci::digest& d);
 
+    // A file that no record uses is deleted only when it did not change in this
+    // time: an add or a pull stores its blobs before it records them.
+    static constexpr std::chrono::hours grace_period{24};
+
+    // The maintenance of the store, in this order:
+    //
+    //  1. delete each record that refers to a blob that is not in the store;
+    //  2. delete each blob that no record uses, and each .part file in tmp/,
+    //     that did not change in the grace period;
+    //  3. write index.json from the database.
+    //
+    // Step 1 comes first, so that the prune does not keep the blobs of a record
+    // that it deletes. Only the files in blobs/ whose names are digests are
+    // deleted, and a file whose modification time can not be read is kept.
+    util::expected<update_report, std::string>
+    update(const update_options& options = {});
+
     // the database, for queries
     record_db& records();
 
@@ -103,6 +152,10 @@ class store {
 
     // an error if the store was opened to read
     util::expected<void, std::string> check_writable() const;
+
+    // index.json: an entry for each image and each layer on its own, with its
+    // tag
+    util::expected<void, std::string> write_index_json();
 
     std::filesystem::path root_;
     record_db db_;
