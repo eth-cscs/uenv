@@ -78,7 +78,7 @@ strings includes(const uenv::session& s, std::optional<const char*> item,
 
 strings item_layers(const uenv::session& s, std::size_t i) {
     strings out;
-    for (auto& a : s.session_items().at(i).layers) {
+    for (auto& a : s.uenvs().at(i).layers) {
         out.push_back(a.string());
     }
     return out;
@@ -99,8 +99,8 @@ TEST_CASE("merge: one item keeps the names of the item", "[session]") {
             strings{"prgenv-gnu:prgenv", "tools:tools"});
     REQUIRE(s.warnings().empty());
 
-    REQUIRE(s.session_items().size() == 1u);
-    REQUIRE(s.session_items()[0].name == n("my-env"));
+    REQUIRE(s.uenvs().size() == 1u);
+    REQUIRE(s.uenvs()[0].name == n("my-env"));
     REQUIRE(item_layers(s, 0) == strings{"prgenv-gnu", "tools"});
 }
 
@@ -123,7 +123,7 @@ TEST_CASE("merge: one item with an alias or a mount point gets item names",
         REQUIRE(view_names(s) == strings{"t:tools"});
         REQUIRE(includes(s, "t", "tools") == strings{"t:tools"});
         REQUIRE(default_names(s) == strings{"t:tools"});
-        REQUIRE(s.session_items()[0].name == n("t"));
+        REQUIRE(s.uenvs()[0].name == n("t"));
         REQUIRE(item_layers(s, 0) == strings{"t"});
     }
     // a relocatable layer at a different mount point
@@ -169,16 +169,16 @@ TEST_CASE("merge: two images", "[session]") {
     REQUIRE(includes(s, "linaro-forge", "forge") ==
             strings{"linaro-forge:forge"});
 
-    REQUIRE(s.session_items().size() == 2u);
-    REQUIRE(s.session_items()[0].name == n("my-app"));
+    REQUIRE(s.uenvs().size() == 2u);
+    REQUIRE(s.uenvs()[0].name == n("my-app"));
     REQUIRE(item_layers(s, 0) == strings{"prgenv-gnu", "app"});
-    REQUIRE(s.session_items()[1].name == n("linaro-forge"));
+    REQUIRE(s.uenvs()[1].name == n("linaro-forge"));
     REQUIRE(item_layers(s, 1) == strings{"linaro-forge"});
 }
 
 TEST_CASE("merge: two items with the same name need an alias", "[session]") {
     REQUIRE(start_error({item_of(my_env()), item_of(my_env())}) ==
-            "two items of the list have the name 'my-env': give one of them an "
+            "two uenvs of the list have the name 'my-env': give one of them an "
             "alias, for example x=my-env/1.0:v1");
     // an alias gives each item a name: the layers are the same layers at the
     // same mount points, so they are mounted one time
@@ -244,7 +244,7 @@ TEST_CASE("merge: a clash of layer aliases renames the later layer",
             strings{"prgenv-gnu", "tools", "base", "i2.tools"});
     REQUIRE(s.warnings() ==
             strings{"the layer 'tools' of i2 has the alias of a layer of an "
-                    "earlier item: it is renamed 'i2.tools'"});
+                    "earlier uenv: it is renamed 'i2.tools'"});
     // the include of each view of i2 names the renamed layer
     REQUIRE(includes(s, "i1", "tools") == strings{"tools:tools"});
     REQUIRE(includes(s, "i2", "tools") == strings{"i2.tools:tools"});

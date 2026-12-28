@@ -190,10 +190,10 @@ TEST_CASE("concretise: a view name with no item", "[concretise]") {
     // the one item that has the view: the name in the session is recorded
     REQUIRE(views(load(s, {"modules"})) ==
             strings{"my-env:modules", "t:tools"});
-    // more than one item has it
+    // more than one uenv has it
     const auto both = start({item_of(my_env()), item_of(my_env(), "b")});
     REQUIRE(concretise_error(both, {"dev"}) ==
-            "more than one item has the view 'dev': give one of b:dev, "
+            "more than one uenv has the view 'dev': give one of b:dev, "
             "my-env:dev");
 }
 

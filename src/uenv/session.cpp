@@ -30,7 +30,7 @@ struct merged_items {
     // for the user to read: each alias that the merge renamed
     std::vector<std::string> warnings;
     // in the order of the list
-    std::vector<session_item> session_items;
+    std::vector<session_uenv> uenvs;
 };
 
 // the layer of an earlier item that is the same layer (the same layer
@@ -60,11 +60,11 @@ merged_items merge_one(const resolved_uenv& it) {
     const auto& src = it.source;
     merged_items out;
     out.layers = src.layers();
-    session_item si{.name = src.config().name};
+    session_uenv u{.name = src.config().name};
     for (const auto& l : out.layers) {
-        si.layers.push_back(l.alias);
+        u.layers.push_back(l.alias);
     }
-    out.session_items.push_back(std::move(si));
+    out.uenvs.push_back(std::move(u));
     for (auto& [name, v] : src.views()) {
         out.views.emplace(image_view_name{.name = name}, std::move(v));
     }
@@ -91,10 +91,10 @@ merge(std::vector<resolved_uenv> items) {
         const auto& cfg = src.config();
         const uenv::name item_name = it.alias.value_or(cfg.name);
 
-        for (const auto& other : out.session_items) {
+        for (const auto& other : out.uenvs) {
             if (other.name == item_name) {
                 return util::unexpected{fmt::format(
-                    "two items of the list have the name '{}': give one of "
+                    "two uenvs of the list have the name '{}': give one of "
                     "them an alias, for example x={}",
                     item_name, cfg)};
             }
@@ -116,7 +116,7 @@ merge(std::vector<resolved_uenv> items) {
         // the alias in the session of each layer of the item, by its alias in
         // the item
         std::map<uenv::name, uenv::name> rename;
-        session_item si{.name = item_name};
+        session_uenv u{.name = item_name};
         for (auto nl : item_layers) {
             const uenv::name source_alias = nl.alias;
             // the one layer of an item takes the name of the item
@@ -130,7 +130,7 @@ merge(std::vector<resolved_uenv> items) {
                 // a layer of an earlier item: it is mounted one time, with
                 // the alias that the earlier item gave it
                 rename.insert_or_assign(source_alias, same->alias);
-                si.layers.push_back(same->alias);
+                u.layers.push_back(same->alias);
                 continue;
             }
             if (has_alias(out.layers, nl.alias)) {
@@ -143,15 +143,15 @@ merge(std::vector<resolved_uenv> items) {
                 }
                 out.warnings.push_back(
                     fmt::format("the layer '{}' of {} has the alias of a layer "
-                                "of an earlier item: it is renamed '{}'",
+                                "of an earlier uenv: it is renamed '{}'",
                                 nl.alias, item_name, *renamed));
                 nl.alias = *renamed;
             }
             rename.insert_or_assign(source_alias, nl.alias);
-            si.layers.push_back(nl.alias);
+            u.layers.push_back(nl.alias);
             out.layers.push_back(std::move(nl));
         }
-        out.session_items.push_back(std::move(si));
+        out.uenvs.push_back(std::move(u));
 
         // the image views of the item, with the name of the item. Each
         // include names a layer of the item: the checks of an image, and
@@ -209,17 +209,17 @@ make_session(std::vector<resolved_uenv> items, const rule_set& rules) {
     }
     return session(std::move(c->layers), std::move(c->views),
                    std::move(c->default_views), std::move(c->warnings),
-                   std::move(c->session_items));
+                   std::move(c->uenvs));
 }
 
 session::session(std::vector<named_layer> layers,
                  std::map<image_view_name, image_view> views,
                  std::vector<image_view_name> default_views,
                  std::vector<std::string> warnings,
-                 std::vector<session_item> session_items)
+                 std::vector<session_uenv> uenvs)
     : layers_(std::move(layers)), views_(std::move(views)),
       default_views_(std::move(default_views)), warnings_(std::move(warnings)),
-      session_items_(std::move(session_items)) {
+      uenvs_(std::move(uenvs)) {
 }
 
 const std::vector<named_layer>& session::layers() const {
@@ -234,8 +234,8 @@ const std::vector<image_view_name>& session::default_views() const {
 const std::vector<std::string>& session::warnings() const {
     return warnings_;
 }
-const std::vector<session_item>& session::session_items() const {
-    return session_items_;
+const std::vector<session_uenv>& session::uenvs() const {
+    return uenvs_;
 }
 
 } // namespace uenv

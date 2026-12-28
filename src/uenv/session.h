@@ -37,15 +37,14 @@ struct rule_set {
     bool force = false;
 };
 
-// What the session has of one item of the list: the name of the item, and
-// the aliases in the session of its layers. A layer that two items share is
-// in both. The rest of what UENV_SESSION shows (the label, the kind, the
-// repository and the views that are loaded) comes from the item, and from
-// concretise.
-struct session_item {
-    // the alias of the item, or the name of its config
+// What the session has of one uenv of the list: its name, and the aliases in
+// the session of its layers. A layer that two uenvs share is in both. The rest
+// of what UENV_SESSION shows (the label, the kind, the repository and the
+// views that are loaded) comes from the resolved_uenv, and from concretise.
+struct session_uenv {
+    // the alias of the uenv, or the name of its config
     uenv::name name;
-    // in the order of the layers of the item
+    // in the order of the layers of the uenv
     std::vector<uenv::name> layers;
 };
 
@@ -90,15 +89,14 @@ class session {
     // for the user to read: each alias that the merge renamed, and each check
     // that the rule set relaxed
     const std::vector<std::string>& warnings() const;
-    // the items of the list, in order
-    const std::vector<session_item>& session_items() const;
+    // the uenvs of the list, in order
+    const std::vector<session_uenv>& uenvs() const;
 
   private:
     session(std::vector<named_layer> layers,
             std::map<image_view_name, image_view> views,
             std::vector<image_view_name> default_views,
-            std::vector<std::string> warnings,
-            std::vector<session_item> session_items);
+            std::vector<std::string> warnings, std::vector<session_uenv> uenvs);
     friend util::expected<session, std::string>
     make_session(std::vector<resolved_uenv>, const rule_set&);
 
@@ -106,7 +104,7 @@ class session {
     std::map<image_view_name, image_view> views_;
     std::vector<image_view_name> default_views_;
     std::vector<std::string> warnings_;
-    std::vector<session_item> session_items_;
+    std::vector<session_uenv> uenvs_;
 };
 
 } // namespace uenv
