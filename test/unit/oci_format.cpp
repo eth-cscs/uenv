@@ -969,7 +969,7 @@ TEST_CASE("oci_format: load an image", "[oci_format]") {
     }
 
     // each blob once, the index first; the squashfs files are not read
-    REQUIRE(digests(r->blobs) ==
+    REQUIRE(digests(r->descriptors) ==
             std::vector<oci::digest>{
                 index, objects.wrapper.digest(), objects.config.digest(),
                 oci::empty_config_descriptor().digest,
@@ -977,9 +977,9 @@ TEST_CASE("oci_format: load an image", "[oci_format]") {
                 prgenv_gnu_objects().config.digest(), squashfs_a,
                 tools_objects().manifest.digest(),
                 tools_objects().config.digest(), squashfs_b});
-    REQUIRE(r->blobs[0].size == objects.index.size());
-    REQUIRE(r->blobs[6].size == 1048576u);
-    REQUIRE(r->blobs[6].media_type == of::media_type_squashfs);
+    REQUIRE(r->descriptors[0].size == objects.index.size());
+    REQUIRE(r->descriptors[6].size == 1048576u);
+    REQUIRE(r->descriptors[6].media_type == of::media_type_squashfs);
     for (const auto& d : *m.reads) {
         REQUIRE(d != squashfs_a);
         REQUIRE(d != squashfs_b);
@@ -1004,7 +1004,7 @@ TEST_CASE("oci_format: load a layer", "[oci_format]") {
     REQUIRE(l.store.digest == squashfs_b);
     REQUIRE(l.store.size == 65536u);
     REQUIRE(l.store.file == in_store(squashfs_b));
-    REQUIRE(digests(r->blobs) ==
+    REQUIRE(digests(r->descriptors) ==
             std::vector<oci::digest>{objects.manifest.digest(),
                                      objects.config.digest(), squashfs_b});
 
@@ -1034,7 +1034,7 @@ TEST_CASE("oci_format: a layer in an image twice is loaded once",
     auto r = of::load_object(objects.index.digest(), m.reader(), in_store);
     REQUIRE(r);
     REQUIRE(r->object.as_image().layers().size() == 2u);
-    REQUIRE(r->blobs.size() == 7u);
+    REQUIRE(r->descriptors.size() == 7u);
     // the layer config is read once
     REQUIRE(std::count(m.reads->begin(), m.reads->end(),
                        tools_objects().config.digest()) == 1);
@@ -1147,8 +1147,8 @@ TEST_CASE("oci_format: a blob that two layers share is listed once",
 
     auto r = of::load_object(objects.index.digest(), m.reader(), in_store);
     REQUIRE(r);
-    REQUIRE(std::count_if(r->blobs.begin(), r->blobs.end(), [](const auto& d) {
-                return d.digest == squashfs_b;
-            }) == 1);
-    REQUIRE(r->blobs.size() == 9u);
+    REQUIRE(std::count_if(
+                r->descriptors.begin(), r->descriptors.end(),
+                [](const auto& d) { return d.digest == squashfs_b; }) == 1);
+    REQUIRE(r->descriptors.size() == 9u);
 }

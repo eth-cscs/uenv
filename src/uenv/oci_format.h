@@ -241,12 +241,14 @@ using blob_reader =
 using file_locator =
     std::function<std::optional<std::filesystem::path>(const oci::digest&)>;
 
-// An image or a layer on its own, as it was loaded, and each blob that it
-// refers to, once: the index or the layer manifest first. The file system
-// images are in the list, but they are not read.
+// An image or a layer on its own, as it was loaded, and the descriptor of each
+// blob that it refers to.
 struct loaded_object {
     image_or_layer object;
-    std::vector<oci::descriptor> blobs;
+    // each blob once, the index or the layer manifest first: the media type,
+    // the digest and the size, not the content. The file system images are in
+    // the list, but they are not read.
+    std::vector<oci::descriptor> descriptors;
 };
 
 // Load the image whose index, or the layer whose layer manifest, has the
