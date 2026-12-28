@@ -20,6 +20,19 @@
 
 namespace uenv {
 
+// What is at the root of a repository.
+enum class repo_layout {
+    // the root does not exist, or is a directory with no repository in it
+    none,
+    // a repository of uenv v1, with no v2 part: uenv repo update converts it
+    v1_only,
+    // a repository with a v2 part, which uenv uses
+    v2,
+    // the root is not a directory
+    invalid,
+};
+repo_layout inspect_repo(const std::filesystem::path& root);
+
 // The options of store::update.
 struct update_options {
     // also delete the files that changed in the grace period. Use it only when

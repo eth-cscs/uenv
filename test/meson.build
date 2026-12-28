@@ -116,6 +116,7 @@ unit_src = [
         'unit/join_context.cpp',
         'unit/layer.cpp',
         'unit/layer_rules.cpp',
+        'unit/lookup.cpp',
         'unit/lex.cpp',
         'unit/main.cpp',
         'unit/mount.cpp',

@@ -147,6 +147,7 @@ lib_uenv_src = [
         'src/uenv/layer.cpp',
         'src/uenv/layer_rules.cpp',
         'src/uenv/log.cpp',
+        'src/uenv/lookup.cpp',
         'src/uenv/meta.cpp',
         'src/uenv/mount.cpp',
         'src/uenv/mount_point.cpp',

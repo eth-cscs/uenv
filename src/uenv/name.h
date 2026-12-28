@@ -37,4 +37,12 @@ inline const std::string& format_as(const name& n) {
     return n.string();
 }
 
+// the names that the code uses as constants
+namespace names {
+// the meta key of the system where an image is deployed
+const name& system();
+// the meta key of the micro-architecture that a layer was built for
+const name& uarch();
+} // namespace names
+
 } // namespace uenv

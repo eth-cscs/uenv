@@ -19,4 +19,19 @@ util::expected<name, util::parse_error> name::parse(std::string_view text) {
     return name(std::move(*n));
 }
 
+namespace names {
+
+// value() throws if a literal is not a name: a bug that each test finds
+const name& system() {
+    static const name n = name::parse("system").value();
+    return n;
+}
+
+const name& uarch() {
+    static const name n = name::parse("uarch").value();
+    return n;
+}
+
+} // namespace names
+
 } // namespace uenv
