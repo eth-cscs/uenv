@@ -106,6 +106,23 @@ TEST_CASE("jcs: agrees with the RFC 8785 reference", "[jcs]") {
     }
 }
 
+TEST_CASE("jcs: an ordered_json gives the same result", "[jcs]") {
+    // ordered_json keeps the keys in the order of the input
+    for (const auto& c : reference) {
+        DYNAMIC_SECTION(c.name) {
+            auto out = util::jcs(nlohmann::ordered_json::parse(c.input));
+            REQUIRE(out);
+            REQUIRE(*out == c.expected);
+        }
+    }
+    nlohmann::ordered_json j;
+    j["z"] = 1;
+    j["a"] = {{"y", 2}, {"b", 3}};
+    REQUIRE(j.dump() == R"({"z":1,"a":{"y":2,"b":3}})");
+    REQUIRE(util::jcs(j).value() == R"({"a":{"b":3,"y":2},"z":1})");
+    REQUIRE(!util::jcs(nlohmann::ordered_json(1.5)));
+}
+
 TEST_CASE("jcs: the output is its own canonical form", "[jcs]") {
     for (const auto& c : reference) {
         DYNAMIC_SECTION(c.name) {

@@ -129,20 +129,22 @@ util::expected<void, std::string> write_integer(std::string& out,
     return {};
 }
 
-util::expected<void, std::string> write(std::string& out,
-                                        const nlohmann::json& v) {
-    using t = nlohmann::json::value_t;
+// Json is nlohmann::json or nlohmann::ordered_json: only the order of the keys
+// in memory differs, and the output sorts them.
+template <typename Json>
+util::expected<void, std::string> write(std::string& out, const Json& v) {
+    using t = typename Json::value_t;
     switch (v.type()) {
     case t::null:
         out += "null";
         return {};
     case t::boolean:
-        out += v.get<bool>() ? "true" : "false";
+        out += v.template get<bool>() ? "true" : "false";
         return {};
     case t::number_integer:
-        return write_integer(out, v.get<std::int64_t>());
+        return write_integer(out, v.template get<std::int64_t>());
     case t::number_unsigned: {
-        const auto x = v.get<std::uint64_t>();
+        const auto x = v.template get<std::uint64_t>();
         if (x > std::uint64_t(max_integer)) {
             return util::unexpected{
                 fmt::format("jcs: the integer {} is out of range", x)};
@@ -152,7 +154,7 @@ util::expected<void, std::string> write(std::string& out,
     case t::number_float: {
         // ECMAScript writes a double with an integral value as an integer,
         // and -0 as 0.
-        const auto x = v.get<double>();
+        const auto x = v.template get<double>();
         if (!std::isfinite(x) || std::trunc(x) != x ||
             std::fabs(x) > double(max_integer)) {
             return util::unexpected{fmt::format(
@@ -161,7 +163,7 @@ util::expected<void, std::string> write(std::string& out,
         return write_integer(out, std::int64_t(x));
     }
     case t::string: {
-        const auto& s = v.get_ref<const std::string&>();
+        const auto& s = v.template get_ref<const std::string&>();
         if (!utf16(s)) {
             return util::unexpected{
                 std::string{"jcs: a string is not valid UTF-8"}};
@@ -185,10 +187,11 @@ util::expected<void, std::string> write(std::string& out,
         return {};
     }
     case t::object: {
-        // nlohmann::json orders keys by their UTF-8 bytes, which is the
-        // order of code points. JCS orders them by UTF-16 code units: the
-        // two differ when a key has a character above U+FFFF.
-        std::vector<std::pair<std::u16string, nlohmann::json::const_iterator>>
+        // JCS orders keys by their UTF-16 code units. nlohmann::json orders
+        // them by their UTF-8 bytes, the order of code points, which differs
+        // when a key has a character above U+FFFF. ordered_json keeps the
+        // order of insertion.
+        std::vector<std::pair<std::u16string, typename Json::const_iterator>>
             items;
         for (auto it = v.begin(); it != v.end(); ++it) {
             auto key = utf16(it.key());
@@ -223,14 +226,24 @@ util::expected<void, std::string> write(std::string& out,
     }
 }
 
-} // namespace
-
-util::expected<std::string, std::string> jcs(const nlohmann::json& value) {
+template <typename Json>
+util::expected<std::string, std::string> encode(const Json& value) {
     std::string out;
     if (auto r = write(out, value); !r) {
         return util::unexpected{r.error()};
     }
     return out;
+}
+
+} // namespace
+
+util::expected<std::string, std::string> jcs(const nlohmann::json& value) {
+    return encode(value);
+}
+
+util::expected<std::string, std::string>
+jcs(const nlohmann::ordered_json& value) {
+    return encode(value);
 }
 
 } // namespace util
