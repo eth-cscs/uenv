@@ -234,6 +234,15 @@ struct descriptor {
     std::map<std::string, std::string> annotations = {};
 };
 
+class blob {                           // content in memory, with its digest
+    static blob make(std::span<const std::byte> content);
+    static blob make(std::string_view content);   // the same, for text
+    std::span<const std::byte> bytes() const;
+    const oci::digest& digest() const;
+    std::size_t size() const;
+    descriptor descriptor_of(std::string media_type) const;
+};
+
 struct registry_location { util::url base; std::string prefix; };
 
 registry_location split_registry(const util::url& configured_url);
