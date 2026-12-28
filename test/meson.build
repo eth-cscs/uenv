@@ -125,6 +125,7 @@ unit_src = [
         'unit/oci_blob.cpp',
         'unit/oci_client.cpp',
         'unit/oci_digest.cpp',
+        'unit/oci_format.cpp',
         'unit/oci_manifest.cpp',
         'unit/oci_parse.cpp',
         'unit/oci_registry.cpp',

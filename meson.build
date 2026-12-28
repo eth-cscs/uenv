@@ -150,6 +150,7 @@ lib_uenv_src = [
         'src/uenv/mount.cpp',
         'src/uenv/mount_point.cpp',
         'src/uenv/name.cpp',
+        'src/uenv/oci_format.cpp',
         'src/uenv/parse.cpp',
         'src/uenv/print.cpp',
         'src/uenv/repository.cpp',
