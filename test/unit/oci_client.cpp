@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <map>
+#include <string>
+
 #include <catch2/catch_all.hpp>
 
 #include <fmt/format.h>
@@ -121,7 +124,8 @@ TEST_CASE("oci parse_referrers", "[oci][client]") {
                 "mediaType": "application/vnd.oci.image.manifest.v1+json",
                 "digest": "sha256:{}",
                 "size": 1234,
-                "artifactType": "application/vnd.cscs.uenv.meta"
+                "artifactType": "application/vnd.cscs.uenv.meta",
+                "annotations": {{"org.example.key": "value", "n": 1}}
             }}
         ]
     }})",
@@ -133,6 +137,10 @@ TEST_CASE("oci parse_referrers", "[oci][client]") {
             digest::sha256(util::sha256::parse(digest_hex).value()));
     REQUIRE((*refs)[0].size == 1234);
     REQUIRE((*refs)[0].artifact_type == "application/vnd.cscs.uenv.meta");
+    // the annotations of a referrer are kept: a value that is not a string is
+    // left out
+    REQUIRE((*refs)[0].annotations ==
+            std::map<std::string, std::string>{{"org.example.key", "value"}});
 
     // an entry with a malformed digest is skipped
     auto skipped = parse_referrers(

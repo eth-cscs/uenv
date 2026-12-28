@@ -2,12 +2,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <ctime>
+#include <map>
+#include <string>
+#include <vector>
 
 #include <catch2/catch_all.hpp>
 
 #include <oci/digest.h>
 #include <oci/manifest.h>
 #include <oci/types.h>
+#include <util/jcs.h>
 #include <util/sha.h>
 #include <util/strings.h>
 #include <util/url.h>
@@ -63,7 +67,7 @@ TEST_CASE("serialize squashfs image manifest is oras-identical",
     manifest m;
     m.artifact_type = std::string{artifact_type_squashfs};
     m.annotations[std::string{annotation_created}] = "2024-08-23T16:00:40Z";
-    m.layers.push_back(manifest_layer{
+    m.layers.push_back(descriptor{
         .media_type = std::string{media_type_layer_tar},
         .digest = sha_digest(image_layer_hex),
         .size = 4046512128,
@@ -84,7 +88,7 @@ TEST_CASE("serialize meta referrer manifest is oras-identical",
     manifest m;
     m.artifact_type = std::string{artifact_type_meta};
     m.annotations[std::string{annotation_created}] = "2024-08-23T16:01:09Z";
-    m.layers.push_back(manifest_layer{
+    m.layers.push_back(descriptor{
         .media_type = std::string{media_type_layer_targz},
         .digest = sha_digest(
             "3e2e44102d0c54bc2b72295b470b994f128a89b1436d567d850dbf131fcc02db"),
@@ -155,7 +159,7 @@ TEST_CASE("parse_manifest round-trips serialize_manifest", "[oci][manifest]") {
     manifest m;
     m.artifact_type = std::string{artifact_type_squashfs};
     m.annotations[std::string{annotation_created}] = "2024-08-23T16:00:40Z";
-    m.layers.push_back(manifest_layer{
+    m.layers.push_back(descriptor{
         .media_type = std::string{media_type_layer_tar},
         .digest = sha_digest(image_layer_hex),
         .size = 4046512128,
@@ -180,19 +184,20 @@ TEST_CASE("parse_manifest round-trips serialize_manifest", "[oci][manifest]") {
 TEST_CASE("parse_manifest finds the unpack layer", "[oci][manifest]") {
     manifest m;
     m.artifact_type = std::string{artifact_type_meta};
-    m.layers.push_back(manifest_layer{
-        .media_type = std::string{media_type_layer_targz},
-        .digest = sha_digest(std::string(64, 'a')),
-        .size = 10,
-        .annotations = {{std::string{annotation_unpack}, "true"},
-                        {std::string{annotation_title}, "meta"}}});
+    m.layers.push_back(
+        descriptor{.media_type = std::string{media_type_layer_targz},
+                   .digest = sha_digest(std::string(64, 'a')),
+                   .size = 10,
+                   .annotations = {{std::string{annotation_unpack}, "true"},
+                                   {std::string{annotation_title}, "meta"}}});
 
     auto parsed = parse_manifest(serialize_manifest(m));
     REQUIRE(parsed.has_value());
     const auto* layer = parsed->find_unpack_layer();
     REQUIRE(layer != nullptr);
-    REQUIRE(layer->wants_unpack());
-    REQUIRE(layer->title() == "meta");
+    REQUIRE(layer->digest == sha_digest(std::string(64, 'a')));
+    REQUIRE(parsed->find_layer_by_title("meta") == layer);
+    REQUIRE(parsed->find_layer_by_title("other") == nullptr);
 }
 
 TEST_CASE("parse_manifest rejects malformed", "[oci][manifest]") {
@@ -235,6 +240,82 @@ TEST_CASE("parse_manifest rejects image indexes", "[oci][manifest]") {
     // by the presence of a `manifests` array even without an index media type
     REQUIRE_FALSE(
         parse_manifest(R"({"schemaVersion":2,"manifests":[]})").has_value());
+}
+
+// An index with an artifact type, and entries with annotations, as uenv writes
+// for an image. dump() keeps the order of the OCI specification, and jcs()
+// sorts the keys.
+TEST_CASE("to_json of an image index", "[oci][manifest]") {
+    image_index i{.artifact_type = "application/vnd.example.image.v1"};
+    i.manifests.push_back(
+        descriptor{.media_type = std::string{media_type_manifest},
+                   .digest = sha_digest(image_manifest_hex),
+                   .size = 42,
+                   .artifact_type = "application/vnd.example.layer.v1",
+                   .annotations = {{"z", "1"}, {"a", "2"}}});
+    i.annotations["k"] = "v";
+
+    const auto j = to_json(i);
+    REQUIRE(
+        j.dump() ==
+        fmt::format(
+            R"({{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","artifactType":"application/vnd.example.image.v1","manifests":[{{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:{}","size":42,"artifactType":"application/vnd.example.layer.v1","annotations":{{"a":"2","z":"1"}}}}],"annotations":{{"k":"v"}}}})",
+            image_manifest_hex));
+    REQUIRE(
+        util::jcs(j).value() ==
+        fmt::format(
+            R"({{"annotations":{{"k":"v"}},"artifactType":"application/vnd.example.image.v1","manifests":[{{"annotations":{{"a":"2","z":"1"}},"artifactType":"application/vnd.example.layer.v1","digest":"sha256:{}","mediaType":"application/vnd.oci.image.manifest.v1+json","size":42}}],"mediaType":"application/vnd.oci.image.index.v1+json","schemaVersion":2}})",
+            image_manifest_hex));
+}
+
+TEST_CASE("parse_index round-trips to_json", "[oci][manifest]") {
+    image_index i{.artifact_type = "application/vnd.example.image.v1"};
+    const descriptor d{.media_type = std::string{media_type_manifest},
+                       .digest = sha_digest(image_manifest_hex),
+                       .size = 42,
+                       .artifact_type = "application/vnd.example.layer.v1",
+                       .annotations = {{"alias", "tools"}}};
+    i.manifests = {d, empty_config_descriptor()};
+    i.annotations["k"] = "v";
+
+    auto parsed = parse_index(to_json(i).dump());
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->media_type == media_type_index);
+    REQUIRE(parsed->artifact_type == "application/vnd.example.image.v1");
+    REQUIRE(parsed->manifests ==
+            std::vector<descriptor>{d, empty_config_descriptor()});
+    REQUIRE(parsed->annotations ==
+            std::map<std::string, std::string>{{"k", "v"}});
+
+    // an index with no manifests
+    auto empty = parse_index(R"({"schemaVersion":2,"manifests":[]})");
+    REQUIRE(empty.has_value());
+    REQUIRE(empty->manifests.empty());
+    REQUIRE(empty->media_type == media_type_index);
+}
+
+TEST_CASE("parse_index rejects malformed indexes and manifests",
+          "[oci][manifest]") {
+    REQUIRE_FALSE(parse_index("not json").has_value());
+    REQUIRE_FALSE(parse_index("[]").has_value());
+    // an entry that is not an object, or has an invalid digest
+    REQUIRE_FALSE(parse_index(R"({"manifests":[1]})").has_value());
+    REQUIRE_FALSE(parse_index(R"({"manifests":[{"digest":"sha256:short"}]})")
+                      .has_value());
+    REQUIRE_FALSE(parse_index(R"({"manifests":[{"digest":123}]})").has_value());
+    // an image manifest, by its media type or by its layers
+    REQUIRE_FALSE(parse_index(serialize_manifest(manifest{})).has_value());
+    REQUIRE_FALSE(parse_index(R"({"layers":[]})").has_value());
+}
+
+TEST_CASE("the layers of a manifest are descriptors", "[oci][manifest]") {
+    // a layer with inline data, as the wrapper manifest of a uenv image has
+    manifest m;
+    m.layers.push_back(empty_config_descriptor());
+    m.layers.back().annotations["k"] = "v";
+    auto parsed = parse_manifest(serialize_manifest(m));
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->layers == m.layers);
 }
 
 TEST_CASE("serialize image index", "[oci][manifest]") {

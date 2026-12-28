@@ -10,6 +10,7 @@
 // to see the client — and, through it, libcurl.
 
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -39,6 +40,8 @@ struct descriptor {
     std::optional<std::string> artifact_type;
     // inline base64 content (`data`), present on the empty config descriptor.
     std::optional<std::string> data;
+    // sorted, so that the JSON of a descriptor is deterministic
+    std::map<std::string, std::string> annotations = {};
 
     friend bool operator==(const descriptor&, const descriptor&) = default;
 };

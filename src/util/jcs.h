@@ -24,7 +24,10 @@ namespace util {
 //    (RFC 7493). A float with an integral value in that range is accepted,
 //    and written as an integer, as JCS does. uenv writes no other numbers.
 //  - each string, and each key, must be valid UTF-8.
-// Any other value is an error.
+// Any other value is an error. The order of the keys of an ordered_json does
+// not change the result.
 util::expected<std::string, std::string> jcs(const nlohmann::json& value);
+util::expected<std::string, std::string>
+jcs(const nlohmann::ordered_json& value);
 
 } // namespace util

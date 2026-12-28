@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -112,6 +113,37 @@ std::optional<std::vector<std::string>> parse_tags_list(std::string_view body) {
     return tags;
 }
 
+util::expected<descriptor, std::string>
+parse_descriptor(const nlohmann::json& j) {
+    auto dg = digest::parse(json_string_or(j, "digest", {}));
+    if (!dg) {
+        return util::unexpected{dg.error().message()};
+    }
+    descriptor d{.media_type = json_string_or(j, "mediaType", {}),
+                 .digest = *dg,
+                 .size = json_size_or(j, "size", 0),
+                 .annotations = parse_annotations(j)};
+    if (auto a = j.find("artifactType"); a != j.end() && a->is_string()) {
+        d.artifact_type = a->get<std::string>();
+    }
+    if (auto dt = j.find("data"); dt != j.end() && dt->is_string()) {
+        d.data = dt->get<std::string>();
+    }
+    return d;
+}
+
+std::map<std::string, std::string> parse_annotations(const nlohmann::json& j) {
+    std::map<std::string, std::string> out;
+    if (auto a = j.find("annotations"); a != j.end() && a->is_object()) {
+        for (const auto& [k, v] : a->items()) {
+            if (v.is_string()) {
+                out[k] = v.get<std::string>();
+            }
+        }
+    }
+    return out;
+}
+
 std::optional<std::vector<descriptor>> parse_referrers(std::string_view body) {
     auto j = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
     if (j.is_discarded() || !j.is_object()) {
@@ -127,17 +159,9 @@ std::optional<std::vector<descriptor>> parse_referrers(std::string_view body) {
             continue;
         }
         // a descriptor must carry a valid digest; skip malformed entries.
-        auto dg = digest::parse(json_string_or(m, "digest", {}));
-        if (!dg) {
-            continue;
+        if (auto d = parse_descriptor(m)) {
+            out.push_back(std::move(*d));
         }
-        descriptor d{.media_type = json_string_or(m, "mediaType", {}),
-                     .digest = *dg,
-                     .size = json_size_or(m, "size", 0)};
-        if (auto a = m.find("artifactType"); a != m.end() && a->is_string()) {
-            d.artifact_type = a->get<std::string>();
-        }
-        out.push_back(std::move(d));
     }
     return out;
 }
