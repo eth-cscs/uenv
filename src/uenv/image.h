@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <oci/digest.h>
+#include <uenv/label_config.h>
 #include <uenv/layer.h>
 #include <uenv/name.h>
 #include <uenv/view.h>
@@ -23,13 +24,14 @@ class composed_image;
 // sorted. digest is the digest of the stored index, or none for an image that
 // is not stored yet.
 util::expected<composed_image, std::string>
-make_composed_image(std::optional<oci::digest> digest, config cfg,
-                    std::vector<named_layer> layers,
+make_composed_image(std::optional<oci::digest> digest, label_config label,
+                    std::string description, std::vector<named_layer> layers,
                     std::map<uenv::name, image_view> views,
                     std::optional<uenv::name> default_view);
 
-// The raise of a layer: an image with the layer at its build mount point, with
-// the name of the layer as its alias, and an image view for each layer view.
+// The raise of a layer: an image with the label and the description of the
+// layer, the layer at its build mount point, with the name of the layer as its
+// alias, and an image view for each layer view.
 // It has no digest: the raise stores nothing.
 util::expected<composed_image, std::string> raise_layer(const layer& l);
 
@@ -51,26 +53,30 @@ class composed_image {
     // sorted by mount point: the layers of an overlay stack are next to each
     // other, from the bottom to the top
     const std::vector<named_layer>& layers() const;
-    const uenv::config& config() const;
+    const label_config& label() const;
+    const std::string& description() const;
     const std::map<uenv::name, image_view>& views() const;
     const std::optional<uenv::name>& default_view() const;
 
   private:
     // sort the layers, then apply the checks
     static util::expected<composed_image, std::string>
-    checked(std::optional<oci::digest> digest, uenv::config cfg,
-            std::vector<named_layer> layers,
+    checked(std::optional<oci::digest> digest, label_config label,
+            std::string description, std::vector<named_layer> layers,
             std::map<uenv::name, image_view> views,
             std::optional<uenv::name> default_view);
 
     composed_image(std::optional<oci::digest> digest,
-                   std::vector<named_layer> layers, uenv::config cfg,
+                   std::vector<named_layer> layers, label_config label,
+                   std::string description,
                    std::map<uenv::name, image_view> views,
                    std::optional<uenv::name> default_view);
 
-    friend util::expected<composed_image, std::string> make_composed_image(
-        std::optional<oci::digest>, uenv::config, std::vector<named_layer>,
-        std::map<uenv::name, image_view>, std::optional<uenv::name>);
+    friend util::expected<composed_image, std::string>
+        make_composed_image(std::optional<oci::digest>, label_config,
+                            std::string, std::vector<named_layer>,
+                            std::map<uenv::name, image_view>,
+                            std::optional<uenv::name>);
     friend util::expected<composed_image, std::string>
     raise_layer(const layer&);
     friend util::expected<composed_image, std::string>
@@ -78,7 +84,8 @@ class composed_image {
 
     std::optional<oci::digest> digest_;
     std::vector<named_layer> layers_;
-    uenv::config config_;
+    label_config label_;
+    std::string description_;
     std::map<uenv::name, image_view> views_;
     std::optional<uenv::name> default_view_;
 };
@@ -96,7 +103,7 @@ class image_or_layer {
     image_or_layer(layer l);
 
     bool is_layer() const;
-    const uenv::config& config() const;
+    const label_config& label() const;
     // the layers of an image, or the one layer of a layer: at its build mount
     // point, with its name as its alias
     std::vector<named_layer> layers() const;

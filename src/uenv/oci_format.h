@@ -22,6 +22,7 @@
 #include <oci/tag.h>
 #include <oci/types.h>
 #include <uenv/image.h>
+#include <uenv/label_config.h>
 #include <uenv/layer.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
@@ -97,7 +98,7 @@ env_from_json(const nlohmann::json& j);
 // the configs
 //
 
-// The config of an image: the shared fields, and the image views.
+// The config of an image: its label, its description, and the image views.
 //
 // Make one with make(), which checks the rules that cross the fields. The
 // includes of the views name layers of the image, which the config does not
@@ -105,10 +106,13 @@ env_from_json(const nlohmann::json& j);
 struct image_config {
     // an image config, if default_view is one of views
     static util::expected<image_config, std::string>
-    make(config shared, std::map<uenv::name, image_view> views,
+    make(label_config label, std::string description,
+         std::map<uenv::name, image_view> views,
          std::optional<uenv::name> default_view);
 
-    config shared;
+    label_config label;
+    // for people: empty means absent, and the stored form omits it
+    std::string description;
     std::map<uenv::name, image_view> views;
     std::optional<uenv::name> default_view;
 };
@@ -229,11 +233,11 @@ make_image_objects(const composed_image& img);
 // its index or its layer manifest.
 util::uenv_id id_of(const oci::digest& d);
 
-// The tag of an image or a layer with the shared config c and the digest d:
+// The tag of an image or a layer with the label c and the digest d:
 // "<version>-<release>-<id>". The readable part is shortened, so that the tag
 // has at most 128 characters. A version and a release are names, so the tag
 // needs no other change to be a valid OCI tag.
-util::expected<oci::tag, std::string> make_tag(const config& c,
+util::expected<oci::tag, std::string> make_tag(const label_config& c,
                                                const oci::digest& d);
 
 } // namespace uenv::oci_format

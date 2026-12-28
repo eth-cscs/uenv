@@ -60,7 +60,7 @@ unchecked_session merge_one(const resolved_uenv& r) {
     const auto& src = r.source;
     unchecked_session out;
     out.layers = src.layers();
-    session_uenv u{.name = src.config().name};
+    session_uenv u{.name = src.label().name};
     for (const auto& l : out.layers) {
         u.layers.push_back(l.alias);
     }
@@ -88,15 +88,15 @@ merge(std::vector<resolved_uenv> uenvs) {
     unchecked_session out;
     for (const auto& r : uenvs) {
         const auto& src = r.source;
-        const auto& cfg = src.config();
-        const uenv::name uenv_name = r.alias.value_or(cfg.name);
+        const auto& label = src.label();
+        const uenv::name uenv_name = r.alias.value_or(label.name);
 
         for (const auto& other : out.uenvs) {
             if (other.name == uenv_name) {
                 return util::unexpected{fmt::format(
                     "two uenvs of the list have the name '{}': give one of "
                     "them an alias, for example x={}",
-                    uenv_name, cfg)};
+                    uenv_name, label)};
             }
         }
 
@@ -109,7 +109,7 @@ merge(std::vector<resolved_uenv> uenvs) {
                 "the image {} can not be mounted at {}: only a layer can be "
                 "mounted at a different mount point. Give the layer, with the "
                 "layer marker '+', instead.",
-                cfg, *r.mount)};
+                label, *r.mount)};
         }
 
         // the alias in the session of each layer of the uenv, by its alias in

@@ -188,11 +188,11 @@ required_name(const json& j, const char* key, std::string_view what) {
 }
 
 //
-// the fields that both configs have
+// the fields of the label, which both configs have at the top level
 //
 
-util::expected<config, std::string> parse_shared(const json& j,
-                                                 std::string_view what) {
+util::expected<label_config, std::string> parse_label(const json& j,
+                                                      std::string_view what) {
     auto n = required_name(j, "name", what);
     if (!n) {
         return util::unexpected{std::move(n.error())};
@@ -205,14 +205,9 @@ util::expected<config, std::string> parse_shared(const json& j,
     if (!release) {
         return util::unexpected{std::move(release.error())};
     }
-    auto description = optional_string(j, "description", what);
-    if (!description) {
-        return util::unexpected{std::move(description.error())};
-    }
-    config c{.name = std::move(*n),
-             .version = std::move(*version),
-             .release = std::move(*release),
-             .description = description->value_or("")};
+    label_config c{.name = std::move(*n),
+                   .version = std::move(*version),
+                   .release = std::move(*release)};
 
     const auto* meta = find_field(j, "meta");
     if (!meta) {
@@ -238,8 +233,15 @@ util::expected<config, std::string> parse_shared(const json& j,
     return c;
 }
 
-util::expected<json, std::string> shared_json(const config& c,
-                                              std::string_view what) {
+// the description of a config: empty means absent, and the stored form omits it
+void set_description(json& j, const std::string& description) {
+    if (!description.empty()) {
+        j["description"] = description;
+    }
+}
+
+util::expected<json, std::string> label_json(const label_config& c,
+                                             std::string_view what) {
     if (!c.version || !c.release) {
         return util::unexpected{fmt::format(
             "the {} of {} can not be stored: a stored config has a version "
@@ -250,9 +252,6 @@ util::expected<json, std::string> shared_json(const config& c,
     j["name"] = c.name.string();
     j["version"] = c.version->string();
     j["release"] = c.release->string();
-    if (!c.description.empty()) {
-        j["description"] = c.description;
-    }
     json meta = json::object();
     for (const auto& [key, value] : c.meta) {
         meta[key.string()] = value;
@@ -513,23 +512,26 @@ util::expected<envvars::patch, std::string> env_from_json(const json& j) {
 //
 
 util::expected<image_config, std::string>
-image_config::make(config shared, std::map<uenv::name, image_view> views,
+image_config::make(label_config label, std::string description,
+                   std::map<uenv::name, image_view> views,
                    std::optional<uenv::name> default_view) {
     if (default_view && !views.contains(*default_view)) {
         return util::unexpected{fmt::format(
             "the default view '{}' of the image {} is not one of its views",
-            *default_view, shared)};
+            *default_view, label)};
     }
-    return image_config{.shared = std::move(shared),
+    return image_config{.label = std::move(label),
+                        .description = std::move(description),
                         .views = std::move(views),
                         .default_view = std::move(default_view)};
 }
 
 util::expected<json, std::string> to_json(const layer_config& c) {
-    auto j = shared_json(c.shared, "layer config");
+    auto j = label_json(c.label, "layer config");
     if (!j) {
         return j;
     }
+    set_description(*j, c.description);
     (*j)["mount"] = c.mount.string();
     (*j)["relocatable"] = c.relocatable;
     (*j)["overlay"] = c.overlay;
@@ -550,10 +552,11 @@ util::expected<json, std::string> to_json(const layer_config& c) {
 }
 
 util::expected<json, std::string> to_json(const image_config& c) {
-    auto j = shared_json(c.shared, "image config");
+    auto j = label_json(c.label, "image config");
     if (!j) {
         return j;
     }
+    set_description(*j, c.description);
     json views = json::object();
     for (const auto& [name, v] : c.views) {
         json jv = json::object();
@@ -586,9 +589,13 @@ parse_layer_config(std::string_view body) {
     if (!j) {
         return util::unexpected{std::move(j.error())};
     }
-    auto shared = parse_shared(*j, what);
-    if (!shared) {
-        return util::unexpected{std::move(shared.error())};
+    auto label = parse_label(*j, what);
+    if (!label) {
+        return util::unexpected{std::move(label.error())};
+    }
+    auto description = optional_string(*j, "description", what);
+    if (!description) {
+        return util::unexpected{std::move(description.error())};
     }
     auto mount = required_string(*j, "mount", what);
     if (!mount) {
@@ -630,9 +637,9 @@ parse_layer_config(std::string_view body) {
     if (!default_view) {
         return util::unexpected{std::move(default_view.error())};
     }
-    return layer_config::make(std::move(*shared), std::move(*mp), *relocatable,
-                              *overlay, std::move(*views),
-                              std::move(*default_view));
+    return layer_config::make(std::move(*label), description->value_or(""),
+                              std::move(*mp), *relocatable, *overlay,
+                              std::move(*views), std::move(*default_view));
 }
 
 util::expected<image_config, std::string>
@@ -642,9 +649,13 @@ parse_image_config(std::string_view body) {
     if (!j) {
         return util::unexpected{std::move(j.error())};
     }
-    auto shared = parse_shared(*j, what);
-    if (!shared) {
-        return util::unexpected{std::move(shared.error())};
+    auto label = parse_label(*j, what);
+    if (!label) {
+        return util::unexpected{std::move(label.error())};
+    }
+    auto description = optional_string(*j, "description", what);
+    if (!description) {
+        return util::unexpected{std::move(description.error())};
     }
     auto views = parse_views<image_view>(
         *j, what,
@@ -692,8 +703,8 @@ parse_image_config(std::string_view body) {
     if (!default_view) {
         return util::unexpected{std::move(default_view.error())};
     }
-    return image_config::make(std::move(*shared), std::move(*views),
-                              std::move(*default_view));
+    return image_config::make(std::move(*label), description->value_or(""),
+                              std::move(*views), std::move(*default_view));
 }
 
 //
@@ -972,7 +983,7 @@ make_layer_objects(const layer_config& cfg, const storage& store) {
     if (!store.digest) {
         return util::unexpected{fmt::format(
             "the layer {} has no objects: its file system image has no digest",
-            cfg.shared)};
+            cfg.label)};
     }
     auto j = to_json(cfg);
     if (!j) {
@@ -999,13 +1010,14 @@ make_image_objects(const composed_image& img) {
             return util::unexpected{fmt::format(
                 "the image {} has no objects: its layer '{}' has no layer "
                 "manifest",
-                img.config(), l.alias)};
+                img.label(), l.alias)};
         }
         entries.push_back(index_entry{
             .manifest = *l.layer.manifest, .alias = l.alias, .mount = l.mount});
     }
     // the views of a composed_image are checked: the image config is valid
-    auto j = to_json(image_config{.shared = img.config(),
+    auto j = to_json(image_config{.label = img.label(),
+                                  .description = img.description(),
                                   .views = img.views(),
                                   .default_view = img.default_view()});
     if (!j) {
@@ -1042,7 +1054,7 @@ util::uenv_id id_of(const oci::digest& d) {
         .value();
 }
 
-util::expected<oci::tag, std::string> make_tag(const config& c,
+util::expected<oci::tag, std::string> make_tag(const label_config& c,
                                                const oci::digest& d) {
     if (!c.version || !c.release) {
         return util::unexpected{fmt::format(
