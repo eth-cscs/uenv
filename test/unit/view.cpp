@@ -37,7 +37,8 @@ TEST_CASE("view references compare by their parts", "[view]") {
     using uenv::view_request;
     REQUIRE(view_request{{}, n("a")} == view_request{{}, n("a")});
     REQUIRE(view_request{{}, n("a")} != view_request{n("x"), n("a")});
-    // no item comes before an item, then the order of the item and the name
+    // no prefix comes before a prefix, then the order of the prefix and the
+    // name
     REQUIRE(view_request{{}, n("z")} < view_request{n("a"), n("a")});
     REQUIRE(view_request{n("a"), n("z")} < view_request{n("b"), n("a")});
 

@@ -21,7 +21,7 @@ using strings = std::vector<std::string>;
 
 namespace {
 
-uenv::resolved_uenv item_of(uenv::image_or_layer x,
+uenv::resolved_uenv uenv_of(uenv::image_or_layer x,
                             std::optional<const char*> alias = {},
                             std::optional<const char*> mount = {}) {
     uenv::resolved_uenv it{.source = std::move(x)};
@@ -34,8 +34,8 @@ uenv::resolved_uenv item_of(uenv::image_or_layer x,
     return it;
 }
 
-uenv::session start(std::vector<uenv::resolved_uenv> items) {
-    return uenv::make_session(std::move(items), {}).value();
+uenv::session start(std::vector<uenv::resolved_uenv> uenvs) {
+    return uenv::make_session(std::move(uenvs), {}).value();
 }
 
 uenv::view_request req(const char* text) {
@@ -44,7 +44,7 @@ uenv::view_request req(const char* text) {
     if (colon == std::string::npos) {
         return {.name = n(text)};
     }
-    return {.item = n(t.substr(0, colon).c_str()),
+    return {.prefix = n(t.substr(0, colon).c_str()),
             .name = n(t.substr(colon + 1).c_str())};
 }
 
@@ -95,7 +95,7 @@ std::string concretise_error(const uenv::session& s,
 } // namespace
 
 TEST_CASE("concretise: the mount list", "[concretise]") {
-    const auto c = load(start({item_of(my_env())}), {}, false);
+    const auto c = load(start({uenv_of(my_env())}), {}, false);
     REQUIRE(c.mounts.size() == 2u);
     REQUIRE(c.mounts[0].first == "/images/prgenv-gnu.squashfs");
     REQUIRE(c.mounts[0].second == mp("/user-environment"));
@@ -108,7 +108,7 @@ TEST_CASE("concretise: the mount list", "[concretise]") {
 TEST_CASE("concretise: an overlay stack is mounted from the bottom",
           "[concretise]") {
     const auto c =
-        load(start({item_of(py_env()), item_of(dbg_env())}), {}, false);
+        load(start({uenv_of(py_env()), uenv_of(dbg_env())}), {}, false);
     REQUIRE(c.mounts.size() == 3u);
     REQUIRE(c.mounts[0].first == "/images/prgenv-gnu.squashfs");
     REQUIRE(c.mounts[1].first == "/images/pyenv.squashfs");
@@ -118,14 +118,14 @@ TEST_CASE("concretise: an overlay stack is mounted from the bottom",
 TEST_CASE("concretise: a layer that is not pulled", "[concretise]") {
     layer_spec remote = tools;
     remote.pulled = false;
-    auto c = uenv::concretise(start({item_of(make_layer(remote))}), {}, true);
+    auto c = uenv::concretise(start({uenv_of(make_layer(remote))}), {}, true);
     REQUIRE_FALSE(c);
     REQUIRE(c.error() == "the layer 'tools' has no local file system image: "
                          "pull the image first");
 }
 
-TEST_CASE("concretise: the default view of one item", "[concretise]") {
-    const auto s = start({item_of(my_env())});
+TEST_CASE("concretise: the default view of one uenv", "[concretise]") {
+    const auto s = start({uenv_of(my_env())});
     // dev includes prgenv-gnu:prgenv and tools:tools, then its own env
     const auto c = load(s, {});
     REQUIRE(views(c) == strings{"dev"});
@@ -135,9 +135,9 @@ TEST_CASE("concretise: the default view of one item", "[concretise]") {
     REQUIRE(load(s, {}, false).patches.empty());
 }
 
-TEST_CASE("concretise: a named view replaces the default view of its item",
+TEST_CASE("concretise: a named view replaces the default view of its uenv",
           "[concretise]") {
-    const auto s = start({item_of(my_env())});
+    const auto s = start({uenv_of(my_env())});
     const auto c = load(s, {"modules"});
     REQUIRE(views(c) == strings{"modules"});
     REQUIRE(patches(c) == strings{"/user-environment/modules/bin", "-"});
@@ -149,7 +149,7 @@ TEST_CASE("concretise: a named view replaces the default view of its item",
 
 TEST_CASE("concretise: the views are loaded in the order of the request",
           "[concretise]") {
-    const auto s = start({item_of(my_env())});
+    const auto s = start({uenv_of(my_env())});
     const auto c = load(s, {"tools:tools", "modules"});
     REQUIRE(views(c) == strings{"tools:tools", "modules"});
     REQUIRE(patches(c) == strings{"/user-environment/tools/tools/bin",
@@ -160,18 +160,18 @@ TEST_CASE("concretise: @uenv-root@ is the mount point in the session",
           "[concretise]") {
     // a relocatable layer, moved
     const auto s =
-        start({item_of(make_layer(tools), std::nullopt, "/opt/tools")});
+        start({uenv_of(make_layer(tools), std::nullopt, "/opt/tools")});
     const auto c = load(s, {});
     REQUIRE(views(c) == strings{"tools:tools"});
     REQUIRE(patches(c) == strings{"/opt/tools/tools/bin", "-"});
     REQUIRE(c.mounts[0].second == mp("/opt/tools"));
 }
 
-TEST_CASE("concretise: the default view of an item does not depend on the "
-          "other items",
+TEST_CASE("concretise: the default view of a uenv does not depend on the "
+          "other uenvs",
           "[concretise]") {
     const auto s = start(
-        {item_of(my_env()), item_of(make_layer(tools), "t", "/opt/tools")});
+        {uenv_of(my_env()), uenv_of(make_layer(tools), "t", "/opt/tools")});
     // the default views of my-env and t, in the order of the list
     REQUIRE(views(load(s, {})) == strings{"my-env:dev", "t:tools"});
     // a view of my-env: then the default view of t
@@ -184,30 +184,30 @@ TEST_CASE("concretise: the default view of an item does not depend on the "
             strings{"prgenv-gnu:modules", "t:tools"});
 }
 
-TEST_CASE("concretise: a view name with no item", "[concretise]") {
+TEST_CASE("concretise: a view name with no prefix", "[concretise]") {
     const auto s = start(
-        {item_of(my_env()), item_of(make_layer(tools), "t", "/opt/tools")});
-    // the one item that has the view: the name in the session is recorded
+        {uenv_of(my_env()), uenv_of(make_layer(tools), "t", "/opt/tools")});
+    // the one uenv that has the view: the name in the session is recorded
     REQUIRE(views(load(s, {"modules"})) ==
             strings{"my-env:modules", "t:tools"});
     // more than one uenv has it
-    const auto both = start({item_of(my_env()), item_of(my_env(), "b")});
+    const auto both = start({uenv_of(my_env()), uenv_of(my_env(), "b")});
     REQUIRE(concretise_error(both, {"dev"}) ==
             "more than one uenv has the view 'dev': give one of b:dev, "
             "my-env:dev");
 }
 
-TEST_CASE("concretise: a shared layer belongs to the first item",
+TEST_CASE("concretise: a shared layer belongs to the first uenv",
           "[concretise]") {
-    const auto s = start({item_of(py_env()), item_of(dbg_env())});
-    // prgenv-gnu:modules is a view of py-env, the first item that has the
+    const auto s = start({uenv_of(py_env()), uenv_of(dbg_env())});
+    // prgenv-gnu:modules is a view of py-env, the first uenv that has the
     // layer: so the default view of py-env is not loaded
     REQUIRE(views(load(s, {"prgenv-gnu:modules"})) ==
             strings{"prgenv-gnu:modules", "dbg-env:dbg"});
 }
 
 TEST_CASE("concretise: a name that is not a view", "[concretise]") {
-    const auto s = start({item_of(make_layer(tools))});
+    const auto s = start({uenv_of(make_layer(tools))});
     REQUIRE(concretise_error(s, {"nope"}) ==
             "'nope' is not a view of the session. The views are: tools, "
             "tools:tools");

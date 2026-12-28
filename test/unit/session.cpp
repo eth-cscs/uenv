@@ -20,7 +20,7 @@ using strings = std::vector<std::string>;
 
 namespace {
 
-uenv::resolved_uenv item_of(uenv::image_or_layer x,
+uenv::resolved_uenv uenv_of(uenv::image_or_layer x,
                             std::optional<const char*> alias = {},
                             std::optional<const char*> mount = {}) {
     uenv::resolved_uenv it{.source = std::move(x)};
@@ -33,16 +33,16 @@ uenv::resolved_uenv item_of(uenv::image_or_layer x,
     return it;
 }
 
-uenv::session start(std::vector<uenv::resolved_uenv> items,
+uenv::session start(std::vector<uenv::resolved_uenv> uenvs,
                     const uenv::rule_set& rules = {}) {
-    auto s = uenv::make_session(std::move(items), rules);
+    auto s = uenv::make_session(std::move(uenvs), rules);
     REQUIRE(s);
     return std::move(*s);
 }
 
-std::string start_error(std::vector<uenv::resolved_uenv> items,
+std::string start_error(std::vector<uenv::resolved_uenv> uenvs,
                         const uenv::rule_set& rules = {}) {
-    auto s = uenv::make_session(std::move(items), rules);
+    auto s = uenv::make_session(std::move(uenvs), rules);
     REQUIRE_FALSE(s);
     return s.error();
 }
@@ -63,11 +63,11 @@ strings default_names(const uenv::session& s) {
     return out;
 }
 
-strings includes(const uenv::session& s, std::optional<const char*> item,
+strings includes(const uenv::session& s, std::optional<const char*> prefix,
                  const char* view) {
     std::optional<uenv::name> i;
-    if (item) {
-        i = n(*item);
+    if (prefix) {
+        i = n(*prefix);
     }
     strings out;
     for (auto& inc : s.views().at({i, n(view)}).include) {
@@ -76,7 +76,7 @@ strings includes(const uenv::session& s, std::optional<const char*> item,
     return out;
 }
 
-strings item_layers(const uenv::session& s, std::size_t i) {
+strings uenv_layers(const uenv::session& s, std::size_t i) {
     strings out;
     for (auto& a : s.uenvs().at(i).layers) {
         out.push_back(a.string());
@@ -86,12 +86,12 @@ strings item_layers(const uenv::session& s, std::size_t i) {
 
 } // namespace
 
-TEST_CASE("merge: a list with no items", "[session]") {
+TEST_CASE("merge: a list with no uenvs", "[session]") {
     REQUIRE(start_error({}) == "no image to start");
 }
 
-TEST_CASE("merge: one item keeps the names of the item", "[session]") {
-    const auto s = start({item_of(my_env())});
+TEST_CASE("merge: one uenv keeps the names of the uenv", "[session]") {
+    const auto s = start({uenv_of(my_env())});
     REQUIRE(aliases(s.layers()) == strings{"prgenv-gnu", "tools"});
     REQUIRE(view_names(s) == strings{"dev", "modules"});
     REQUIRE(default_names(s) == strings{"dev"});
@@ -101,35 +101,35 @@ TEST_CASE("merge: one item keeps the names of the item", "[session]") {
 
     REQUIRE(s.uenvs().size() == 1u);
     REQUIRE(s.uenvs()[0].name == n("my-env"));
-    REQUIRE(item_layers(s, 0) == strings{"prgenv-gnu", "tools"});
+    REQUIRE(uenv_layers(s, 0) == strings{"prgenv-gnu", "tools"});
 }
 
 TEST_CASE("merge: one layer keeps the names of the layer", "[session]") {
-    const auto s = start({item_of(make_layer(tools))});
+    const auto s = start({uenv_of(make_layer(tools))});
     REQUIRE(aliases(s.layers()) == strings{"tools"});
     REQUIRE(s.layers()[0].mount == mp("/user-environment/tools"));
     REQUIRE(view_names(s) == strings{"tools"});
     REQUIRE(includes(s, {}, "tools") == strings{"tools:tools"});
     REQUIRE(default_names(s) == strings{"tools"});
-    REQUIRE(item_layers(s, 0) == strings{"tools"});
+    REQUIRE(uenv_layers(s, 0) == strings{"tools"});
 }
 
-TEST_CASE("merge: one item with an alias or a mount point gets item names",
+TEST_CASE("merge: one uenv with an alias or a mount point gets uenv names",
           "[session]") {
-    // the one layer of the item takes the name of the item
+    // the one layer of the uenv takes the name of the uenv
     {
-        const auto s = start({item_of(make_layer(tools), "t")});
+        const auto s = start({uenv_of(make_layer(tools), "t")});
         REQUIRE(aliases(s.layers()) == strings{"t"});
         REQUIRE(view_names(s) == strings{"t:tools"});
         REQUIRE(includes(s, "t", "tools") == strings{"t:tools"});
         REQUIRE(default_names(s) == strings{"t:tools"});
         REQUIRE(s.uenvs()[0].name == n("t"));
-        REQUIRE(item_layers(s, 0) == strings{"t"});
+        REQUIRE(uenv_layers(s, 0) == strings{"t"});
     }
     // a relocatable layer at a different mount point
     {
         const auto s =
-            start({item_of(make_layer(tools), std::nullopt, "/opt/tools")});
+            start({uenv_of(make_layer(tools), std::nullopt, "/opt/tools")});
         REQUIRE(s.layers()[0].mount == mp("/opt/tools"));
         REQUIRE(view_names(s) == strings{"tools:tools"});
         REQUIRE(s.warnings().empty());
@@ -153,16 +153,16 @@ TEST_CASE("merge: two images", "[session]") {
         {{n("app"), view_of({{"prgenv-gnu", "prgenv"}, {"app", "app"}})}},
         "app");
     const auto s = start(
-        {item_of(my_app),
-         item_of(make_image(
+        {uenv_of(my_app),
+         uenv_of(make_image(
              "linaro-forge", {forge},
              {{n("forge"), view_of({{"linaro-forge", "forge"}})}}, "forge"))});
 
     REQUIRE(aliases(s.layers()) ==
             strings{"prgenv-gnu", "app", "linaro-forge"});
-    // the views have the name of their item
+    // the views have the name of their uenv
     REQUIRE(view_names(s) == strings{"linaro-forge:forge", "my-app:app"});
-    // the default view of each item, in the order of the list
+    // the default view of each uenv, in the order of the list
     REQUIRE(default_names(s) == strings{"my-app:app", "linaro-forge:forge"});
     REQUIRE(includes(s, "my-app", "app") ==
             strings{"prgenv-gnu:prgenv", "app:app"});
@@ -171,40 +171,40 @@ TEST_CASE("merge: two images", "[session]") {
 
     REQUIRE(s.uenvs().size() == 2u);
     REQUIRE(s.uenvs()[0].name == n("my-app"));
-    REQUIRE(item_layers(s, 0) == strings{"prgenv-gnu", "app"});
+    REQUIRE(uenv_layers(s, 0) == strings{"prgenv-gnu", "app"});
     REQUIRE(s.uenvs()[1].name == n("linaro-forge"));
-    REQUIRE(item_layers(s, 1) == strings{"linaro-forge"});
+    REQUIRE(uenv_layers(s, 1) == strings{"linaro-forge"});
 }
 
-TEST_CASE("merge: two items with the same name need an alias", "[session]") {
-    REQUIRE(start_error({item_of(my_env()), item_of(my_env())}) ==
+TEST_CASE("merge: two uenvs with the same name need an alias", "[session]") {
+    REQUIRE(start_error({uenv_of(my_env()), uenv_of(my_env())}) ==
             "two uenvs of the list have the name 'my-env': give one of them an "
             "alias, for example x=my-env/1.0:v1");
-    // an alias gives each item a name: the layers are the same layers at the
+    // an alias gives each uenv a name: the layers are the same layers at the
     // same mount points, so they are mounted one time
-    const auto s = start({item_of(my_env()), item_of(my_env(), "b")});
+    const auto s = start({uenv_of(my_env()), uenv_of(my_env(), "b")});
     REQUIRE(aliases(s.layers()) == strings{"prgenv-gnu", "tools"});
     REQUIRE(view_names(s) ==
             strings{"b:dev", "b:modules", "my-env:dev", "my-env:modules"});
-    REQUIRE(item_layers(s, 1) == strings{"prgenv-gnu", "tools"});
+    REQUIRE(uenv_layers(s, 1) == strings{"prgenv-gnu", "tools"});
 }
 
-TEST_CASE("merge: a layer in more than one item is mounted one time",
+TEST_CASE("merge: a layer in more than one uenv is mounted one time",
           "[session]") {
     // py-env and dbg-env share prgenv-gnu: one stack, prgenv-gnu at the bottom
-    const auto s = start({item_of(py_env()), item_of(dbg_env())});
+    const auto s = start({uenv_of(py_env()), uenv_of(dbg_env())});
     REQUIRE(aliases(s.layers()) == strings{"prgenv-gnu", "pyenv", "gdb"});
-    // the shared layer is a layer of each item
-    REQUIRE(item_layers(s, 0) == strings{"prgenv-gnu", "pyenv"});
-    REQUIRE(item_layers(s, 1) == strings{"prgenv-gnu", "gdb"});
+    // the shared layer is a layer of each uenv
+    REQUIRE(uenv_layers(s, 0) == strings{"prgenv-gnu", "pyenv"});
+    REQUIRE(uenv_layers(s, 1) == strings{"prgenv-gnu", "gdb"});
     REQUIRE(s.warnings().empty());
 }
 
 TEST_CASE("merge: the order of the list sets the order of a stack",
           "[session]") {
-    REQUIRE(aliases(start({item_of(py_env()), item_of(dbg_env())}).layers()) ==
+    REQUIRE(aliases(start({uenv_of(py_env()), uenv_of(dbg_env())}).layers()) ==
             strings{"prgenv-gnu", "pyenv", "gdb"});
-    REQUIRE(aliases(start({item_of(dbg_env()), item_of(py_env())}).layers()) ==
+    REQUIRE(aliases(start({uenv_of(dbg_env()), uenv_of(py_env())}).layers()) ==
             strings{"prgenv-gnu", "gdb", "pyenv"});
 }
 
@@ -221,9 +221,9 @@ TEST_CASE("merge: a clash of layer aliases renames the later layer",
                                {{n("tools"), view_of({{"tools", "tools"}})}});
     const auto t2 = make_image("t2", {tools2},
                                {{n("tools"), view_of({{"tools", "tools"}})}});
-    // with one layer, the item gives the layer its name: no clash
+    // with one layer, the uenv gives the layer its name: no clash
     {
-        const auto s = start({item_of(t1), item_of(t2)});
+        const auto s = start({uenv_of(t1), uenv_of(t2)});
         REQUIRE(aliases(s.layers()) == strings{"t1", "t2"});
         REQUIRE(s.warnings().empty());
     }
@@ -239,7 +239,7 @@ TEST_CASE("merge: a clash of layer aliases renames the later layer",
                             .views = {"tools"}};
     const auto i2 = make_image("i2", {base2, tools3},
                                {{n("tools"), view_of({{"tools", "tools"}})}});
-    const auto s = start({item_of(i1), item_of(i2)});
+    const auto s = start({uenv_of(i1), uenv_of(i2)});
     REQUIRE(aliases(s.layers()) ==
             strings{"prgenv-gnu", "tools", "base", "i2.tools"});
     REQUIRE(s.warnings() ==
@@ -248,71 +248,71 @@ TEST_CASE("merge: a clash of layer aliases renames the later layer",
     // the include of each view of i2 names the renamed layer
     REQUIRE(includes(s, "i1", "tools") == strings{"tools:tools"});
     REQUIRE(includes(s, "i2", "tools") == strings{"i2.tools:tools"});
-    REQUIRE(item_layers(s, 1) == strings{"base", "i2.tools"});
+    REQUIRE(uenv_layers(s, 1) == strings{"base", "i2.tools"});
 }
 
 TEST_CASE("merge: only a layer can move", "[session]") {
-    REQUIRE(start_error({item_of(my_env(), std::nullopt, "/opt")}) ==
+    REQUIRE(start_error({uenv_of(my_env(), std::nullopt, "/opt")}) ==
             "the image my-env/1.0:v1 can not be mounted at /opt: only a layer "
             "can be mounted at a different mount point. Give the layer, with "
             "the layer marker '+', instead.");
     // an image with one layer, at the mount point that it has
     const auto t = make_image("t", {tools});
     REQUIRE(uenv::make_session(
-        {item_of(t, std::nullopt, "/user-environment/tools")}, {}));
+        {uenv_of(t, std::nullopt, "/user-environment/tools")}, {}));
     REQUIRE_FALSE(
-        uenv::make_session({item_of(t, std::nullopt, "/opt/tools")}, {}));
+        uenv::make_session({uenv_of(t, std::nullopt, "/opt/tools")}, {}));
 }
 
 TEST_CASE("check: the layers of a session are sorted", "[session]") {
     // tools is inside the mount point of prgenv-gnu: it is mounted after it
     const auto s =
-        start({item_of(make_layer(tools)), item_of(make_layer(prgenv))});
+        start({uenv_of(make_layer(tools)), uenv_of(make_layer(prgenv))});
     REQUIRE(aliases(s.layers()) == strings{"prgenv-gnu", "tools"});
 }
 
 TEST_CASE("check: an overlay layer alone", "[session]") {
-    const auto item = item_of(make_layer(pyenv));
+    const auto u = uenv_of(make_layer(pyenv));
     REQUIRE(
-        start_error({item}) ==
+        start_error({u}) ==
         "the layer 'pyenv' is an overlay layer: it needs a base below it at "
         "/user-environment; give the base first in the list, or use "
         "--ignore-overlay to inspect the layer alone");
 
     // --ignore-overlay: a warning
-    const auto s = start({item}, {.ignore_overlay = true});
+    const auto s = start({u}, {.ignore_overlay = true});
     REQUIRE(aliases(s.layers()) == strings{"pyenv"});
     REQUIRE(s.warnings() ==
             strings{"the layer 'pyenv' is an overlay layer: --ignore-overlay "
                     "mounts it alone at /user-environment"});
     // --force does not relax it
-    REQUIRE_FALSE(uenv::make_session({item}, {.force = true}));
+    REQUIRE_FALSE(uenv::make_session({u}, {.force = true}));
 }
 
 TEST_CASE("check: an overlay layer on its base", "[session]") {
     // the base first: a valid stack
     const auto s =
-        start({item_of(make_layer(prgenv)), item_of(make_layer(pyenv))});
+        start({uenv_of(make_layer(prgenv)), uenv_of(make_layer(pyenv))});
     REQUIRE(aliases(s.layers()) == strings{"prgenv-gnu", "pyenv"});
     REQUIRE(s.warnings().empty());
     // the base on top
     REQUIRE_FALSE(uenv::make_session(
-        {item_of(make_layer(pyenv)), item_of(make_layer(prgenv))}, {}));
+        {uenv_of(make_layer(pyenv)), uenv_of(make_layer(prgenv))}, {}));
 }
 
 TEST_CASE("check: --force moves a layer that is not relocatable", "[session]") {
-    const auto item = item_of(make_layer(prgenv), std::nullopt, "/opt/gnu");
+    const auto u = uenv_of(make_layer(prgenv), std::nullopt, "/opt/gnu");
     REQUIRE(
-        start_error({item}) ==
+        start_error({u}) ==
         "the layer 'prgenv-gnu' is not relocatable: it can only be mounted "
         "at /user-environment, not /opt/gnu; use --force to mount it there");
-    const auto s = start({item}, {.force = true});
+    const auto s = start({u}, {.force = true});
     REQUIRE(s.layers()[0].mount == mp("/opt/gnu"));
     REQUIRE(s.warnings() ==
             strings{"the layer 'prgenv-gnu' is not relocatable: --force mounts "
                     "it at /opt/gnu, and its views can have wrong paths"});
     // --ignore-overlay does not relax it
-    REQUIRE_FALSE(uenv::make_session({item}, {.ignore_overlay = true}));
+    REQUIRE_FALSE(uenv::make_session({u}, {.ignore_overlay = true}));
 }
 
 TEST_CASE("check: the same squashfs file two times in a stack is not relaxed",
@@ -321,14 +321,14 @@ TEST_CASE("check: the same squashfs file two times in a stack is not relaxed",
     const layer_spec base{.name = "base", .mount = "/ue", .file = "/b.sq"};
     const layer_spec top{
         .name = "top", .mount = "/ue", .overlay = true, .file = "/t.sq"};
-    const std::vector<uenv::resolved_uenv> items{
-        item_of(make_layer(base)), item_of(make_layer(top), "t1"),
-        item_of(make_layer(top), "t2")};
+    const std::vector<uenv::resolved_uenv> uenvs{
+        uenv_of(make_layer(base)), uenv_of(make_layer(top), "t1"),
+        uenv_of(make_layer(top), "t2")};
     const auto error =
         "the layers 't1' and 't2' are the same layer: one layer can be in the "
         "overlay stack at /ue only one time";
-    REQUIRE(start_error(items) == error);
-    REQUIRE(start_error(items, {.ignore_overlay = true, .force = true}) ==
+    REQUIRE(start_error(uenvs) == error);
+    REQUIRE(start_error(uenvs, {.ignore_overlay = true, .force = true}) ==
             error);
 }
 
@@ -345,7 +345,7 @@ TEST_CASE("check: the warnings of the merge are in the session", "[session]") {
     // an overlay layer with no base below it
     const layer_spec lone{
         .name = "lone", .mount = "/lone", .overlay = true, .digest = '5'};
-    const auto s = start({item_of(i1), item_of(i2), item_of(make_layer(lone))},
+    const auto s = start({uenv_of(i1), uenv_of(i2), uenv_of(make_layer(lone))},
                          {.ignore_overlay = true});
     REQUIRE(s.warnings().size() == 2u);
     REQUIRE(s.warnings()[0].starts_with("the layer 'tools' of i2"));

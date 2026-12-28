@@ -46,9 +46,9 @@ std::optional<uenv::name> owner_of_layer(const session& s,
     return std::nullopt;
 }
 
-// the uenv of an image view: for one uenv, the views have no item
+// the uenv of an image view: for one uenv, the views have no uenv
 uenv::name owner_of_view(const session& s, const image_view_name& v) {
-    return v.item ? *v.item : s.uenvs().front().name;
+    return v.uenv ? *v.uenv : s.uenvs().front().name;
 }
 
 std::string not_a_view(const session& s, const view_request& v) {
@@ -69,11 +69,11 @@ std::string not_a_view(const session& s, const view_request& v) {
 util::expected<found_view, std::string>
 find_view(const session& s, const layer_patches& lp, const view_request& v) {
     const auto& views = s.views();
-    auto it = views.find(image_view_name{.item = v.item, .name = v.name});
+    auto it = views.find(image_view_name{.uenv = v.prefix, .name = v.name});
 
-    // a name with no item is the view of the one uenv that has a view with
+    // a name with no prefix is the view of the one uenv that has a view with
     // that name
-    if (it == views.end() && !v.item) {
+    if (it == views.end() && !v.prefix) {
         std::vector<std::string> found;
         for (auto i = views.begin(); i != views.end(); ++i) {
             if (i->first.name == v.name) {
@@ -89,7 +89,7 @@ find_view(const session& s, const layer_patches& lp, const view_request& v) {
     }
 
     if (it != views.end()) {
-        found_view out{.name = {it->first.item, it->first.name},
+        found_view out{.name = {it->first.uenv, it->first.name},
                        .owner = owner_of_view(s, it->first)};
         // the checks of the session make sure that each include is a view of
         // a layer of the session
@@ -101,11 +101,11 @@ find_view(const session& s, const layer_patches& lp, const view_request& v) {
     }
 
     // a layer view, as alias:view
-    if (v.item) {
-        if (auto l = lp.find(*v.item); l != lp.end()) {
+    if (v.prefix) {
+        if (auto l = lp.find(*v.prefix); l != lp.end()) {
             if (auto lv = l->second.find(v.name); lv != l->second.end()) {
                 return found_view{.name = v,
-                                  .owner = *owner_of_layer(s, *v.item),
+                                  .owner = *owner_of_layer(s, *v.prefix),
                                   .patches = {lv->second}};
             }
         }
@@ -165,7 +165,7 @@ concretise(const session& s, const std::vector<view_request>& views,
             if (named.contains(owner_of_view(s, d))) {
                 continue;
             }
-            auto f = find_view(s, lp, {d.item, d.name});
+            auto f = find_view(s, lp, {d.uenv, d.name});
             if (!f) {
                 return util::unexpected{std::move(f.error())};
             }

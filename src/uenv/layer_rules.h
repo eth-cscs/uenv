@@ -62,7 +62,7 @@ std::vector<rule_break> check_layers(const std::vector<named_layer>& layers);
 //    exist
 //  - a default view that is not a view
 // Each break is hard. The views of a stored image have names, and the views
-// of a session have the name of the item too.
+// of a session have the name of their uenv too.
 std::vector<rule_break>
 check_views(const std::vector<named_layer>& layers,
             const std::map<uenv::name, image_view>& views,

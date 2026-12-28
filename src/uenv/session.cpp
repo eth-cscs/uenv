@@ -20,12 +20,12 @@ namespace uenv {
 
 namespace {
 
-// The items of a list in one list of layers and views, before the checks.
-struct merged_items {
+// The uenvs of a list in one list of layers and views, before the checks.
+struct unchecked_session {
     // in the order of the list
     std::vector<named_layer> layers;
     std::map<image_view_name, image_view> views;
-    // the default view of each item, in the order of the list
+    // the default view of each uenv, in the order of the list
     std::vector<image_view_name> default_views;
     // for the user to read: each alias that the merge renamed
     std::vector<std::string> warnings;
@@ -33,7 +33,7 @@ struct merged_items {
     std::vector<session_uenv> uenvs;
 };
 
-// the layer of an earlier item that is the same layer (the same layer
+// the layer of an earlier uenv that is the same layer (the same layer
 // manifest) at the same mount point: it is mounted one time
 const named_layer* find_same(const std::vector<named_layer>& layers,
                              const named_layer& l) {
@@ -54,11 +54,11 @@ bool has_alias(const std::vector<named_layer>& layers,
                        [&](const named_layer& l) { return l.alias == alias; });
 }
 
-// one item with no alias and no mount point: the item as it is, and its views
-// keep their names, with no item
-merged_items merge_one(const resolved_uenv& it) {
-    const auto& src = it.source;
-    merged_items out;
+// one uenv with no alias and no mount point: the uenv as it is, and its views
+// keep their names, with no uenv
+unchecked_session merge_one(const resolved_uenv& r) {
+    const auto& src = r.source;
+    unchecked_session out;
     out.layers = src.layers();
     session_uenv u{.name = src.config().name};
     for (const auto& l : out.layers) {
@@ -76,75 +76,74 @@ merged_items merge_one(const resolved_uenv& it) {
 
 // The runtime merge. The errors are those of the list itself: the checks of
 // the layers and the views come after it.
-util::expected<merged_items, std::string>
-merge(std::vector<resolved_uenv> items) {
-    if (items.empty()) {
+util::expected<unchecked_session, std::string>
+merge(std::vector<resolved_uenv> uenvs) {
+    if (uenvs.empty()) {
         return util::unexpected{"no image to start"};
     }
-    if (items.size() == 1u && !items[0].alias && !items[0].mount) {
-        return merge_one(items[0]);
+    if (uenvs.size() == 1u && !uenvs[0].alias && !uenvs[0].mount) {
+        return merge_one(uenvs[0]);
     }
 
-    merged_items out;
-    for (const auto& it : items) {
-        const auto& src = it.source;
+    unchecked_session out;
+    for (const auto& r : uenvs) {
+        const auto& src = r.source;
         const auto& cfg = src.config();
-        const uenv::name item_name = it.alias.value_or(cfg.name);
+        const uenv::name uenv_name = r.alias.value_or(cfg.name);
 
         for (const auto& other : out.uenvs) {
-            if (other.name == item_name) {
+            if (other.name == uenv_name) {
                 return util::unexpected{fmt::format(
                     "two uenvs of the list have the name '{}': give one of "
                     "them an alias, for example x={}",
-                    item_name, cfg)};
+                    uenv_name, cfg)};
             }
         }
 
-        auto item_layers = src.layers();
+        auto layers = src.layers();
         // only a layer can move: an image stays at the mount points of its
         // image config
-        if (it.mount && !src.is_layer() &&
-            (item_layers.size() != 1u ||
-             *it.mount != item_layers.front().mount)) {
+        if (r.mount && !src.is_layer() &&
+            (layers.size() != 1u || *r.mount != layers.front().mount)) {
             return util::unexpected{fmt::format(
                 "the image {} can not be mounted at {}: only a layer can be "
                 "mounted at a different mount point. Give the layer, with the "
                 "layer marker '+', instead.",
-                cfg, *it.mount)};
+                cfg, *r.mount)};
         }
 
-        // the alias in the session of each layer of the item, by its alias in
-        // the item
+        // the alias in the session of each layer of the uenv, by its alias in
+        // the uenv
         std::map<uenv::name, uenv::name> rename;
-        session_uenv u{.name = item_name};
-        for (auto nl : item_layers) {
+        session_uenv u{.name = uenv_name};
+        for (auto nl : layers) {
             const uenv::name source_alias = nl.alias;
-            // the one layer of an item takes the name of the item
-            if (item_layers.size() == 1u) {
-                nl.alias = item_name;
-                if (it.mount) {
-                    nl.mount = *it.mount;
+            // the one layer of a uenv takes the name of the uenv
+            if (layers.size() == 1u) {
+                nl.alias = uenv_name;
+                if (r.mount) {
+                    nl.mount = *r.mount;
                 }
             }
             if (const auto* same = find_same(out.layers, nl)) {
-                // a layer of an earlier item: it is mounted one time, with
-                // the alias that the earlier item gave it
+                // a layer of an earlier uenv: it is mounted one time, with
+                // the alias that the earlier uenv gave it
                 rename.insert_or_assign(source_alias, same->alias);
                 u.layers.push_back(same->alias);
                 continue;
             }
             if (has_alias(out.layers, nl.alias)) {
-                // a clash with the alias of a layer of an earlier item. Two
+                // a clash with the alias of a layer of an earlier uenv. Two
                 // names joined by '.' are a name, so the parse can not fail.
                 auto renamed = uenv::name::parse(
-                    fmt::format("{}.{}", item_name, nl.alias));
+                    fmt::format("{}.{}", uenv_name, nl.alias));
                 if (!renamed) {
                     return util::unexpected{renamed.error().message()};
                 }
                 out.warnings.push_back(
                     fmt::format("the layer '{}' of {} has the alias of a layer "
                                 "of an earlier uenv: it is renamed '{}'",
-                                nl.alias, item_name, *renamed));
+                                nl.alias, uenv_name, *renamed));
                 nl.alias = *renamed;
             }
             rename.insert_or_assign(source_alias, nl.alias);
@@ -153,25 +152,25 @@ merge(std::vector<resolved_uenv> items) {
         }
         out.uenvs.push_back(std::move(u));
 
-        // the image views of the item, with the name of the item. Each
-        // include names a layer of the item: the checks of an image, and
+        // the image views of the uenv, with the name of the uenv. Each
+        // include names a layer of the uenv: the checks of an image, and
         // image_or_layer::views() for a layer, make sure of it.
         for (auto& [name, v] : src.views()) {
             for (auto& inc : v.include) {
                 inc.alias = rename.at(inc.alias);
             }
-            out.views[{.item = item_name, .name = name}] = std::move(v);
+            out.views[{.uenv = uenv_name, .name = name}] = std::move(v);
         }
         if (auto d = src.default_view()) {
-            out.default_views.push_back({.item = item_name, .name = *d});
+            out.default_views.push_back({.uenv = uenv_name, .name = *d});
         }
     }
     return out;
 }
 
 // Sort the layers, and apply the checks. A relaxed break is a warning.
-util::expected<merged_items, std::string> check(merged_items m,
-                                                const rule_set& rules) {
+util::expected<unchecked_session, std::string> check(unchecked_session m,
+                                                     const rule_set& rules) {
     using kind_t = rule_break::kind_t;
     sort_layers(m.layers);
 
@@ -198,8 +197,8 @@ util::expected<merged_items, std::string> check(merged_items m,
 } // namespace
 
 util::expected<session, std::string>
-make_session(std::vector<resolved_uenv> items, const rule_set& rules) {
-    auto m = merge(std::move(items));
+make_session(std::vector<resolved_uenv> uenvs, const rule_set& rules) {
+    auto m = merge(std::move(uenvs));
     if (!m) {
         return util::unexpected{std::move(m.error())};
     }

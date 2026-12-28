@@ -36,9 +36,9 @@ struct concrete_image {
 // 2. Replace @uenv-root@ in each layer view with the mount point of the layer
 //    in the session.
 // 3. Find each view in views: an image view first, else a layer view
-//    (alias:view). A name with no item is the view of the one item that has
+//    (alias:view). A name with no prefix is the view of the one uenv that has
 //    a view with that name. Then, if use_default_views, add the default view
-//    of each item that has no view in views, in the order of the list.
+//    of each uenv that has no view in views, in the order of the list.
 // 4. The patches: for an image view, the patch of each layer view that it
 //    includes, then its own env. For a layer view, its patch.
 //

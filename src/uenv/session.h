@@ -17,7 +17,7 @@
 
 namespace uenv {
 
-// One item of the list that a user gives to uenv run, uenv start or
+// One uenv of the list that a user gives to uenv run, uenv start or
 // srun --uenv, [alias=]label[:mount], after the label is looked up: the
 // image or the layer that it names.
 struct resolved_uenv {
@@ -50,32 +50,32 @@ struct session_uenv {
 
 class session;
 
-// Make the session of a list of items, in two steps.
+// Make the session of a list of uenvs, in two steps.
 //
-// The runtime merge puts the items in one list of layers and views:
+// The runtime merge puts the uenvs in one list of layers and views:
 //
-// - The name of an item is its alias, else the name of its config. Two items
+// - The name of a uenv is its alias, else the name of its config. Two uenvs
 //   with the same name are an error.
-// - One item with no alias and no mount point keeps its names: its views
-//   have no item. Any other list names each view item:view, and the alias in
+// - One uenv with no alias and no mount point keeps its names: its views
+//   have no uenv. Any other list names each view uenv:view, and the alias in
 //   each include is the alias of the layer in the session.
-// - The one layer of an item with one layer takes the name of the item as
-//   its alias, and the mount point of the item, if it has one.
+// - The one layer of a uenv with one layer takes the name of the uenv as its
+//   alias, and the mount point of the uenv, if it has one.
 // - Only a layer can move: an image stays at the mount points of its config.
-// - A layer of an earlier item (the same digest at the same mount point) is
+// - A layer of an earlier uenv (the same digest at the same mount point) is
 //   mounted one time, and keeps its first place in a stack.
-// - A clash with the alias of a layer of an earlier item renames the later
-//   layer <item>.<alias>, with a warning.
-// - Layers of different items at one mount point make one overlay stack, in
+// - A clash with the alias of a layer of an earlier uenv renames the later
+//   layer <uenv>.<alias>, with a warning.
+// - Layers of different uenvs at one mount point make one overlay stack, in
 //   the order of the list.
-// - The default views are the default view of each item, in order.
+// - The default views are the default view of each uenv, in order.
 //
 // Then the check sorts the layers, and applies the checks of layer_rules.h.
 // The rule set can relax a break of the rules of an overlay stack, or a move
 // of a layer that is not relocatable, which is then a warning. The check stops
 // at the first error. make_session is the only function that makes a session.
 util::expected<session, std::string>
-make_session(std::vector<resolved_uenv> items, const rule_set& rules);
+make_session(std::vector<resolved_uenv> uenvs, const rule_set& rules);
 
 // What uenv starts: the layers to mount, and the views that can be loaded. A
 // session is not an image: uenv never stores it.
@@ -84,7 +84,7 @@ class session {
     // sorted, as in an image
     const std::vector<named_layer>& layers() const;
     const std::map<image_view_name, image_view>& views() const;
-    // the default view of each item, in the order of the list
+    // the default view of each uenv, in the order of the list
     const std::vector<image_view_name>& default_views() const;
     // for the user to read: each alias that the merge renamed, and each check
     // that the rule set relaxed

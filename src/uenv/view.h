@@ -58,18 +58,20 @@ struct layer_view_ref {
     auto operator<=>(const layer_view_ref&) const = default;
 };
 
-/// The name of a view of an image. A stored image has names with no item. A
-/// runtime merge keeps the image views of each item of the list: item is the
-/// alias of the item that gave the view.
+/// The name of a view of an image. The views of a stored image have no uenv.
+/// A runtime merge keeps the image views of each uenv of the list: uenv is
+/// the name in the session of the uenv that gave the view.
 struct image_view_name {
-    std::optional<uenv::name> item;
+    std::optional<uenv::name> uenv;
     uenv::name name;
     auto operator<=>(const image_view_name&) const = default;
 };
 
-/// A view that the user names, in --view or UENV_VIEW: "[item:]view".
+/// A view that the user names, in --view or UENV_VIEW: "[prefix:]view". The
+/// prefix is the name of a uenv of the session, for an image view, or the
+/// alias of a layer, for a layer view.
 struct view_request {
-    std::optional<uenv::name> item;
+    std::optional<uenv::name> prefix;
     uenv::name name;
     auto operator<=>(const view_request&) const = default;
 };
@@ -79,11 +81,11 @@ inline std::string format_as(const layer_view_ref& r) {
 }
 
 inline std::string format_as(const image_view_name& n) {
-    return n.item ? fmt::format("{}:{}", *n.item, n.name) : n.name.string();
+    return n.uenv ? fmt::format("{}:{}", *n.uenv, n.name) : n.name.string();
 }
 
 inline std::string format_as(const view_request& v) {
-    return v.item ? fmt::format("{}:{}", *v.item, v.name) : v.name.string();
+    return v.prefix ? fmt::format("{}:{}", *v.prefix, v.name) : v.name.string();
 }
 
 /// The placeholder for the root of a layer, in the values of a layer view.
