@@ -127,7 +127,8 @@ util::expected<nlohmann::json, std::string> to_json(const image_config& c);
 // The readers are strict about the fields that they know: each required field
 // is present, each field has its type, and each name has the grammar of a name
 // in a label. Unknown fields are ignored, so that a new field does not need a
-// new media type.
+// new media type. Thus a config that is read is a reading of the object, not a
+// copy of it: see "the objects of a layer or an image".
 util::expected<layer_config, std::string>
 parse_layer_config(std::string_view body);
 util::expected<image_config, std::string>
@@ -200,6 +201,14 @@ parse_image_index(std::string_view body);
 // the objects of a layer or an image
 //
 
+// The functions below make the objects of a new layer or image. An object that
+// was read, from the store or from a registry, is stored, pushed and copied as
+// the bytes that were read: it is never made again from the model. The model is
+// a reading of an object, not a copy of it. A reader ignores the fields that it
+// does not know and drops an empty description, and JSON has more than one
+// text for one value. Thus the objects made again from a model that was read
+// can have a different digest, which is a different identity.
+
 // The objects that uenv stores for a layer: its layer config and its layer
 // manifest. The descriptor of the manifest, layer_descriptor(manifest), is the
 // identity of the layer.
@@ -224,6 +233,8 @@ struct image_objects {
 };
 
 // The objects of an image. Each layer of the image must have a layer manifest.
+// An image that has a digest was read: its objects are the blobs that were
+// read, and it is an error to make them again.
 util::expected<image_objects, std::string>
 make_image_objects(const composed_image& img);
 
