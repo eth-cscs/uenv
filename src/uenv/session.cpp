@@ -172,12 +172,13 @@ merge(std::vector<resolved_uenv> uenvs) {
 util::expected<unchecked_session, std::string> check(unchecked_session m,
                                                      const rule_set& rules) {
     using kind_t = rule_break::kind_t;
-    sort_layers(m.layers);
+    auto checked = checked_layers::make(std::move(m.layers));
 
-    auto breaks = check_layers(m.layers);
-    for (auto& b : check_views(m.layers, m.views, m.default_views)) {
+    auto breaks = checked.breaks();
+    for (auto& b : check_views(checked.layers(), m.views, m.default_views)) {
         breaks.push_back(std::move(b));
     }
+    m.layers = std::move(checked).take();
     for (auto& b : breaks) {
         const bool relaxed =
             (b.kind == kind_t::overlay && rules.ignore_overlay) ||

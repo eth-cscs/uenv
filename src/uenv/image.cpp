@@ -66,22 +66,23 @@ composed_image::checked(std::optional<oci::digest> digest, uenv::config cfg,
     if (layers.empty()) {
         return util::unexpected{"an image must have at least one layer"};
     }
-    sort_layers(layers);
+    auto checked = checked_layers::make(std::move(layers));
 
     // each check of an image always applies: the first break is the error
-    if (auto b = check_layers(layers); !b.empty()) {
-        return util::unexpected{std::move(b.front().error)};
+    if (const auto& b = checked.breaks(); !b.empty()) {
+        return util::unexpected{b.front().error};
     }
     std::vector<uenv::name> defaults;
     if (default_view) {
         defaults.push_back(*default_view);
     }
-    if (auto b = check_views(layers, views, defaults); !b.empty()) {
+    if (auto b = check_views(checked.layers(), views, defaults); !b.empty()) {
         return util::unexpected{std::move(b.front().error)};
     }
 
-    return composed_image(std::move(digest), std::move(layers), std::move(cfg),
-                          std::move(views), std::move(default_view));
+    return composed_image(std::move(digest), std::move(checked).take(),
+                          std::move(cfg), std::move(views),
+                          std::move(default_view));
 }
 
 util::expected<composed_image, std::string>

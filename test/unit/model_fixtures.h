@@ -10,6 +10,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <oci/digest.h>
@@ -102,8 +103,7 @@ inline uenv::named_layer at(const char* alias, const char* mount,
 
 inline std::vector<uenv::named_layer>
 sorted(std::vector<uenv::named_layer> layers) {
-    uenv::sort_layers(layers);
-    return layers;
+    return uenv::checked_layers::make(std::move(layers)).take();
 }
 
 inline std::vector<std::string>
