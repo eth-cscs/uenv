@@ -12,6 +12,7 @@
 
 #include <uenv/complete.h>
 #include <uenv/meta.h>
+#include <uenv/repo_config.h>
 #include <uenv/uenv.h>
 #include <util/envvars.h>
 #include <util/fs.h>

@@ -22,6 +22,7 @@
 
 #include <argparse/complete.h>
 #include <uenv/meta.h>
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/uenv.h>
 #include <util/envvars.h>

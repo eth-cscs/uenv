@@ -11,6 +11,7 @@
 
 #include <uenv/elastic.h>
 #include <uenv/mount.h>
+#include <uenv/repo_config.h>
 #include <uenv/settings.h>
 #include <uenv/uenv.h>
 #include <uenv/view.h>

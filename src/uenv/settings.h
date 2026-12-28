@@ -10,6 +10,7 @@
 
 #include <fmt/format.h>
 
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <util/envvars.h>
 #include <util/url.h>

@@ -13,6 +13,7 @@
 
 #include <uenv/config.h>
 #include <uenv/parse.h>
+#include <uenv/repo_config.h>
 #include <uenv/settings.h>
 
 #include "build.h"

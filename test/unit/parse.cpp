@@ -9,6 +9,7 @@
 #include <uenv/env.h>
 #include <uenv/mount.h>
 #include <uenv/parse.h>
+#include <uenv/repo_config.h>
 #include <util/lex.h>
 
 // forward declare private parsers

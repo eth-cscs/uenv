@@ -153,6 +153,7 @@ lib_uenv_src = [
         'src/uenv/oci_format.cpp',
         'src/uenv/parse.cpp',
         'src/uenv/print.cpp',
+        'src/uenv/repo_config.cpp',
         'src/uenv/repository.cpp',
         'src/uenv/session.cpp',
         'src/uenv/settings.cpp',
