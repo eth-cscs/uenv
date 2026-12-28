@@ -46,7 +46,7 @@ void close_fds_except(std::vector<int> keep);
 // without exec(2). Failure to fork is not reported: the work is not done.
 enum class detached_output { null, keep };
 void spawn_detached(const std::function<void()>& work,
-                    std::chrono::seconds limit,
+                    std::chrono::milliseconds limit,
                     detached_output output = detached_output::null);
 
 } // namespace util

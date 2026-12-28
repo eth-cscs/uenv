@@ -320,6 +320,6 @@ if uenv_squashfs_mount
 endif
 
 if get_option('tests').enabled()
-    catch_dep = subproject('catch2', default_options: ['werror=false', 'warning_level=0', 'tests=false']).get_variable('catch2_with_main_dep')
+    catch_dep = subproject('catch2', default_options: ['werror=false', 'warning_level=0', 'tests=false']).get_variable('catch2_dep')
     subdir('test')
 endif

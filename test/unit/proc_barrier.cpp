@@ -20,6 +20,8 @@
 #include <util/proc_barrier.h>
 #include <util/setns.h>
 
+#include "stress.h"
+
 namespace {
 
 constexpr int max_tasks = 8;
@@ -372,55 +374,73 @@ TEST_CASE("barrier fails for every peer when the leader never calls ready",
 // A group can use its tag for one barrier after the other: a job step that runs
 // squashfs-mount --join several times does. A fast peer must not get into the
 // barrier that a slow one is still in, or has not joined yet.
-TEST_CASE("barrier tag can be used again", "[proc_barrier]") {
+namespace {
+
+// 4 peers use the same tag for `rounds` barriers one after another. In every
+// round one peer is `delay_ms` late to join, and another one late to leave.
+// Each round has exactly one leader, and nobody leaves a round before every
+// peer has joined it.
+void check_tag_reuse(const std::string& tag, unsigned rounds, int delay_ms) {
     const int ntasks = 4;
-    const int rounds = 20;
-    const auto tag = fmt::format("unittest-again-{}", getpid());
     // the number of leaders, and of peers that joined, in each round
     struct counts {
-        std::atomic<int> leaders[rounds];
-        std::atomic<int> joined[rounds];
+        std::atomic<int> leaders;
+        std::atomic<int> joined;
     };
-    auto* c = static_cast<counts*>(mmap(nullptr, sizeof(counts),
-                                        PROT_READ | PROT_WRITE,
+    const std::size_t size = rounds * sizeof(counts);
+    // zeroed by mmap
+    auto* c = static_cast<counts*>(mmap(nullptr, size, PROT_READ | PROT_WRITE,
                                         MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     REQUIRE(c != MAP_FAILED);
 
     run_tasks(ntasks, [&](int i) {
-        for (int round = 0; round < rounds; ++round) {
-            // another peer is late to join, and another one late to leave, in
-            // every round
-            if (round % ntasks == i) {
-                sleep_ms(20);
+        for (unsigned round = 0; round < rounds; ++round) {
+            if (int(round % ntasks) == i) {
+                sleep_ms(delay_ms);
             }
-            c->joined[round]++;
+            c[round].joined++;
             auto barrier = util::proc_barrier::create(tag, ntasks);
             if (!barrier) {
                 _exit(1);
             }
             // nobody gets here before everybody has joined this round
-            if (c->joined[round] != ntasks) {
+            if (c[round].joined != ntasks) {
                 _exit(2);
             }
             if (barrier->is_leader()) {
-                c->leaders[round]++;
+                c[round].leaders++;
                 if (!barrier->ready() || !barrier->wait_peers()) {
                     _exit(3);
                 }
             } else if (!barrier->signal_done()) {
                 _exit(4);
             }
-            if ((round + 1) % ntasks == i) {
-                sleep_ms(20);
+            if (int((round + 1) % ntasks) == i) {
+                sleep_ms(delay_ms);
             }
         }
     });
 
-    for (int round = 0; round < rounds; ++round) {
-        REQUIRE(c->leaders[round] == 1);
+    for (unsigned round = 0; round < rounds; ++round) {
+        INFO("round " << round);
+        REQUIRE(c[round].leaders == 1);
     }
     REQUIRE(!names_exist(tag));
-    munmap(c, sizeof(counts));
+    munmap(c, size);
+}
+
+} // namespace
+
+TEST_CASE("barrier tag can be used again", "[proc_barrier]") {
+    check_tag_reuse(fmt::format("unittest-again-{}", getpid()), 20, 5);
+}
+
+// The same with many more rounds, and peers that are only a little late, so
+// that the rounds overlap in many more ways. Only the tag [.stress]: with
+// [proc_barrier] as well, `./test/unit "[proc_barrier]"` would run it.
+TEST_CASE("barrier tag can be used again: stress", "[.stress]") {
+    check_tag_reuse(fmt::format("unittest-again-stress-{}", getpid()),
+                    1000 * test::stress_scale(), 1);
 }
 
 // nprocs <= 0 must be rejected up front. Left unchecked, it would make
@@ -548,8 +568,10 @@ struct outcomes {
 };
 
 // The barrier's timeout in these tests: the failures below are only noticed
-// when it runs out.
-constexpr std::chrono::seconds short_timeout{2};
+// when it runs out, so it is short. Joining a barrier takes a few ms.
+constexpr std::chrono::milliseconds short_timeout{300};
+// how late each follower is after the one before, with failure::followers_late
+constexpr int late_step_ms = int(short_timeout.count()) * 6 / 10;
 
 enum class failure {
     follower_dies,
@@ -589,7 +611,7 @@ outcomes* run_with_failure(const std::string& tag, failure how) {
             return;
         }
         if (how == failure::followers_late) {
-            sleep_ms(1200 * o->victims++);
+            sleep_ms(late_step_ms * o->victims++);
         } else if (how != failure::leader_dies && o->victims++ == 0) {
             if (how == failure::follower_dies) {
                 // joined the barrier, then killed before signal_done()
@@ -661,7 +683,8 @@ TEST_CASE("barrier: a leader that dies after ready fails every follower",
 
 // The leader waits for the followers for the timeout in all, not for each of
 // them, so that it gives its verdict before any follower stops waiting for it.
-// Followers that report 0, 1.2 and 2.4 s after ready() fail every peer.
+// Followers that report 0, 0.6 and 1.2 timeouts after ready() fail every
+// peer.
 TEST_CASE("barrier: followers that report too late in all fail every peer",
           "[proc_barrier]") {
     const auto tag = fmt::format("unittest-followers-late-{}", getpid());

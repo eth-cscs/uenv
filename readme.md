@@ -127,6 +127,20 @@ meson compile
 
 ```
 
+Some slow unit tests are hidden from the default run: stress tests, which repeat
+something many times to catch a rare failure such as a race, and benchmarks.
+Quote the filters, so that the shell does not expand them:
+```bash
+# list the hidden tests
+./test/unit --list-tests '[.]'
+
+# run every unit test, hidden ones included
+./test/unit '*'
+
+# run only the stress tests, with 10 times the repetitions
+./test/unit '[stress]' --stress-scale 10
+```
+
 The tests can also be run using meson:
 ```
 # run all the tests

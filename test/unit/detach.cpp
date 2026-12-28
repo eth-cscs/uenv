@@ -53,16 +53,18 @@ TEST_CASE("spawn_detached", "[detach]") {
     using namespace std::chrono_literals;
     const auto dir = *util::make_temp_dir();
 
+    // the work, which only finishes once the test has created "go": until
+    // then, it is certain to be running
+    const auto work = [&] {
+        wait_for(dir / "go", 10s);
+        std::ofstream(dir / "done") << "done";
+    };
+    const auto go = [&] { std::ofstream(dir / "go") << "go"; };
+
     SECTION("does not wait for the work") {
-        const auto start = std::chrono::steady_clock::now();
-        util::spawn_detached(
-            [&] {
-                std::this_thread::sleep_for(1s);
-                std::ofstream(dir / "done") << "done";
-            },
-            10s);
-        REQUIRE(std::chrono::steady_clock::now() - start < 500ms);
+        util::spawn_detached(work, 10s);
         REQUIRE(!fs::exists(dir / "done"));
+        go();
         REQUIRE(wait_for(dir / "done", 5s));
     }
     SECTION("holds none of the caller's descriptors") {
@@ -70,18 +72,14 @@ TEST_CASE("spawn_detached", "[detach]") {
         // as a shell reading the output of $(...) does
         int fds[2];
         REQUIRE(::pipe(fds) == 0);
-        util::spawn_detached(
-            [&] {
-                std::this_thread::sleep_for(2s);
-                std::ofstream(dir / "done") << "done";
-            },
-            10s);
+        util::spawn_detached(work, 10s);
         ::close(fds[1]);
         const auto start = std::chrono::steady_clock::now();
         char c;
         REQUIRE(::read(fds[0], &c, 1) == 0);
         REQUIRE(std::chrono::steady_clock::now() - start < 500ms);
         ::close(fds[0]);
+        go();
         REQUIRE(wait_for(dir / "done", 5s));
     }
     SECTION("is killed after the limit") {
@@ -92,7 +90,7 @@ TEST_CASE("spawn_detached", "[detach]") {
                 ::pause();
                 std::ofstream(dir / "done") << "done";
             },
-            1s);
+            250ms);
         REQUIRE(wait_for(dir / "pid", 5s));
         pid_t pid = 0;
         // the file can be seen before it has been written

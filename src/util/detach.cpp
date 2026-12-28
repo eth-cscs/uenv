@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -96,7 +97,7 @@ void close_fds_except(std::vector<int> keep) {
 }
 
 void spawn_detached(const std::function<void()>& work,
-                    std::chrono::seconds limit, detached_output output) {
+                    std::chrono::milliseconds limit, detached_output output) {
     const pid_t child = ::fork();
     if (child < 0) {
         return;
@@ -127,7 +128,12 @@ void spawn_detached(const std::function<void()>& work,
         ::sigemptyset(&alarm_set);
         ::sigaddset(&alarm_set, SIGALRM);
         ::sigprocmask(SIG_UNBLOCK, &alarm_set, nullptr);
-        ::alarm(static_cast<unsigned>(limit.count()));
+        // setitimer(2) rather than alarm(2), which only counts whole seconds;
+        // both send SIGALRM, and a zero limit sets no timer
+        struct itimerval timer{};
+        timer.it_value.tv_sec = limit.count() / 1000;
+        timer.it_value.tv_usec = (limit.count() % 1000) * 1000;
+        ::setitimer(ITIMER_REAL, &timer, nullptr);
         try {
             work();
         } catch (...) {
