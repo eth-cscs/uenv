@@ -9,6 +9,7 @@
 #include <fmt/format.h>
 #include <toml++/toml.hpp>
 
+#include <uenv/repo_config.h>
 #include <uenv/settings.h>
 #include <util/envvars.h>
 #include <util/fs.h>

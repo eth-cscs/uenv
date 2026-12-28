@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <util/expected.h>
 

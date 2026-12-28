@@ -14,6 +14,7 @@
 #include <fmt/format.h>
 
 #include <uenv/complete.h>
+#include <uenv/repo_config.h>
 
 namespace uenv {
 

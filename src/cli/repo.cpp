@@ -15,6 +15,7 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/parse.h>
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <util/expected.h>
 #include <util/fs.h>

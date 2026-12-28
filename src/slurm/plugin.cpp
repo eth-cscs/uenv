@@ -18,6 +18,7 @@
 #include <uenv/log.h>
 #include <uenv/mount.h>
 #include <uenv/parse.h>
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/telemetry.h>
 #include <util/envvars.h>

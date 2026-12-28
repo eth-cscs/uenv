@@ -15,6 +15,7 @@
 
 #include <site/site.h>
 #include <uenv/parse.h>
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/settings.h>
 #include <util/color.h>

@@ -12,6 +12,7 @@
 #include <util/expected.h>
 
 #include <uenv/meta.h>
+#include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/uenv.h>
 #include <uenv/view.h>
