@@ -168,9 +168,6 @@ TEST_CASE("patch get final values", "[envvars]") {
 /*
  * test the environment variable handler below here
  */
-namespace envvars {
-bool validate_name(std::string_view name, bool strict = true);
-}
 
 TEST_CASE("validate envvar names", "[environment]") {
     REQUIRE(envvars::validate_name("wombat", true));

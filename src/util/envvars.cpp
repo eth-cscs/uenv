@@ -27,7 +27,7 @@ namespace envvars {
 // Provide two modes:
 //  strict==true  : [a-zA-Z_][a-zA-Z0-9_]*
 //  strict==false : no '='
-bool validate_name(std::string_view name, bool strict = true) {
+bool validate_name(std::string_view name, bool strict) {
     if (name.empty()) {
         return false;
     }
