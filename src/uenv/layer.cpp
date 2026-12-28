@@ -13,23 +13,16 @@
 
 namespace uenv {
 
-std::string format_as(const config& c) {
-    if (!c.version || !c.release) {
-        return c.name.string();
-    }
-    return fmt::format("{}/{}:{}", c.name, *c.version, *c.release);
-}
-
 util::expected<layer_config, std::string>
-layer_config::make(config shared, mount_point mount, bool relocatable,
+layer_config::make(label_config label, mount_point mount, bool relocatable,
                    bool overlay, std::map<uenv::name, layer_view> views,
                    std::optional<uenv::name> default_view) {
     if (default_view && !views.contains(*default_view)) {
         return util::unexpected{fmt::format(
             "the default view '{}' of the layer {} is not one of its views",
-            *default_view, shared)};
+            *default_view, label)};
     }
-    return layer_config{.shared = std::move(shared),
+    return layer_config{.label = std::move(label),
                         .mount = std::move(mount),
                         .relocatable = relocatable,
                         .overlay = overlay,
@@ -44,11 +37,11 @@ layer::make(layer_config cfg, storage store,
         return util::unexpected{fmt::format(
             "the layer {} must have a layer manifest if and only if its file "
             "system image has a digest",
-            cfg.shared)};
+            cfg.label)};
     }
     return layer{.manifest = std::move(manifest),
                  .store = std::move(store),
-                 .config = std::move(cfg.shared),
+                 .label = std::move(cfg.label),
                  .mount = std::move(cfg.mount),
                  .relocatable = cfg.relocatable,
                  .overlay = cfg.overlay,

@@ -179,9 +179,9 @@ std::string date_text(const uenv_date& d) {
     return fmt::format("{}", d);
 }
 
-// the shared fields of a row of images or of layers, with the meta
-util::expected<config, std::string>
-config_of_row(const row& r, std::map<uenv::name, std::string> meta) {
+// the label of a row of images or of layers, with the meta
+util::expected<label_config, std::string>
+label_of_row(const row& r, std::map<uenv::name, std::string> meta) {
     auto n = name_column(r, "name");
     if (!n) {
         return unexpected{std::move(n.error())};
@@ -198,15 +198,15 @@ config_of_row(const row& r, std::map<uenv::name, std::string> meta) {
     if (!description) {
         return unexpected{std::move(description.error())};
     }
-    return config{.name = std::move(*n),
-                  .version = std::move(*version),
-                  .release = std::move(*release),
-                  .description = std::move(*description),
-                  .meta = std::move(meta)};
+    return label_config{.name = std::move(*n),
+                        .version = std::move(*version),
+                        .release = std::move(*release),
+                        .description = std::move(*description),
+                        .meta = std::move(meta)};
 }
 
-// a stored config has a version and a release
-util::expected<void, std::string> check_stored(const config& c,
+// a stored label has a version and a release
+util::expected<void, std::string> check_stored(const label_config& c,
                                                std::string_view what) {
     if (!c.version || !c.release) {
         return unexpected{fmt::format(
@@ -231,7 +231,7 @@ util::expected<void, std::string> insert(database& db, const std::string& sql,
 
 util::expected<void, std::string>
 insert_meta(database& db, const std::string& table, const std::string& column,
-            const oci::digest& d, const config& c) {
+            const oci::digest& d, const label_config& c) {
     for (const auto& [key, v] : c.meta) {
         if (auto r = insert(
                 db,
@@ -248,7 +248,7 @@ insert_meta(database& db, const std::string& table, const std::string& column,
 
 util::expected<void, std::string> insert_layer(database& db,
                                                const layer_record& l) {
-    if (auto r = check_stored(l.cfg, "layer"); !r) {
+    if (auto r = check_stored(l.label, "layer"); !r) {
         return r;
     }
     if (auto r = insert(
@@ -258,13 +258,13 @@ util::expected<void, std::string> insert_layer(database& db,
             "mount, relocatable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             {l.digest.string(), oci_format::id_of(l.digest).string(),
              l.squashfs.string(), static_cast<std::int64_t>(l.squashfs_size),
-             l.cfg.name.string(), l.cfg.version->string(),
-             l.cfg.release->string(), l.cfg.description, l.mount.string(),
+             l.label.name.string(), l.label.version->string(),
+             l.label.release->string(), l.label.description, l.mount.string(),
              std::int64_t{l.relocatable ? 1 : 0}});
         !r) {
         return r;
     }
-    return insert_meta(db, "layer_meta", "layer", l.digest, l.cfg);
+    return insert_meta(db, "layer_meta", "layer", l.digest, l.label);
 }
 
 util::expected<void, std::string>
@@ -334,9 +334,9 @@ util::expected<layer_record, std::string> layer_of_row(database& db,
     if (!meta) {
         return unexpected{std::move(meta.error())};
     }
-    auto cfg = config_of_row(r, std::move(*meta));
-    if (!cfg) {
-        return unexpected{std::move(cfg.error())};
+    auto label = label_of_row(r, std::move(*meta));
+    if (!label) {
+        return unexpected{std::move(label.error())};
     }
     auto mount = mount_column(r, "mount");
     if (!mount) {
@@ -355,7 +355,7 @@ util::expected<layer_record, std::string> layer_of_row(database& db,
         return unexpected{std::move(squashfs_size.error())};
     }
     return layer_record{.digest = std::move(*digest),
-                        .cfg = std::move(*cfg),
+                        .label = std::move(*label),
                         .mount = std::move(*mount),
                         .relocatable = *relocatable,
                         .squashfs = std::move(*squashfs),
@@ -392,9 +392,9 @@ read_image(database& db, const oci::digest& d) {
     if (!meta) {
         return unexpected{std::move(meta.error())};
     }
-    auto cfg = config_of_row(r, std::move(*meta));
-    if (!cfg) {
-        return unexpected{std::move(cfg.error())};
+    auto label = label_of_row(r, std::move(*meta));
+    if (!label) {
+        return unexpected{std::move(label.error())};
     }
     auto added = date_column(r, "added");
     if (!added) {
@@ -441,7 +441,7 @@ read_image(database& db, const oci::digest& d) {
     }
     return std::optional<image_record>{
         image_record{.digest = d,
-                     .cfg = std::move(*cfg),
+                     .label = std::move(*label),
                      .added = *added,
                      .size = *size,
                      .layers = std::move(layers)}};
@@ -621,7 +621,7 @@ util::expected<record_db, std::string> record_db::memory() {
 
 util::expected<void, std::string>
 record_db::add(const image_record& r, const std::vector<oci::digest>& blobs) {
-    if (auto c = check_stored(r.cfg, "image"); !c) {
+    if (auto c = check_stored(r.label, "image"); !c) {
         return c;
     }
     return db_.transaction([&]() -> util::expected<void, std::string> {
@@ -632,13 +632,13 @@ record_db::add(const image_record& r, const std::vector<oci::digest>& blobs) {
                 "version, release, description) VALUES (?, ?, ?, ?, ?, ?, ?, "
                 "?)",
                 {d, oci_format::id_of(r.digest).string(), date_text(r.added),
-                 static_cast<std::int64_t>(r.size), r.cfg.name.string(),
-                 r.cfg.version->string(), r.cfg.release->string(),
-                 r.cfg.description});
+                 static_cast<std::int64_t>(r.size), r.label.name.string(),
+                 r.label.version->string(), r.label.release->string(),
+                 r.label.description});
             !q) {
             return q;
         }
-        if (auto q = insert_meta(db_, "image_meta", "image", r.digest, r.cfg);
+        if (auto q = insert_meta(db_, "image_meta", "image", r.digest, r.label);
             !q) {
             return q;
         }

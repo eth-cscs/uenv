@@ -37,7 +37,7 @@ oci::descriptor manifest_of(char c) {
 }
 
 // tools: a relocatable layer, with one view
-uenv::config tools_config() {
+uenv::label_config tools_label() {
     return {.name = n("tools"),
             .version = n("1.0"),
             .release = n("v1"),
@@ -53,7 +53,7 @@ std::map<uenv::name, uenv::layer_view> tools_views() {
 }
 
 uenv::layer_config tools_layer_config() {
-    return uenv::layer_config::make(tools_config(),
+    return uenv::layer_config::make(tools_label(),
                                     mp("/user-environment/tools"), true, false,
                                     tools_views(), n("tools"))
         .value();
@@ -62,18 +62,19 @@ uenv::layer_config tools_layer_config() {
 } // namespace
 
 TEST_CASE("the text of a config", "[layer]") {
-    REQUIRE(fmt::format("{}", tools_config()) == "tools/1.0:v1");
+    REQUIRE(fmt::format("{}", tools_label()) == "tools/1.0:v1");
     // a squashfs file that a user starts directly has no version or release
-    REQUIRE(fmt::format("{}", uenv::config{.name = n("store")}) == "store");
-    REQUIRE(fmt::format(
-                "{}", uenv::config{.name = n("a"), .version = n("1")}) == "a");
-    REQUIRE(fmt::format(
-                "{}", uenv::config{.name = n("a"), .release = n("v1")}) == "a");
+    REQUIRE(fmt::format("{}", uenv::label_config{.name = n("store")}) ==
+            "store");
+    REQUIRE(fmt::format("{}", uenv::label_config{.name = n("a"),
+                                                 .version = n("1")}) == "a");
+    REQUIRE(fmt::format("{}", uenv::label_config{.name = n("a"),
+                                                 .release = n("v1")}) == "a");
 }
 
 TEST_CASE("a layer config has its default view", "[layer]") {
     const auto cfg = tools_layer_config();
-    REQUIRE(cfg.shared == tools_config());
+    REQUIRE(cfg.label == tools_label());
     REQUIRE(cfg.mount == mp("/user-environment/tools"));
     REQUIRE(cfg.relocatable);
     REQUIRE_FALSE(cfg.overlay);
@@ -81,19 +82,19 @@ TEST_CASE("a layer config has its default view", "[layer]") {
     REQUIRE(cfg.default_view == n("tools"));
 
     // no default view
-    REQUIRE(uenv::layer_config::make(tools_config(), mp("/tools"), false, false,
+    REQUIRE(uenv::layer_config::make(tools_label(), mp("/tools"), false, false,
                                      tools_views(), std::nullopt));
     // no views, and no default view
-    REQUIRE(uenv::layer_config::make(tools_config(), mp("/tools"), false, false,
+    REQUIRE(uenv::layer_config::make(tools_label(), mp("/tools"), false, false,
                                      {}, std::nullopt));
 
     // a default view that is not one of the views
-    auto bad = uenv::layer_config::make(tools_config(), mp("/tools"), false,
+    auto bad = uenv::layer_config::make(tools_label(), mp("/tools"), false,
                                         false, tools_views(), n("dev"));
     REQUIRE_FALSE(bad);
     REQUIRE(bad.error() == "the default view 'dev' of the layer tools/1.0:v1 "
                            "is not one of its views");
-    REQUIRE_FALSE(uenv::layer_config::make(tools_config(), mp("/tools"), false,
+    REQUIRE_FALSE(uenv::layer_config::make(tools_label(), mp("/tools"), false,
                                            false, {}, n("tools")));
 }
 
@@ -106,7 +107,7 @@ TEST_CASE("a layer has the fields of its config", "[layer]") {
         uenv::layer::make(tools_layer_config(), store, manifest_of('a'));
     REQUIRE(l);
 
-    REQUIRE(l->config == tools_config());
+    REQUIRE(l->label == tools_label());
     REQUIRE(l->mount == mp("/user-environment/tools"));
     REQUIRE(l->relocatable);
     REQUIRE_FALSE(l->overlay);

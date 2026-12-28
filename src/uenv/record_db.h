@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <oci/digest.h>
+#include <uenv/label_config.h>
 #include <uenv/layer.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
@@ -31,8 +32,8 @@ namespace uenv {
 struct layer_record {
     // the digest of the layer manifest: the identity of the layer
     oci::digest digest;
-    // a stored config has a version and a release
-    config cfg;
+    // a stored label has a version and a release
+    label_config label;
     // the build mount point
     mount_point mount;
     bool relocatable = false;
@@ -56,8 +57,8 @@ struct image_layer {
 struct image_record {
     // the digest of the index: the identity of the image
     oci::digest digest;
-    // a stored config has a version and a release
-    config cfg;
+    // a stored label has a version and a release
+    label_config label;
     // when the image was added to the repository
     uenv_date added;
     // the size of the image, in bytes

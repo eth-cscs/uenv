@@ -27,8 +27,8 @@ using uenv::record_query;
 
 namespace {
 
-uenv::config cfg(const char* name, const char* version = "1.0",
-                 std::map<uenv::name, std::string> meta = {}) {
+uenv::label_config label(const char* name, const char* version = "1.0",
+                         std::map<uenv::name, std::string> meta = {}) {
     return {.name = n(name),
             .version = n(version),
             .release = n("v1"),
@@ -39,7 +39,7 @@ uenv::config cfg(const char* name, const char* version = "1.0",
 uenv::layer_record layer(const char* name, char d, const char* mount,
                          bool relocatable = false) {
     return {.digest = digest(d),
-            .cfg = cfg(name, "1.0", {{n("uarch"), "zen2"}}),
+            .label = label(name, "1.0", {{n("uarch"), "zen2"}}),
             .mount = mp(mount),
             .relocatable = relocatable,
             .squashfs = digest(static_cast<char>(d + 1)),
@@ -56,8 +56,8 @@ const auto tools = layer("tools", 'e', "/opt/tools", true);
 
 uenv::image_record py_env() {
     return {.digest = digest('a'),
-            .cfg = cfg("py-env", "1.0",
-                       {{n("system"), "daint"}, {n("uarch"), "gh200"}}),
+            .label = label("py-env", "1.0",
+                           {{n("system"), "daint"}, {n("uarch"), "gh200"}}),
             .added = added,
             .size = 3000,
             .layers = {{n("prgenv-gnu"), mp("/user-environment"), base},
@@ -67,7 +67,7 @@ uenv::image_record py_env() {
 
 uenv::image_record dev_env() {
     return {.digest = digest('b'),
-            .cfg = cfg("dev-env", "2.0", {{n("system"), "eiger"}}),
+            .label = label("dev-env", "2.0", {{n("system"), "eiger"}}),
             .added = added,
             .size = 2000,
             .layers = {{n("base"), mp("/user-environment"), base}}};
@@ -101,7 +101,7 @@ record_db full_db() {
 std::vector<std::string> names(const std::vector<uenv::image_record>& v) {
     std::vector<std::string> out;
     for (const auto& r : v) {
-        out.push_back(r.cfg.name.string());
+        out.push_back(r.label.name.string());
     }
     return out;
 }
@@ -109,7 +109,7 @@ std::vector<std::string> names(const std::vector<uenv::image_record>& v) {
 std::vector<std::string> names(const std::vector<uenv::layer_record>& v) {
     std::vector<std::string> out;
     for (const auto& r : v) {
-        out.push_back(r.cfg.name.string());
+        out.push_back(r.label.name.string());
     }
     return out;
 }
@@ -256,13 +256,13 @@ TEST_CASE("record_db: add", "[record_db]") {
     // a stored config has a version and a release
     auto image = dev_env();
     image.digest = digest('f');
-    image.cfg.release = std::nullopt;
+    image.label.release = std::nullopt;
     auto r = db.add(image, {});
     REQUIRE_FALSE(r);
     REQUIRE(r.error() == "the image dev-env can not be recorded: it has no "
                          "version and release");
     auto l = layer("gdb", '5', "/user-environment");
-    l.cfg.version = std::nullopt;
+    l.label.version = std::nullopt;
     REQUIRE_FALSE(db.add(uenv::standalone_layer{.layer = l}, {}));
     image = dev_env();
     image.digest = digest('f');

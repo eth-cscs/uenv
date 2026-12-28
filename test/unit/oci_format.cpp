@@ -43,9 +43,9 @@ envvars::patch prepend(const char* var, const char* value) {
     return p;
 }
 
-uenv::config shared(const char* name, const char* version,
-                    const char* description,
-                    std::map<uenv::name, std::string> meta) {
+uenv::label_config label(const char* name, const char* version,
+                         const char* description,
+                         std::map<uenv::name, std::string> meta) {
     return {.name = n(name),
             .version = n(version),
             .release = n("v1"),
@@ -57,9 +57,9 @@ uenv::config shared(const char* name, const char* version,
 // format: the layers prgenv-gnu and tools, and the image my-env
 uenv::layer_config prgenv_gnu_config() {
     return uenv::layer_config::make(
-               shared("prgenv-gnu", "25.6",
-                      "GNU compiler, MPI and common libraries",
-                      {{n("uarch"), "zen2"}, {n("built-on"), "eiger"}}),
+               label("prgenv-gnu", "25.6",
+                     "GNU compiler, MPI and common libraries",
+                     {{n("uarch"), "zen2"}, {n("built-on"), "eiger"}}),
                mp("/user-environment"), false, false,
                {{n("prgenv"),
                  {.env = prepend("PATH", "/user-environment/env/prgenv/bin")}},
@@ -71,8 +71,8 @@ uenv::layer_config prgenv_gnu_config() {
 
 uenv::layer_config tools_config() {
     return uenv::layer_config::make(
-               shared("tools", "1.0", "uv-based Python tools",
-                      {{n("uarch"), "zen2"}, {n("built-on"), "eiger"}}),
+               label("tools", "1.0", "uv-based Python tools",
+                     {{n("uarch"), "zen2"}, {n("built-on"), "eiger"}}),
                mp("/user-environment/tools"), true, false,
                {{n("tools"), {.env = prepend("PATH", "@uenv-root@/bin")}}},
                n("tools"))
@@ -83,8 +83,8 @@ of::image_config my_env_config() {
     envvars::patch dev_env;
     dev_env.update_scalar("MY_TOOLS_ROOT", "/user-environment/tools");
     return of::image_config::make(
-               shared("my-env", "1.0", "compilers and my tools",
-                      {{n("uarch"), "zen2"}, {n("system"), "eiger"}}),
+               label("my-env", "1.0", "compilers and my tools",
+                     {{n("uarch"), "zen2"}, {n("system"), "eiger"}}),
                {{n("dev"),
                  {.include = {{n("prgenv-gnu"), n("prgenv")},
                               {n("tools"), n("tools")}},
@@ -478,7 +478,7 @@ uenv::layer stored_layer(const uenv::layer_config& cfg,
 uenv::composed_image my_env_image() {
     const auto c = my_env_config();
     return uenv::make_composed_image(
-               std::nullopt, c.shared,
+               std::nullopt, c.label,
                {{n("prgenv-gnu"), mp("/user-environment"),
                  stored_layer(prgenv_gnu_config(), squashfs_a, 1048576)},
                 {n("tools"), mp("/user-environment/tools"),
@@ -500,7 +500,7 @@ TEST_CASE("oci_format: the objects of a layer", "[oci_format]") {
     REQUIRE_FALSE(of::make_layer_objects(prgenv_gnu_config(), {.size = 1}));
     // a stored config has a version and a release
     auto c = prgenv_gnu_config();
-    c.shared.version = std::nullopt;
+    c.label.version = std::nullopt;
     REQUIRE_FALSE(
         of::make_layer_objects(c, {.size = 1048576, .digest = squashfs_a}));
 }
@@ -520,7 +520,7 @@ TEST_CASE("oci_format: the objects of an image", "[oci_format]") {
         const auto img = make_image("img", {prgenv, tools}).layers();
         auto moved =
             uenv::make_composed_image(
-                std::nullopt, my_env_config().shared,
+                std::nullopt, my_env_config().label,
                 {img[0], {n("my-tools"), mp("/opt/tools"), img[1].layer}}, {},
                 std::nullopt)
                 .value();
@@ -551,13 +551,13 @@ TEST_CASE("oci_format: id_of", "[oci_format]") {
 TEST_CASE("oci_format: make_tag", "[oci_format]") {
     const auto d = prgenv_gnu_manifest().digest();
     {
-        auto t = of::make_tag(prgenv_gnu_config().shared, d);
+        auto t = of::make_tag(prgenv_gnu_config().label, d);
         REQUIRE(t);
         REQUIRE(t->string() == "25.6-v1-e3fa87c61fe9f5cf");
     }
     // the readable part is shortened to make a tag of 128 characters
     {
-        auto c = prgenv_gnu_config().shared;
+        auto c = prgenv_gnu_config().label;
         c.version = n(std::string(200, 'x').c_str());
         auto t = of::make_tag(c, d);
         REQUIRE(t);
@@ -565,7 +565,7 @@ TEST_CASE("oci_format: make_tag", "[oci_format]") {
         REQUIRE(t->string() == std::string(111, 'x') + "-e3fa87c61fe9f5cf");
     }
     {
-        auto c = prgenv_gnu_config().shared;
+        auto c = prgenv_gnu_config().label;
         c.version = n(std::string(108, 'x').c_str());
         REQUIRE(of::make_tag(c, d)->string().size() == 128u);
         c.version = n(std::string(107, 'x').c_str());
@@ -574,7 +574,7 @@ TEST_CASE("oci_format: make_tag", "[oci_format]") {
     }
     // a tag needs a version and a release
     {
-        auto c = prgenv_gnu_config().shared;
+        auto c = prgenv_gnu_config().label;
         c.release = std::nullopt;
         auto t = of::make_tag(c, d);
         REQUIRE_FALSE(t);
@@ -592,7 +592,7 @@ TEST_CASE("oci_format: a layer config round-trips", "[oci_format]") {
         const auto b = encoded(c);
         auto parsed = of::parse_layer_config(text_of(b));
         REQUIRE(parsed);
-        REQUIRE(parsed->shared == c.shared);
+        REQUIRE(parsed->label == c.label);
         REQUIRE(parsed->mount == c.mount);
         REQUIRE(parsed->relocatable == c.relocatable);
         REQUIRE(parsed->overlay == c.overlay);
@@ -605,7 +605,7 @@ TEST_CASE("oci_format: an image config round-trips", "[oci_format]") {
     const auto b = encoded(my_env_config());
     auto parsed = of::parse_image_config(text_of(b));
     REQUIRE(parsed);
-    REQUIRE(parsed->shared == my_env_config().shared);
+    REQUIRE(parsed->label == my_env_config().label);
     REQUIRE(parsed->default_view == n("dev"));
     REQUIRE(parsed->views.at(n("dev")).include ==
             std::vector<uenv::layer_view_ref>{{n("prgenv-gnu"), n("prgenv")},
@@ -620,7 +620,7 @@ TEST_CASE("oci_format: the optional fields of a config", "[oci_format]") {
         R"({"name":"a","version":"1","release":"v1","meta":{},"mount":"/a",)"
         R"("relocatable":false,"overlay":true,"views":{"v":{}},"new":1})");
     REQUIRE(l);
-    REQUIRE(l->shared.description.empty());
+    REQUIRE(l->label.description.empty());
     REQUIRE_FALSE(l->default_view);
     REQUIRE(l->overlay);
     REQUIRE(l->views.at(n("v")).env.prefix_paths().empty());
@@ -714,13 +714,13 @@ TEST_CASE("oci_format: the names and values of a config", "[oci_format]") {
 TEST_CASE("oci_format: a stored config has a version and a release",
           "[oci_format]") {
     auto c = prgenv_gnu_config();
-    c.shared.release = std::nullopt;
+    c.label.release = std::nullopt;
     auto j = of::to_json(c);
     REQUIRE_FALSE(j);
     REQUIRE(j.error() == "the layer config of prgenv-gnu can not be stored: a "
                          "stored config has a version and a release");
     auto i = my_env_config();
-    i.shared.version = std::nullopt;
+    i.label.version = std::nullopt;
     REQUIRE_FALSE(of::to_json(i));
 }
 
