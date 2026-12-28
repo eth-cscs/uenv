@@ -90,7 +90,7 @@ it contains a root-owned `staging/` from an earlier
 ## Testing
 
 Six test suites exist:
-1. **unit** - C++ unit tests using Catch2 (in `test/unit/`)
+1. **unit** - C++ unit tests using Catch2 (in `test/unit/`); slow stress tests and benchmarks are hidden from the default run, see "Hidden unit tests" below
 2. **cli** - CLI integration tests using BATS (in `test/integration/cli.bats`)
 3. **completion** - tab completion (`uenv __complete` and the bash and zsh scripts) using BATS (in `test/integration/completion.bats`)
 4. **slurm** - Slurm plugin tests using BATS (in `test/integration/slurm.bats`)
@@ -109,6 +109,43 @@ To run the tests, run the tests directly instead of running them through meson.
 ./test/bats ./test/slurm.bats    # Slurm tests
 ./test/bats ./test/registry.bats # Registry (push/pull) tests
 ```
+
+### Hidden unit tests: stress tests and benchmarks
+
+Some unit tests are too slow for the default run, and are hidden: their tag
+starts with a dot. `./test/unit` leaves them out. To find and run them without
+knowing their names:
+
+```bash
+./test/unit --list-tests '[.]'                  # list every hidden test
+./test/unit '[.]'                               # run every hidden test
+./test/unit '[stress]'                          # run every stress test
+./test/unit '[stress]' --stress-scale 100       # ... with 100 times the repetitions
+./test/unit '[stress]barrier*'                  # the stress tests whose name starts "barrier"
+./test/unit '*'                                 # everything, hidden tests included
+```
+
+A **stress test** repeats something many times to catch a problem that only
+happens now and then, such as a race. Write one like this:
+
+- Give it the tag `[.stress]` and **no other tag**. Catch2 runs a hidden test
+  whenever a filter on the command line matches it
+  (`TestSpec::Filter::matches()` in `catch_test_spec.cpp`), so a stress test
+  that is also tagged `[proc_barrier]` would run with `./test/unit
+  '[proc_barrier]'`. Start its name with the module instead
+  (`"barrier tag can be used again: stress"`), so that it can be selected by
+  name.
+- Multiply its number of repetitions by `test::stress_scale()`
+  (`test/unit/stress.h`), the value of `--stress-scale` (1 by default). Keep
+  the run at scale 1 to a few seconds.
+
+`--stress-scale` is an option that `test/unit/main.cpp` adds to Catch2's
+command line, which is why the unit tests have their own `main()` and link
+`catch2_dep`, not `catch2_with_main_dep`.
+
+A benchmark that only reports a number, such as `sha256 throughput` in
+`test/unit/sha.cpp` (`[.sha-bench]`), is hidden too, but has its own tag
+instead of `[.stress]`.
 
 ### System name in tests
 
@@ -1106,7 +1143,7 @@ away:
   every other descriptor. The shell scripts read `uenv __complete` with
   `$(...)`, which waits for EOF on stdout: a refresh that kept stdout would
   make every TAB wait for the network. `util::curl::get` gives up after 5 s,
-  and `alarm()` kills the refresh after `listing_refresh_limit` (15 s)
+  and a `SIGALRM` timer kills the refresh after `listing_refresh_limit` (15 s)
   whatever it is doing. It runs in-process after `fork`, which is safe because
   the completion process is single-threaded: keep it so.
 

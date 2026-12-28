@@ -102,7 +102,7 @@ struct zot_instance {
             return; // no zot binary / failed to launch -> tests skip
         }
         const auto url = fmt::format("http://127.0.0.1:{}", port);
-        for (int i = 0; i < 150; ++i) { // up to ~30s
+        for (int i = 0; i < 3000; ++i) { // up to ~30s
             if (p->finished()) {
                 return; // zot died on startup
             }
@@ -111,7 +111,7 @@ struct zot_instance {
                 base = url;
                 return;
             }
-            ::usleep(200 * 1000);
+            ::usleep(10 * 1000);
         }
         p->kill();
     }
@@ -158,7 +158,7 @@ struct static_registry {
             return; // no python3 -> tests skip
         }
         const auto url = fmt::format("http://127.0.0.1:{}", port);
-        for (int i = 0; i < 100; ++i) { // up to ~20s
+        for (int i = 0; i < 2000; ++i) { // up to ~20s
             if (p->finished()) {
                 return;
             }
@@ -167,7 +167,7 @@ struct static_registry {
                 base = url;
                 return;
             }
-            ::usleep(200 * 1000);
+            ::usleep(10 * 1000);
         }
         p->kill();
     }

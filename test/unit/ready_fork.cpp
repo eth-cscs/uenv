@@ -120,7 +120,7 @@ TEST_CASE("wait_ready retries after EINTR", "[ready_fork]") {
     REQUIRE(pid >= 0);
 
     if (pid == 0) {
-        usleep(300'000);
+        usleep(100'000);
         rf->notify_ready();
         _exit(0);
     }
@@ -132,7 +132,7 @@ TEST_CASE("wait_ready retries after EINTR", "[ready_fork]") {
     sigaction(SIGALRM, &sa, nullptr);
 
     struct itimerval timer{};
-    timer.it_value.tv_usec = 100'000;
+    timer.it_value.tv_usec = 30'000;
     setitimer(ITIMER_REAL, &timer, nullptr);
 
     auto ok = rf->wait_ready();
