@@ -185,7 +185,7 @@ int image_push([[maybe_unused]] const image_push_args& args,
         if (auto read = util::read_file(env->manifest_path.value()); read) {
             auto body = std::move(*read);
             if (auto parsed = oci::parse_manifest(body)) {
-                const oci::manifest_layer* layer =
+                const oci::descriptor* layer =
                     parsed->find_layer_by_title("store.squashfs");
                 if (!layer && parsed->layers.size() == 1) {
                     layer = &parsed->layers[0];

@@ -33,7 +33,7 @@ manifest make_squashfs_manifest(digest layer_digest, std::size_t layer_size,
     manifest m;
     m.artifact_type = std::string{artifact_type_squashfs};
     m.annotations[std::string{annotation_created}] = std::move(created);
-    m.layers.push_back(manifest_layer{
+    m.layers.push_back(descriptor{
         .media_type = std::string{media_type_layer_tar},
         .digest = layer_digest,
         .size = layer_size,
@@ -50,32 +50,32 @@ descriptor empty_config_descriptor() {
         .data = std::string{empty_config_data}};
 }
 
-std::optional<std::string> manifest_layer::title() const {
-    if (auto it = annotations.find(std::string{annotation_title});
-        it != annotations.end()) {
+namespace {
+
+// the value of the annotation key of d, if d has it
+std::optional<std::string> annotation(const descriptor& d,
+                                      std::string_view key) {
+    if (auto it = d.annotations.find(std::string{key});
+        it != d.annotations.end()) {
         return it->second;
     }
     return std::nullopt;
 }
 
-bool manifest_layer::wants_unpack() const {
-    auto it = annotations.find(std::string{annotation_unpack});
-    return it != annotations.end() && it->second == "true";
-}
+} // namespace
 
-const manifest_layer*
-manifest::find_layer_by_title(std::string_view title) const {
+const descriptor* manifest::find_layer_by_title(std::string_view title) const {
     for (const auto& l : layers) {
-        if (auto t = l.title(); t && *t == title) {
+        if (annotation(l, annotation_title) == title) {
             return &l;
         }
     }
     return nullptr;
 }
 
-const manifest_layer* manifest::find_unpack_layer() const {
+const descriptor* manifest::find_unpack_layer() const {
     for (const auto& l : layers) {
-        if (l.wants_unpack()) {
+        if (annotation(l, annotation_unpack) == "true") {
             return &l;
         }
     }
@@ -88,6 +88,16 @@ const manifest_layer* manifest::find_unpack_layer() const {
 
 namespace {
 
+nlohmann::ordered_json
+annotations_json(const std::map<std::string, std::string>& annotations) {
+    nlohmann::ordered_json j;
+    // std::map iterates in sorted key order, matching oras.
+    for (const auto& [k, v] : annotations) {
+        j[k] = v;
+    }
+    return j;
+}
+
 nlohmann::ordered_json descriptor_json(const descriptor& d) {
     nlohmann::ordered_json j;
     j["mediaType"] = d.media_type;
@@ -99,22 +109,15 @@ nlohmann::ordered_json descriptor_json(const descriptor& d) {
     if (d.data) {
         j["data"] = *d.data;
     }
-    return j;
-}
-
-nlohmann::ordered_json
-annotations_json(const std::map<std::string, std::string>& annotations) {
-    nlohmann::ordered_json j;
-    // std::map iterates in sorted key order, matching oras.
-    for (const auto& [k, v] : annotations) {
-        j[k] = v;
+    if (!d.annotations.empty()) {
+        j["annotations"] = annotations_json(d.annotations);
     }
     return j;
 }
 
 } // namespace
 
-std::string serialize_manifest(const manifest& m) {
+nlohmann::ordered_json to_json(const manifest& m) {
     nlohmann::ordered_json j;
     j["schemaVersion"] = 2;
     j["mediaType"] = m.media_type;
@@ -125,14 +128,7 @@ std::string serialize_manifest(const manifest& m) {
 
     auto layers = nlohmann::ordered_json::array();
     for (const auto& l : m.layers) {
-        nlohmann::ordered_json lj;
-        lj["mediaType"] = l.media_type;
-        lj["digest"] = l.digest.string();
-        lj["size"] = l.size;
-        if (!l.annotations.empty()) {
-            lj["annotations"] = annotations_json(l.annotations);
-        }
-        layers.push_back(std::move(lj));
+        layers.push_back(descriptor_json(l));
     }
     j["layers"] = std::move(layers);
 
@@ -142,59 +138,38 @@ std::string serialize_manifest(const manifest& m) {
     if (!m.annotations.empty()) {
         j["annotations"] = annotations_json(m.annotations);
     }
+    return j;
+}
 
-    return j.dump();
+nlohmann::ordered_json to_json(const image_index& i) {
+    nlohmann::ordered_json j;
+    j["schemaVersion"] = 2;
+    j["mediaType"] = i.media_type;
+    if (!i.artifact_type.empty()) {
+        j["artifactType"] = i.artifact_type;
+    }
+    auto manifests = nlohmann::ordered_json::array();
+    for (const auto& d : i.manifests) {
+        manifests.push_back(descriptor_json(d));
+    }
+    j["manifests"] = std::move(manifests);
+    if (!i.annotations.empty()) {
+        j["annotations"] = annotations_json(i.annotations);
+    }
+    return j;
+}
+
+std::string serialize_manifest(const manifest& m) {
+    return to_json(m).dump();
 }
 
 std::string serialize_index(const std::vector<descriptor>& manifests) {
-    nlohmann::ordered_json j;
-    j["schemaVersion"] = 2;
-    j["mediaType"] = media_type_index;
-    auto arr = nlohmann::ordered_json::array();
-    for (const auto& d : manifests) {
-        arr.push_back(descriptor_json(d));
-    }
-    j["manifests"] = std::move(arr);
-    return j.dump();
+    return to_json(image_index{.manifests = manifests}).dump();
 }
 
 //
 // parsing
 //
-
-namespace {
-
-util::expected<descriptor, std::string>
-parse_descriptor(const nlohmann::json& j) {
-    auto dg = digest::parse(detail::json_string_or(j, "digest", {}));
-    if (!dg) {
-        return util::unexpected{dg.error().message()};
-    }
-    descriptor d{.media_type = detail::json_string_or(j, "mediaType", {}),
-                 .digest = *dg,
-                 .size = detail::json_size_or(j, "size", 0)};
-    if (auto a = j.find("artifactType"); a != j.end() && a->is_string()) {
-        d.artifact_type = a->get<std::string>();
-    }
-    if (auto dt = j.find("data"); dt != j.end() && dt->is_string()) {
-        d.data = dt->get<std::string>();
-    }
-    return d;
-}
-
-std::map<std::string, std::string> parse_annotations(const nlohmann::json& j) {
-    std::map<std::string, std::string> out;
-    if (auto a = j.find("annotations"); a != j.end() && a->is_object()) {
-        for (const auto& [k, v] : a->items()) {
-            if (v.is_string()) {
-                out[k] = v.get<std::string>();
-            }
-        }
-    }
-    return out;
-}
-
-} // namespace
 
 util::expected<manifest, std::string> parse_manifest(std::string_view body) {
     auto j = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
@@ -220,7 +195,7 @@ util::expected<manifest, std::string> parse_manifest(std::string_view body) {
     }
 
     if (auto c = j.find("config"); c != j.end() && c->is_object()) {
-        auto d = parse_descriptor(*c);
+        auto d = detail::parse_descriptor(*c);
         if (!d) {
             return util::unexpected{
                 fmt::format("invalid config descriptor: {}", d.error())};
@@ -234,22 +209,17 @@ util::expected<manifest, std::string> parse_manifest(std::string_view body) {
                 return util::unexpected{
                     "manifest layer entry is not a JSON object"};
             }
-            auto dg = digest::parse(detail::json_string_or(l, "digest", {}));
-            if (!dg) {
-                return util::unexpected{fmt::format("invalid layer digest: {}",
-                                                    dg.error().message())};
+            auto d = detail::parse_descriptor(l);
+            if (!d) {
+                return util::unexpected{
+                    fmt::format("invalid layer descriptor: {}", d.error())};
             }
-            manifest_layer layer{.media_type =
-                                     detail::json_string_or(l, "mediaType", {}),
-                                 .digest = *dg,
-                                 .size = detail::json_size_or(l, "size", 0),
-                                 .annotations = parse_annotations(l)};
-            m.layers.push_back(std::move(layer));
+            m.layers.push_back(std::move(*d));
         }
     }
 
     if (auto s = j.find("subject"); s != j.end() && s->is_object()) {
-        auto d = parse_descriptor(*s);
+        auto d = detail::parse_descriptor(*s);
         if (!d) {
             return util::unexpected{
                 fmt::format("invalid subject descriptor: {}", d.error())};
@@ -257,8 +227,43 @@ util::expected<manifest, std::string> parse_manifest(std::string_view body) {
         m.subject = *d;
     }
 
-    m.annotations = parse_annotations(j);
+    m.annotations = detail::parse_annotations(j);
     return m;
+}
+
+util::expected<image_index, std::string> parse_index(std::string_view body) {
+    auto j = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
+    if (j.is_discarded() || !j.is_object()) {
+        return util::unexpected{"could not parse image index JSON"};
+    }
+
+    image_index i;
+    i.media_type =
+        detail::json_string_or(j, "mediaType", std::string{media_type_index});
+    i.artifact_type = detail::json_string_or(j, "artifactType", {});
+
+    // an image manifest has a `layers` array instead of `manifests`
+    if (i.media_type == media_type_manifest || j.contains("layers")) {
+        return util::unexpected{"an image manifest is not an image index"};
+    }
+
+    if (auto ms = j.find("manifests"); ms != j.end() && ms->is_array()) {
+        for (const auto& m : *ms) {
+            if (!m.is_object()) {
+                return util::unexpected{
+                    "image index manifest entry is not a JSON object"};
+            }
+            auto d = detail::parse_descriptor(m);
+            if (!d) {
+                return util::unexpected{
+                    fmt::format("invalid manifest descriptor: {}", d.error())};
+            }
+            i.manifests.push_back(std::move(*d));
+        }
+    }
+
+    i.annotations = detail::parse_annotations(j);
+    return i;
 }
 
 } // namespace oci

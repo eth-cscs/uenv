@@ -31,7 +31,7 @@ pull_squashfs(client& c, const manifest& image, const fs::path& store,
               progress_fn progress, std::function<bool()> should_abort) {
     // pick the squashfs layer: prefer the one titled "store.squashfs", else the
     // sole layer.
-    const manifest_layer* layer = image.find_layer_by_title(squashfs_title);
+    const descriptor* layer = image.find_layer_by_title(squashfs_title);
     if (!layer && image.layers.size() == 1) {
         layer = &image.layers[0];
     }
@@ -87,7 +87,7 @@ pull_meta(client& c, const digest& manifest_digest, const fs::path& store) {
 
     // the meta layer is the gzipped tar marked for unpacking (else the sole
     // one).
-    const manifest_layer* layer = parsed->find_unpack_layer();
+    const descriptor* layer = parsed->find_unpack_layer();
     if (!layer && !parsed->layers.empty()) {
         layer = &parsed->layers[0];
     }

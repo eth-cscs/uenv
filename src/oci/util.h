@@ -10,6 +10,7 @@
 // and test/unit/oci_*.cpp.
 
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -73,8 +74,19 @@ std::size_t json_size_or(const nlohmann::json& j, const char* key,
 // parse a /v2/<repo>/tags/list response body.
 std::optional<std::vector<std::string>> parse_tags_list(std::string_view body);
 
+// parse an OCI content descriptor. A descriptor must have a valid digest: a
+// missing or wrong-typed mediaType or size falls back to empty or 0, and
+// artifactType, data and annotations are optional.
+util::expected<descriptor, std::string>
+parse_descriptor(const nlohmann::json& j);
+
+// the "annotations" object of j, with the values that are strings: empty if
+// there is none.
+std::map<std::string, std::string> parse_annotations(const nlohmann::json& j);
+
 // parse the "manifests" array of an OCI image index (a Referrers API
-// response, or a referrers tag-schema index) into descriptors.
+// response, or a referrers tag-schema index) into descriptors. An entry that
+// is not a valid descriptor is skipped.
 std::optional<std::vector<descriptor>> parse_referrers(std::string_view body);
 
 //

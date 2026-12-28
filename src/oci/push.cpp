@@ -50,7 +50,7 @@ util::expected<void, client_error> put_empty_config(client& c) {
 // the layer descriptor, and a scratch directory to clean up after upload.
 struct packaged_layer {
     fs::path blob;
-    manifest_layer layer;
+    descriptor layer;
     std::optional<fs::path> scratch = std::nullopt;
 };
 
@@ -77,7 +77,7 @@ package_directory(const fs::path& dir) {
     return packaged_layer{
         .blob = packed->gz_path,
         .layer =
-            manifest_layer{
+            descriptor{
                 .media_type = std::string{media_type_layer_targz},
                 .digest = digest::sha256(packed->gz_sha256),
                 .size = packed->gz_size,
@@ -109,11 +109,11 @@ util::expected<packaged_layer, std::string> package_file(const fs::path& file) {
 
     return packaged_layer{
         .blob = file,
-        .layer = manifest_layer{.media_type = media_type,
-                                .digest = *layer_digest,
-                                .size = size,
-                                .annotations = {{std::string{annotation_title},
-                                                 file.filename().string()}}}};
+        .layer = descriptor{.media_type = media_type,
+                            .digest = *layer_digest,
+                            .size = size,
+                            .annotations = {{std::string{annotation_title},
+                                             file.filename().string()}}}};
 }
 
 // the blob digests a manifest references (config + layers).
@@ -323,10 +323,13 @@ util::expected<descriptor, std::string> attach(client& c,
         return util::unexpected{ok.error().message};
     }
 
+    // the descriptor of a referrer carries the annotations of its manifest,
+    // as the Referrers API lists it
     descriptor referrer{.media_type = std::string{media_type_manifest},
                         .digest = manifest_digest,
                         .size = body.size(),
-                        .artifact_type = std::string{artifact_type}};
+                        .artifact_type = std::string{artifact_type},
+                        .annotations = m.annotations};
 
     // ensure the referrer is discoverable even on registries that do not
     // auto-index the Referrers API.

@@ -61,9 +61,10 @@ mean quite different things, so `oci::reference` keeps them distinct at the type
 level while allowing either to be passed where a manifest is addressed.
 
 **Descriptor** — a small record that points at content: a media type, a digest,
-a size, and optionally an artifact type. Descriptors are how a manifest names
-its layers, how a referrer names its subject, and how the referrers list names
-each attachment. Represented by `oci::descriptor`.
+a size, and optionally an artifact type, inline data and annotations.
+Descriptors are how a manifest names its layers, how a referrer names its
+subject, and how an index (for example the referrers list) names each manifest.
+Represented by `oci::descriptor`.
 
 **Manifest** — the JSON document that *is* the image: it lists the layer
 descriptors, the config descriptor, an optional subject, and annotations. A
@@ -71,8 +72,8 @@ manifest is itself content-addressed, and the digest of its bytes is the image's
 canonical identity — this is the sha uenv stores in its repository database and
 displays as the image id.
 
-**Layer** — one entry in a manifest's `layers` array: a blob descriptor plus
-annotations. uenv images carry a single layer, the squashfs, annotated with the
+**Layer** — one entry in a manifest's `layers` array: a blob descriptor, with
+its annotations. uenv images carry a single layer, the squashfs, annotated with the
 title `store.squashfs`.
 
 **Artifact type** — a manifest-level label saying what kind of thing this is,
@@ -230,6 +231,7 @@ struct descriptor {
     std::size_t size = 0;
     std::optional<std::string> artifact_type;
     std::optional<std::string> data;   // inline base64, on the empty config
+    std::map<std::string, std::string> annotations = {};
 };
 
 struct registry_location { util::url base; std::string prefix; };
@@ -353,20 +355,31 @@ Two consequences worth knowing:
 
 ### `manifest.h` — the image document
 
-`manifest` and `manifest_layer` model an OCI image manifest, and are used for
-both reading and writing:
+`manifest` models an OCI image manifest, and `image_index` an OCI image
+index. Each layer of a manifest, and each entry of an index, is a `descriptor`.
+Both types are used for reading and for writing:
 
 ```cpp
-std::string serialize_manifest(const manifest&);
+nlohmann::ordered_json to_json(const manifest&);
+nlohmann::ordered_json to_json(const image_index&);
+std::string serialize_manifest(const manifest&);   // to_json(m).dump()
 util::expected<manifest, std::string> parse_manifest(std::string_view body);
+util::expected<image_index, std::string> parse_index(std::string_view body);
 std::string serialize_index(const std::vector<descriptor>&);
 ```
 
-`serialize_manifest` emits the same byte shape oras produces (annotations live in
-a sorted `std::map` so serialization is deterministic and matches Go's
-sorted-key map output) — which matters, because the manifest bytes *are* the
-image identity. `serialize_index` writes an image index, used for the referrers
-tag fallback.
+`to_json` puts the keys in the order of the OCI image specification, which is
+the order that oras writes. So `serialize_manifest` emits the same byte shape
+oras produces (annotations live in a sorted `std::map` so serialization is
+deterministic and matches Go's sorted-key map output) — which matters, because
+the manifest bytes *are* the image identity. `serialize_index` writes an image
+index, used for the referrers tag fallback. A writer that needs the canonical
+form instead (RFC 8785) gives the same value to `util::jcs`.
+
+`parse_manifest` refuses an image index, and `parse_index` refuses an image
+manifest. Both fail on a descriptor with an invalid digest, and both use the
+same descriptor parser as `detail::parse_referrers`, which skips such an entry
+instead.
 
 Two lookup helpers save callers from open-coding annotation searches:
 `manifest::find_layer_by_title(title)` and `manifest::find_unpack_layer()`.
