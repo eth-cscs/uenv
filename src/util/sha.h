@@ -135,6 +135,16 @@ util::expected<sha256, std::string>
 sha256_file(const std::filesystem::path& path,
             std::function<void(std::uint64_t bytes_hashed)> progress = {});
 
+// Copy the file src to dst, and digest the bytes that are copied, in one read
+// of src: a multi-GB file is read once, not once to copy and once to hash. dst
+// is created, or truncated if it exists, and removed if the copy fails. Its
+// modification time is the time of the copy. `progress` is as for
+// sha256_file.
+util::expected<sha256, std::string>
+copy_file_hashed(const std::filesystem::path& src,
+                 const std::filesystem::path& dst,
+                 std::function<void(std::uint64_t bytes_copied)> progress = {});
+
 } // namespace util
 
 template <unsigned N> class fmt::formatter<util::sha_type<N>> {

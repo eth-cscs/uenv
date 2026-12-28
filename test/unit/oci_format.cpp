@@ -986,6 +986,20 @@ TEST_CASE("oci_format: load an image", "[oci_format]") {
     }
 }
 
+TEST_CASE("oci_format: the objects of an image that was read", "[oci_format]") {
+    const auto m = my_env_blobs();
+    const auto index = of::make_image_objects(my_env_image()).value().index;
+    const auto loaded =
+        of::load_object(index.digest(), m.reader(), in_store).value();
+    auto r = of::make_image_objects(loaded.object.as_image());
+    REQUIRE_FALSE(r);
+    REQUIRE(r.error() ==
+            fmt::format("the objects of the image my-env/1.0:v1 can not be "
+                        "made again: it was read as the index {}, and its "
+                        "objects are the blobs that were read",
+                        index.digest()));
+}
+
 TEST_CASE("oci_format: load a layer", "[oci_format]") {
     const auto m = my_env_blobs();
     const auto objects = tools_objects();

@@ -331,3 +331,56 @@ TEST_CASE("sha256 throughput", "[.sha-bench]") {
     WARN(fmt::format("sha256: {:.0f} MiB in {:.3f} s = {:.0f} MiB/s ({})", mb,
                      seconds, mb / seconds, digest));
 }
+
+TEST_CASE("copy_file_hashed", "[sha]") {
+    constexpr std::size_t chunk = 1u << 20;
+    const auto dir = util::make_temp_dir().value();
+
+    SECTION("the copy and its digest") {
+        const std::string content(2 * chunk + 777, 'x');
+        const auto src = scratch_file(content);
+        std::vector<std::uint64_t> seen;
+        auto d = util::copy_file_hashed(
+            src, dir / "copy",
+            [&seen](std::uint64_t copied) { seen.push_back(copied); });
+        REQUIRE(d);
+        REQUIRE(d.value() == util::sha256_string(content));
+        REQUIRE(util::read_file(dir / "copy").value() == content);
+        REQUIRE(seen.size() == 3u);
+        REQUIRE(seen.back() == content.size());
+    }
+
+    SECTION("an empty file") {
+        auto d = util::copy_file_hashed(scratch_file(""), dir / "empty");
+        REQUIRE(d);
+        REQUIRE(d.value() == util::sha256_string(""));
+        REQUIRE(std::filesystem::file_size(dir / "empty") == 0u);
+    }
+
+    SECTION("a destination that exists is replaced") {
+        {
+            std::ofstream f{dir / "old"};
+            f << "a longer text that is replaced";
+        }
+        auto d = util::copy_file_hashed(scratch_file("new"), dir / "old");
+        REQUIRE(d);
+        REQUIRE(util::read_file(dir / "old").value() == "new");
+    }
+
+    SECTION("errors") {
+        // a source that does not exist: no destination is made
+        auto r = util::copy_file_hashed(dir / "none", dir / "a");
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().starts_with("unable to open "));
+        REQUIRE_FALSE(std::filesystem::exists(dir / "a"));
+        // a destination that can not be made
+        r = util::copy_file_hashed(scratch_file("x"), dir / "no" / "dir");
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().find("for writing") != std::string::npos);
+        // a source that can not be read: the part that was made is removed
+        r = util::copy_file_hashed(dir, dir / "b");
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error() == fmt::format("error reading {}", dir.string()));
+        REQUIRE_FALSE(std::filesystem::exists(dir / "b"));
+    }
+}

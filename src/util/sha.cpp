@@ -135,16 +135,14 @@ sha256 sha256_string(std::string_view text) {
         {reinterpret_cast<const std::byte*>(text.data()), text.size()});
 }
 
-util::expected<sha256, std::string>
-sha256_file(const std::filesystem::path& path,
-            std::function<void(std::uint64_t)> progress) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (f == nullptr) {
-        return util::unexpected{fmt::format("unable to open {} for reading: {}",
-                                            path.string(),
-                                            std::strerror(errno))};
-    }
+namespace {
 
+// Digest the file f, which has the path path, in one pass, and write each chunk
+// to out (the file with the path out_path) if out is not null.
+util::expected<sha256, std::string>
+digest_stream(std::FILE* f, const std::filesystem::path& path, std::FILE* out,
+              const std::filesystem::path& out_path,
+              const std::function<void(std::uint64_t)>& progress) {
     sha256_hasher h;
     // one chunk per megabyte: fine-grained enough to drive a progress bar
     // reported in MB, without calling back hundreds of thousands of times on a
@@ -154,6 +152,11 @@ sha256_file(const std::filesystem::path& path,
     std::size_t n;
     while ((n = std::fread(buf.data(), 1, buf.size(), f)) > 0) {
         h.update(std::span<const std::byte>{buf.data(), n});
+        if (out != nullptr && std::fwrite(buf.data(), 1, n, out) != n) {
+            return util::unexpected{fmt::format("unable to write {}: {}",
+                                                out_path.string(),
+                                                std::strerror(errno))};
+        }
         hashed += n;
         if (progress) {
             progress(hashed);
@@ -161,12 +164,57 @@ sha256_file(const std::filesystem::path& path,
     }
 
     if (std::ferror(f)) {
-        std::fclose(f);
         return util::unexpected{fmt::format("error reading {}", path.string())};
     }
-    std::fclose(f);
-
     return h.finalize();
+}
+
+} // namespace
+
+util::expected<sha256, std::string>
+sha256_file(const std::filesystem::path& path,
+            std::function<void(std::uint64_t)> progress) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        return util::unexpected{fmt::format("unable to open {} for reading: {}",
+                                            path.string(),
+                                            std::strerror(errno))};
+    }
+    auto d = digest_stream(f, path, nullptr, {}, progress);
+    std::fclose(f);
+    return d;
+}
+
+util::expected<sha256, std::string>
+copy_file_hashed(const std::filesystem::path& src,
+                 const std::filesystem::path& dst,
+                 std::function<void(std::uint64_t)> progress) {
+    std::FILE* in = std::fopen(src.c_str(), "rb");
+    if (in == nullptr) {
+        return util::unexpected{fmt::format("unable to open {} for reading: {}",
+                                            src.string(),
+                                            std::strerror(errno))};
+    }
+    std::FILE* out = std::fopen(dst.c_str(), "wb");
+    if (out == nullptr) {
+        const int e = errno;
+        std::fclose(in);
+        return util::unexpected{fmt::format("unable to open {} for writing: {}",
+                                            dst.string(), std::strerror(e))};
+    }
+    auto d = digest_stream(in, src, out, dst, progress);
+    std::fclose(in);
+    // a write that the file system refuses late, for example at a quota, is
+    // reported by the close
+    if (std::fclose(out) != 0 && d) {
+        d = util::unexpected{fmt::format("unable to write {}: {}", dst.string(),
+                                         std::strerror(errno))};
+    }
+    if (!d) {
+        std::error_code ec;
+        std::filesystem::remove(dst, ec);
+    }
+    return d;
 }
 
 } // namespace util

@@ -1005,6 +1005,12 @@ make_layer_objects(const layer_config& cfg, const storage& store) {
 
 util::expected<image_objects, std::string>
 make_image_objects(const composed_image& img) {
+    if (img.digest()) {
+        return util::unexpected{fmt::format(
+            "the objects of the image {} can not be made again: it was read "
+            "as the index {}, and its objects are the blobs that were read",
+            img.label(), *img.digest())};
+    }
     std::vector<index_entry> entries;
     for (const auto& l : img.layers()) {
         if (!l.layer.manifest) {
