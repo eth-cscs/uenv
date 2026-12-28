@@ -17,6 +17,21 @@
 
 namespace uenv {
 
+namespace {
+
+// an image view for each view of the layer l, as in a raise: the image view
+// has the name of the layer view, and includes it
+std::map<uenv::name, image_view> image_views_of(const layer& l) {
+    std::map<uenv::name, image_view> views;
+    for (const auto& [name, _] : l.views) {
+        views[name] =
+            image_view{.include = {{.alias = l.config.name, .view = name}}};
+    }
+    return views;
+}
+
+} // namespace
+
 composed_image::composed_image(std::optional<oci::digest> digest,
                                std::vector<named_layer> layers,
                                uenv::config cfg,
@@ -83,7 +98,7 @@ util::expected<composed_image, std::string> raise_layer(const layer& l) {
     return composed_image::checked(
         std::nullopt, l.config,
         {named_layer{.alias = l.config.name, .mount = l.mount, .layer = l}},
-        image_views_of(l, l.config.name), l.default_view);
+        image_views_of(l), l.default_view);
 }
 
 util::expected<composed_image, std::string>
@@ -95,7 +110,7 @@ promote(const layer& l, const std::map<uenv::name, std::string>& meta) {
     return composed_image::checked(
         std::nullopt, std::move(cfg),
         {named_layer{.alias = l.config.name, .mount = l.mount, .layer = l}},
-        image_views_of(l, l.config.name), l.default_view);
+        image_views_of(l), l.default_view);
 }
 
 image_or_layer::image_or_layer(composed_image image)
@@ -126,7 +141,7 @@ std::vector<named_layer> image_or_layer::layers() const {
 
 std::map<uenv::name, image_view> image_or_layer::views() const {
     if (const auto* l = std::get_if<layer>(&value_)) {
-        return image_views_of(*l, l->config.name);
+        return image_views_of(*l);
     }
     return std::get<composed_image>(value_).views();
 }
@@ -136,15 +151,6 @@ std::optional<uenv::name> image_or_layer::default_view() const {
         return l->default_view;
     }
     return std::get<composed_image>(value_).default_view();
-}
-
-std::map<uenv::name, image_view> image_views_of(const layer& l,
-                                                const uenv::name& alias) {
-    std::map<uenv::name, image_view> views;
-    for (const auto& [name, _] : l.views) {
-        views[name] = image_view{.include = {{.alias = alias, .view = name}}};
-    }
-    return views;
 }
 
 } // namespace uenv

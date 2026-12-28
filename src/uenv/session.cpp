@@ -20,6 +20,19 @@ namespace uenv {
 
 namespace {
 
+// The items of a list in one list of layers and views, before the checks.
+struct merged_items {
+    // in the order of the list
+    std::vector<named_layer> layers;
+    std::map<image_view_name, image_view> views;
+    // the default view of each item, in the order of the list
+    std::vector<image_view_name> default_views;
+    // for the user to read: each alias that the merge renamed
+    std::vector<std::string> warnings;
+    // in the order of the list
+    std::vector<session_item> session_items;
+};
+
 // the layer of an earlier item that is the same layer (the same layer
 // manifest) at the same mount point: it is mounted one time
 const named_layer* find_same(const std::vector<named_layer>& layers,
@@ -61,8 +74,8 @@ merged_items merge_one(const resolved_uenv& it) {
     return out;
 }
 
-} // namespace
-
+// The runtime merge. The errors are those of the list itself: the checks of
+// the layers and the views come after it.
 util::expected<merged_items, std::string>
 merge(std::vector<resolved_uenv> items) {
     if (items.empty()) {
@@ -142,7 +155,7 @@ merge(std::vector<resolved_uenv> items) {
 
         // the image views of the item, with the name of the item. Each
         // include names a layer of the item: the checks of an image, and
-        // image_views_of for a layer, make sure of it.
+        // image_or_layer::views() for a layer, make sure of it.
         for (auto& [name, v] : src.views()) {
             for (auto& inc : v.include) {
                 inc.alias = rename.at(inc.alias);
@@ -156,12 +169,10 @@ merge(std::vector<resolved_uenv> items) {
     return out;
 }
 
-util::expected<session, std::string> check(merged_items m,
-                                           const rule_set& rules) {
+// Sort the layers, and apply the checks. A relaxed break is a warning.
+util::expected<merged_items, std::string> check(merged_items m,
+                                                const rule_set& rules) {
     using kind_t = rule_break::kind_t;
-    if (m.layers.empty()) {
-        return util::unexpected{"no image to start"};
-    }
     sort_layers(m.layers);
 
     auto breaks = check_layers(m.layers);
@@ -181,14 +192,34 @@ util::expected<session, std::string> check(merged_items m,
         }
         return util::unexpected{fmt::format("{}; {}", b.error, b.hint)};
     }
-    return session(std::move(m));
+    return m;
 }
 
-session::session(merged_items m)
-    : layers_(std::move(m.layers)), views_(std::move(m.views)),
-      default_views_(std::move(m.default_views)),
-      warnings_(std::move(m.warnings)),
-      session_items_(std::move(m.session_items)) {
+} // namespace
+
+util::expected<session, std::string>
+make_session(std::vector<resolved_uenv> items, const rule_set& rules) {
+    auto m = merge(std::move(items));
+    if (!m) {
+        return util::unexpected{std::move(m.error())};
+    }
+    auto c = check(std::move(*m), rules);
+    if (!c) {
+        return util::unexpected{std::move(c.error())};
+    }
+    return session(std::move(c->layers), std::move(c->views),
+                   std::move(c->default_views), std::move(c->warnings),
+                   std::move(c->session_items));
+}
+
+session::session(std::vector<named_layer> layers,
+                 std::map<image_view_name, image_view> views,
+                 std::vector<image_view_name> default_views,
+                 std::vector<std::string> warnings,
+                 std::vector<session_item> session_items)
+    : layers_(std::move(layers)), views_(std::move(views)),
+      default_views_(std::move(default_views)), warnings_(std::move(warnings)),
+      session_items_(std::move(session_items)) {
 }
 
 const std::vector<named_layer>& session::layers() const {

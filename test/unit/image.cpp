@@ -192,12 +192,12 @@ TEST_CASE("image_or_layer", "[image]") {
     REQUIRE_FALSE(image.is_layer());
 }
 
-TEST_CASE("image_views_of: one image view for each layer view", "[image]") {
-    const auto views = uenv::image_views_of(make_layer(prgenv), n("gnu"));
+TEST_CASE("image_or_layer: one image view for each layer view", "[image]") {
+    const uenv::image_or_layer l = make_layer(prgenv);
+    const auto views = l.views();
     REQUIRE(views.size() == 2u);
     REQUIRE(views.at(n("prgenv")).include ==
-            std::vector<uenv::layer_view_ref>{{n("gnu"), n("prgenv")}});
+            std::vector<uenv::layer_view_ref>{{n("prgenv-gnu"), n("prgenv")}});
     REQUIRE(views.at(n("modules")).include ==
-            std::vector<uenv::layer_view_ref>{{n("gnu"), n("modules")}});
-    REQUIRE(uenv::image_views_of(make_layer(mlenv), n("ml")).empty());
+            std::vector<uenv::layer_view_ref>{{n("prgenv-gnu"), n("modules")}});
 }

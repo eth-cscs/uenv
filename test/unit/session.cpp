@@ -35,26 +35,16 @@ uenv::resolved_uenv item_of(uenv::image_or_layer x,
 
 uenv::session start(std::vector<uenv::resolved_uenv> items,
                     const uenv::rule_set& rules = {}) {
-    auto m = uenv::merge(std::move(items));
-    REQUIRE(m);
-    auto s = uenv::check(std::move(*m), rules);
+    auto s = uenv::make_session(std::move(items), rules);
     REQUIRE(s);
     return std::move(*s);
 }
 
 std::string start_error(std::vector<uenv::resolved_uenv> items,
                         const uenv::rule_set& rules = {}) {
-    auto m = uenv::merge(std::move(items));
-    REQUIRE(m);
-    auto s = uenv::check(std::move(*m), rules);
+    auto s = uenv::make_session(std::move(items), rules);
     REQUIRE_FALSE(s);
     return s.error();
-}
-
-std::string merge_error(std::vector<uenv::resolved_uenv> items) {
-    auto m = uenv::merge(std::move(items));
-    REQUIRE_FALSE(m);
-    return m.error();
 }
 
 strings view_names(const uenv::session& s) {
@@ -97,7 +87,7 @@ strings item_layers(const uenv::session& s, std::size_t i) {
 } // namespace
 
 TEST_CASE("merge: a list with no items", "[session]") {
-    REQUIRE(merge_error({}) == "no image to start");
+    REQUIRE(start_error({}) == "no image to start");
 }
 
 TEST_CASE("merge: one item keeps the names of the item", "[session]") {
@@ -187,7 +177,7 @@ TEST_CASE("merge: two images", "[session]") {
 }
 
 TEST_CASE("merge: two items with the same name need an alias", "[session]") {
-    REQUIRE(merge_error({item_of(my_env()), item_of(my_env())}) ==
+    REQUIRE(start_error({item_of(my_env()), item_of(my_env())}) ==
             "two items of the list have the name 'my-env': give one of them an "
             "alias, for example x=my-env/1.0:v1");
     // an alias gives each item a name: the layers are the same layers at the
@@ -262,14 +252,16 @@ TEST_CASE("merge: a clash of layer aliases renames the later layer",
 }
 
 TEST_CASE("merge: only a layer can move", "[session]") {
-    REQUIRE(merge_error({item_of(my_env(), std::nullopt, "/opt")}) ==
+    REQUIRE(start_error({item_of(my_env(), std::nullopt, "/opt")}) ==
             "the image my-env/1.0:v1 can not be mounted at /opt: only a layer "
             "can be mounted at a different mount point. Give the layer, with "
             "the layer marker '+', instead.");
     // an image with one layer, at the mount point that it has
     const auto t = make_image("t", {tools});
-    REQUIRE(uenv::merge({item_of(t, std::nullopt, "/user-environment/tools")}));
-    REQUIRE_FALSE(uenv::merge({item_of(t, std::nullopt, "/opt/tools")}));
+    REQUIRE(uenv::make_session(
+        {item_of(t, std::nullopt, "/user-environment/tools")}, {}));
+    REQUIRE_FALSE(
+        uenv::make_session({item_of(t, std::nullopt, "/opt/tools")}, {}));
 }
 
 TEST_CASE("check: the layers of a session are sorted", "[session]") {
@@ -294,7 +286,7 @@ TEST_CASE("check: an overlay layer alone", "[session]") {
             strings{"the layer 'pyenv' is an overlay layer: --ignore-overlay "
                     "mounts it alone at /user-environment"});
     // --force does not relax it
-    REQUIRE_FALSE(uenv::check(*uenv::merge({item}), {.force = true}));
+    REQUIRE_FALSE(uenv::make_session({item}, {.force = true}));
 }
 
 TEST_CASE("check: an overlay layer on its base", "[session]") {
@@ -304,9 +296,8 @@ TEST_CASE("check: an overlay layer on its base", "[session]") {
     REQUIRE(aliases(s.layers()) == strings{"prgenv-gnu", "pyenv"});
     REQUIRE(s.warnings().empty());
     // the base on top
-    REQUIRE_FALSE(uenv::check(
-        *uenv::merge({item_of(make_layer(pyenv)), item_of(make_layer(prgenv))}),
-        {}));
+    REQUIRE_FALSE(uenv::make_session(
+        {item_of(make_layer(pyenv)), item_of(make_layer(prgenv))}, {}));
 }
 
 TEST_CASE("check: --force moves a layer that is not relocatable", "[session]") {
@@ -321,7 +312,7 @@ TEST_CASE("check: --force moves a layer that is not relocatable", "[session]") {
             strings{"the layer 'prgenv-gnu' is not relocatable: --force mounts "
                     "it at /opt/gnu, and its views can have wrong paths"});
     // --ignore-overlay does not relax it
-    REQUIRE_FALSE(uenv::check(*uenv::merge({item}), {.ignore_overlay = true}));
+    REQUIRE_FALSE(uenv::make_session({item}, {.ignore_overlay = true}));
 }
 
 TEST_CASE("check: the same squashfs file two times in a stack is not relaxed",
@@ -359,8 +350,4 @@ TEST_CASE("check: the warnings of the merge are in the session", "[session]") {
     REQUIRE(s.warnings().size() == 2u);
     REQUIRE(s.warnings()[0].starts_with("the layer 'tools' of i2"));
     REQUIRE(s.warnings()[1].starts_with("the layer 'lone'"));
-}
-
-TEST_CASE("check: no layers", "[session]") {
-    REQUIRE_FALSE(uenv::check(uenv::merged_items{}, {}));
 }

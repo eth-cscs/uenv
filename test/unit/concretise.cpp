@@ -35,7 +35,7 @@ uenv::resolved_uenv item_of(uenv::image_or_layer x,
 }
 
 uenv::session start(std::vector<uenv::resolved_uenv> items) {
-    return uenv::check(uenv::merge(std::move(items)).value(), {}).value();
+    return uenv::make_session(std::move(items), {}).value();
 }
 
 uenv::view_request req(const char* text) {

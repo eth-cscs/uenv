@@ -109,9 +109,4 @@ class image_or_layer {
     std::variant<composed_image, layer> value_;
 };
 
-// an image view for each view of the layer l, which has the alias alias: the
-// image view includes the layer view, and has the same name
-std::map<uenv::name, image_view> image_views_of(const layer& l,
-                                                const uenv::name& alias);
-
 } // namespace uenv

@@ -49,24 +49,11 @@ struct session_item {
     std::vector<uenv::name> layers;
 };
 
-// The items of a list in one list of layers and views, with no checks. Only
-// check() makes a session from it.
-struct merged_items {
-    // in the order of the list
-    std::vector<named_layer> layers;
-    std::map<image_view_name, image_view> views;
-    // the default view of each item, in the order of the list
-    std::vector<image_view_name> default_views;
-    // for the user to read: each alias that the merge renamed
-    std::vector<std::string> warnings;
-    // in the order of the list
-    std::vector<session_item> session_items;
-};
-
 class session;
 
-// The runtime merge: put the items of the list in one list of layers and
-// views. The rules:
+// Make the session of a list of items, in two steps.
+//
+// The runtime merge puts the items in one list of layers and views:
 //
 // - The name of an item is its alias, else the name of its config. Two items
 //   with the same name are an error.
@@ -84,17 +71,12 @@ class session;
 //   the order of the list.
 // - The default views are the default view of each item, in order.
 //
-// The errors are those of the list itself. The checks of the layers and the
-// views are made by check().
-util::expected<merged_items, std::string>
-merge(std::vector<resolved_uenv> items);
-
-// Sort the layers, and apply the checks of layer_rules.h. A rule set can
-// relax a break of the rules of an overlay stack, or a move of a layer that
-// is not relocatable, which is then a warning. check stops at the first
-// error. It is the only function that makes a session.
-util::expected<session, std::string> check(merged_items m,
-                                           const rule_set& rules);
+// Then the check sorts the layers, and applies the checks of layer_rules.h.
+// The rule set can relax a break of the rules of an overlay stack, or a move
+// of a layer that is not relocatable, which is then a warning. The check stops
+// at the first error. make_session is the only function that makes a session.
+util::expected<session, std::string>
+make_session(std::vector<resolved_uenv> items, const rule_set& rules);
 
 // What uenv starts: the layers to mount, and the views that can be loaded. A
 // session is not an image: uenv never stores it.
@@ -112,9 +94,13 @@ class session {
     const std::vector<session_item>& session_items() const;
 
   private:
-    explicit session(merged_items m);
-    friend util::expected<session, std::string> check(merged_items,
-                                                      const rule_set&);
+    session(std::vector<named_layer> layers,
+            std::map<image_view_name, image_view> views,
+            std::vector<image_view_name> default_views,
+            std::vector<std::string> warnings,
+            std::vector<session_item> session_items);
+    friend util::expected<session, std::string>
+    make_session(std::vector<resolved_uenv>, const rule_set&);
 
     std::vector<named_layer> layers_;
     std::map<image_view_name, image_view> views_;
