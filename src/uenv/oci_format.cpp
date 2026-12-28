@@ -1051,8 +1051,29 @@ make_image_objects(const composed_image& img) {
 
 namespace {
 
-// The loader of one image or layer: each blob that it reads is checked, and
-// recorded in the list of blobs once.
+// The state of one call to load_object, which is its only user.
+//
+// A load walks the objects from the top: from an index to its wrapper
+// manifest, the image config and the layer manifests, and from each layer
+// manifest to its layer config and its file system image. The loader holds
+// what each step of the walk needs:
+//
+//  - read(): the only place where a blob enters the load. It reads the blob
+//    with the blob_reader, and checks it against its digest and against the
+//    size in the descriptor that refers to it.
+//  - reached(): adds a blob to the list of the blobs of the object, once.
+//  - load_layer() and load_image(): the steps of the walk, which parse each
+//    object with the readers of this file.
+//  - a cache of the layers that are loaded, by the digest of the layer
+//    manifest, so that a layer that is in an image more than once is parsed
+//    once.
+//
+// The blob_reader and the file_locator are functions because this file knows
+// the form of the objects, but not where they are. The store reads a blob from
+// blobs/sha256/<hex>, and its file system images are files in the store. A
+// registry fetches a blob over HTTP, and a file system image that is not
+// pulled has no local file. The tests read from a map in memory. Thus this
+// file needs no file system or network code.
 class loader {
   public:
     loader(const blob_reader& read, const file_locator& locate)
