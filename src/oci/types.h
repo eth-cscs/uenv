@@ -12,8 +12,10 @@
 #include <cstddef>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <oci/digest.h>
 #include <util/expected.h>
@@ -44,6 +46,30 @@ struct descriptor {
     std::map<std::string, std::string> annotations = {};
 
     friend bool operator==(const descriptor&, const descriptor&) = default;
+};
+
+// Content in memory, with its digest: for example the JSON of a manifest, an
+// index or a config. Only make() makes one, so the digest is always the sha256
+// of the bytes. A file system image is never held in memory: it is a file and
+// a descriptor.
+class blob {
+  public:
+    // a blob with a copy of content, the exact bytes of the object
+    static blob make(std::span<const std::byte> content);
+    // the same, for content that is text, for example JSON
+    static blob make(std::string_view content);
+
+    std::span<const std::byte> bytes() const;
+    const oci::digest& digest() const;
+    std::size_t size() const;
+    // the descriptor of the blob, with the media type media_type
+    descriptor descriptor_of(std::string media_type) const;
+
+  private:
+    blob(std::vector<std::byte> bytes, oci::digest digest);
+
+    std::vector<std::byte> bytes_;
+    oci::digest digest_;
 };
 
 // A registry address split into a base url and a repository path prefix.

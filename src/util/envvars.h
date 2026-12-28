@@ -32,6 +32,13 @@ enum class expand_delim { curly, view };
 
 struct patch;
 
+// Whether name is a valid name of an environment variable:
+//  strict == true  : [a-zA-Z_][a-zA-Z0-9_]*, the names that shells and
+//                    utilities use, and the only names that uenv sets
+//  strict == false : not empty, and no '=', the names that an environment
+//                    can hold
+bool validate_name(std::string_view name, bool strict = true);
+
 // The environment variable state of an environment.
 // Environment variables are stored in a hash table with the variable name as
 // the key.

@@ -37,6 +37,25 @@ TEST_CASE("parse names", "[parse]") {
     }
 }
 
+TEST_CASE("parse layer view ref", "[parse]") {
+    {
+        auto r = uenv::parse_layer_view_ref("prgenv-gnu:modules");
+        REQUIRE(r);
+        REQUIRE(r->alias.string() == "prgenv-gnu");
+        REQUIRE(r->view.string() == "modules");
+    }
+    {
+        auto r = uenv::parse_layer_view_ref("i2.tools:v1.0");
+        REQUIRE(r);
+        REQUIRE(r->alias.string() == "i2.tools");
+        REQUIRE(r->view.string() == "v1.0");
+    }
+    for (const auto& in : {"", "tools", "tools:", ":tools", "a:b:c", "a:b c",
+                           "a b:c", "a/b:c", "a:@b"}) {
+        REQUIRE_FALSE(uenv::parse_layer_view_ref(in));
+    }
+}
+
 TEST_CASE("parse path", "[parse]") {
     // paths the filesystem cannot represent are rejected: longer than PATH_MAX
     // in total, or with a component longer than NAME_MAX. either would make

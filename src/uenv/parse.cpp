@@ -151,6 +151,27 @@ util::expected<std::string, parse_error> parse_path(const std::string& in) {
     return result;
 }
 
+util::expected<layer_view_ref, parse_error>
+parse_layer_view_ref(const std::string& in) {
+    auto L = lex::lexer(in);
+    std::string alias;
+    PARSE(L, name, alias);
+    if (L != lex::tok::colon) {
+        return util::unexpected(parse_error{
+            L.string(), "expected ':' between the alias and the view",
+            L.peek()});
+    }
+    L.next();
+    std::string view;
+    PARSE(L, name, view);
+    if (auto e = util::expect_end(L, "a layer view"); !e) {
+        return util::unexpected(std::move(e.error()));
+    }
+    // each part is a name: the parses can not fail
+    return layer_view_ref{.alias = uenv::name::parse(alias).value(),
+                          .view = uenv::name::parse(view).value()};
+}
+
 util::expected<std::string, parse_error> parse_name(const std::string& in) {
     auto L = lex::lexer(in);
     auto result = parse_name(L);

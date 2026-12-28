@@ -36,10 +36,6 @@ util::expected<digest, std::string> digest_of_file(const fs::path& p) {
     return digest::sha256(*d);
 }
 
-digest digest_of_string(std::string_view s) {
-    return digest::sha256(util::sha256_string(s));
-}
-
 // upload the canonical empty config blob (idempotent).
 util::expected<void, client_error> put_empty_config(client& c) {
     return c.put_blob_bytes(empty_config_descriptor().digest,
@@ -253,7 +249,7 @@ push_squashfs(client& c, const fs::path& squashfs, const reference& ref,
     }
 
     // the canonical id is the digest of the manifest bytes we just PUT.
-    return digest_of_string(body);
+    return blob::make(body).digest();
 }
 
 util::expected<descriptor, std::string> attach(client& c,
@@ -317,7 +313,7 @@ util::expected<descriptor, std::string> attach(client& c,
     m.layers.push_back(packaged->layer);
 
     auto body = serialize_manifest(m);
-    const auto manifest_digest = digest_of_string(body);
+    const auto manifest_digest = blob::make(body).digest();
     if (auto ok = c.put_manifest(reference::digest(manifest_digest), body);
         !ok) {
         return util::unexpected{ok.error().message};

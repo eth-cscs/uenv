@@ -1,0 +1,679 @@
+// SPDX-FileCopyrightText: ETH Zürich
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <fmt/core.h>
+#include <nlohmann/json.hpp>
+
+#include <oci/types.h>
+#include <uenv/layer.h>
+#include <uenv/mount_point.h>
+#include <uenv/name.h>
+#include <uenv/oci_format.h>
+#include <uenv/parse.h>
+#include <uenv/view.h>
+#include <util/envvars.h>
+#include <util/expected.h>
+#include <util/jcs.h>
+#include <util/lex.h>
+#include <util/parse.h>
+
+namespace uenv::oci_format {
+
+using json = nlohmann::json;
+
+namespace {
+
+//
+// media types
+//
+
+// a media type of uenv: application/vnd.uenv.<type>.v<N>[+json]
+struct uenv_media_type {
+    // the parts of the type, joined by '.', for example "layer-config"
+    std::string type;
+    unsigned version;
+};
+
+std::optional<uenv_media_type> parse_uenv_media_type(std::string_view text) {
+    lex::lexer L(text);
+    // consume the token of kind k, with the spelling s if s is not empty
+    auto accept = [&L](lex::tok k, std::string_view s = {}) {
+        const auto t = L.peek();
+        if (t != k || (!s.empty() && t.spelling != s)) {
+            return false;
+        }
+        L.next();
+        return true;
+    };
+    if (!(accept(lex::tok::symbol, "application") && accept(lex::tok::slash) &&
+          accept(lex::tok::symbol, "vnd") && accept(lex::tok::dot) &&
+          accept(lex::tok::symbol, "uenv") && accept(lex::tok::dot))) {
+        return std::nullopt;
+    }
+
+    // the parts that follow, separated by '.': the last is the version, v<N>
+    std::vector<std::vector<lex::token>> parts;
+    do {
+        std::vector<lex::token> part;
+        while (L == lex::tok::symbol || L == lex::tok::integer ||
+               L == lex::tok::dash) {
+            part.push_back(L.next());
+        }
+        if (part.empty()) {
+            return std::nullopt;
+        }
+        parts.push_back(std::move(part));
+    } while (accept(lex::tok::dot));
+    if (accept(lex::tok::plus) && !accept(lex::tok::symbol, "json")) {
+        return std::nullopt;
+    }
+    if (L != lex::tok::end || parts.size() < 2u) {
+        return std::nullopt;
+    }
+
+    const auto& v = parts.back();
+    if (v.size() != 2u || v[0] != lex::tok::symbol || v[0].spelling != "v" ||
+        v[1] != lex::tok::integer) {
+        return std::nullopt;
+    }
+    auto version = util::parse_unsigned(v[1].spelling);
+    if (!version) {
+        return std::nullopt;
+    }
+    parts.pop_back();
+
+    std::string type;
+    for (const auto& part : parts) {
+        if (!type.empty()) {
+            type += '.';
+        }
+        for (const auto& t : part) {
+            type += t.spelling;
+        }
+    }
+    return uenv_media_type{.type = std::move(type), .version = *version};
+}
+
+//
+// strict reading of the fields of a JSON object
+//
+
+util::expected<json, std::string> parse_json_object(std::string_view body,
+                                                    std::string_view what) {
+    auto j = json::parse(body, nullptr, /*allow_exceptions=*/false);
+    if (j.is_discarded()) {
+        return util::unexpected{fmt::format("{}: invalid JSON", what)};
+    }
+    if (!j.is_object()) {
+        return util::unexpected{fmt::format("{}: must be a JSON object", what)};
+    }
+    return j;
+}
+
+// the field key of the object j, or nullptr if j has no such field
+const json* find_field(const json& j, const char* key) {
+    auto it = j.find(key);
+    return it == j.end() ? nullptr : &*it;
+}
+
+util::expected<std::string, std::string>
+required_string(const json& j, const char* key, std::string_view what) {
+    const auto* v = find_field(j, key);
+    if (!v) {
+        return util::unexpected{
+            fmt::format("{}: the required field '{}' is missing", what, key)};
+    }
+    if (!v->is_string()) {
+        return util::unexpected{
+            fmt::format("{}: the field '{}' must be a string", what, key)};
+    }
+    return v->get<std::string>();
+}
+
+util::expected<std::optional<std::string>, std::string>
+optional_string(const json& j, const char* key, std::string_view what) {
+    const auto* v = find_field(j, key);
+    if (!v) {
+        return std::optional<std::string>{};
+    }
+    if (!v->is_string()) {
+        return util::unexpected{
+            fmt::format("{}: the field '{}' must be a string", what, key)};
+    }
+    return std::optional<std::string>{v->get<std::string>()};
+}
+
+util::expected<bool, std::string> required_bool(const json& j, const char* key,
+                                                std::string_view what) {
+    const auto* v = find_field(j, key);
+    if (!v) {
+        return util::unexpected{
+            fmt::format("{}: the required field '{}' is missing", what, key)};
+    }
+    if (!v->is_boolean()) {
+        return util::unexpected{
+            fmt::format("{}: the field '{}' must be true or false", what, key)};
+    }
+    return v->get<bool>();
+}
+
+// text as a name: what says what the text is, for the message
+util::expected<uenv::name, std::string> to_name(const std::string& text,
+                                                std::string_view what) {
+    auto n = uenv::name::parse(text);
+    if (!n) {
+        return util::unexpected{
+            fmt::format("{} is not a name: {}", what, n.error().message())};
+    }
+    return *n;
+}
+
+util::expected<uenv::name, std::string>
+required_name(const json& j, const char* key, std::string_view what) {
+    auto s = required_string(j, key, what);
+    if (!s) {
+        return util::unexpected{std::move(s.error())};
+    }
+    return to_name(*s, fmt::format("{}: the field '{}'", what, key));
+}
+
+//
+// the fields that both configs have
+//
+
+util::expected<config, std::string> parse_shared(const json& j,
+                                                 std::string_view what) {
+    auto n = required_name(j, "name", what);
+    if (!n) {
+        return util::unexpected{std::move(n.error())};
+    }
+    auto version = required_name(j, "version", what);
+    if (!version) {
+        return util::unexpected{std::move(version.error())};
+    }
+    auto release = required_name(j, "release", what);
+    if (!release) {
+        return util::unexpected{std::move(release.error())};
+    }
+    auto description = optional_string(j, "description", what);
+    if (!description) {
+        return util::unexpected{std::move(description.error())};
+    }
+    config c{.name = std::move(*n),
+             .version = std::move(*version),
+             .release = std::move(*release),
+             .description = description->value_or("")};
+
+    const auto* meta = find_field(j, "meta");
+    if (!meta) {
+        return util::unexpected{
+            fmt::format("{}: the required field 'meta' is missing", what)};
+    }
+    if (!meta->is_object()) {
+        return util::unexpected{
+            fmt::format("{}: the field 'meta' must be an object", what)};
+    }
+    for (const auto& [key, value] : meta->items()) {
+        auto k = to_name(key, fmt::format("{}: the meta key '{}'", what, key));
+        if (!k) {
+            return util::unexpected{std::move(k.error())};
+        }
+        if (!value.is_string()) {
+            return util::unexpected{fmt::format(
+                "{}: the value of the meta key '{}' must be a string", what,
+                key)};
+        }
+        c.meta[std::move(*k)] = value.get<std::string>();
+    }
+    return c;
+}
+
+util::expected<json, std::string> shared_json(const config& c,
+                                              std::string_view what) {
+    if (!c.version || !c.release) {
+        return util::unexpected{fmt::format(
+            "the {} of {} can not be stored: a stored config has a version "
+            "and a release",
+            what, c.name)};
+    }
+    json j = json::object();
+    j["name"] = c.name.string();
+    j["version"] = c.version->string();
+    j["release"] = c.release->string();
+    if (!c.description.empty()) {
+        j["description"] = c.description;
+    }
+    json meta = json::object();
+    for (const auto& [key, value] : c.meta) {
+        meta[key.string()] = value;
+    }
+    j["meta"] = std::move(meta);
+    return j;
+}
+
+// the views field of a config, an object: f reads each view
+template <typename View, typename F>
+util::expected<std::map<uenv::name, View>, std::string>
+parse_views(const json& j, std::string_view what, F&& f) {
+    const auto* views = find_field(j, "views");
+    if (!views) {
+        return util::unexpected{
+            fmt::format("{}: the required field 'views' is missing", what)};
+    }
+    if (!views->is_object()) {
+        return util::unexpected{
+            fmt::format("{}: the field 'views' must be an object", what)};
+    }
+    std::map<uenv::name, View> out;
+    for (const auto& [key, value] : views->items()) {
+        auto n = to_name(key, fmt::format("{}: the view '{}'", what, key));
+        if (!n) {
+            return util::unexpected{std::move(n.error())};
+        }
+        const auto view_what = fmt::format("{}: the view '{}'", what, key);
+        if (!value.is_object()) {
+            return util::unexpected{
+                fmt::format("{}: must be an object", view_what)};
+        }
+        auto v = f(value, std::string_view{view_what});
+        if (!v) {
+            return util::unexpected{std::move(v.error())};
+        }
+        out.emplace(std::move(*n), std::move(*v));
+    }
+    return out;
+}
+
+// the env field of a view: an empty patch if there is none
+util::expected<envvars::patch, std::string> view_env(const json& v,
+                                                     std::string_view what) {
+    const auto* env = find_field(v, "env");
+    if (!env) {
+        return envvars::patch{};
+    }
+    auto p = env_from_json(*env);
+    if (!p) {
+        return util::unexpected{fmt::format("{}: {}", what, p.error())};
+    }
+    return std::move(*p);
+}
+
+util::expected<std::optional<uenv::name>, std::string>
+parse_default_view(const json& j, std::string_view what) {
+    auto d = optional_string(j, "default_view", what);
+    if (!d) {
+        return util::unexpected{std::move(d.error())};
+    }
+    if (!*d) {
+        return std::optional<uenv::name>{};
+    }
+    auto n = to_name(**d, fmt::format("{}: the default view", what));
+    if (!n) {
+        return util::unexpected{std::move(n.error())};
+    }
+    return std::optional<uenv::name>{std::move(*n)};
+}
+
+} // namespace
+
+//
+// media types
+//
+
+util::expected<void, std::string> check_media_type(std::string_view found,
+                                                   std::string_view expected) {
+    if (found == expected) {
+        return {};
+    }
+    const auto f = parse_uenv_media_type(found);
+    const auto e = parse_uenv_media_type(expected);
+    if (f && e && f->type == e->type) {
+        return util::unexpected{fmt::format(
+            "the object has the media type {}, version {} of "
+            "vnd.uenv.{}: this version of uenv reads only version {}{}",
+            found, f->version, f->type, e->version,
+            f->version > e->version ? ". Use a later version of uenv." : "")};
+    }
+    return util::unexpected{fmt::format(
+        "the object has the media type '{}', not '{}'", found, expected)};
+}
+
+//
+// the encoding
+//
+
+util::expected<oci::blob, std::string> encode(const json& j) {
+    auto bytes = util::jcs(j);
+    if (!bytes) {
+        return util::unexpected{std::move(bytes.error())};
+    }
+    return oci::blob::make(*bytes);
+}
+
+//
+// the environment grammar
+//
+
+json env_to_json(const envvars::patch& p) {
+    json out = json::object();
+    if (!p.prefix_paths().empty()) {
+        json list = json::object();
+        for (const auto& [name, path] : p.prefix_paths()) {
+            json updates = json::array();
+            for (const auto& u : path.updates()) {
+                updates.push_back(
+                    json{{"op", fmt::format("{}", u.op)}, {"value", u.values}});
+            }
+            list[name] = std::move(updates);
+        }
+        out["list"] = std::move(list);
+    }
+    if (!p.scalars().empty()) {
+        json scalar = json::object();
+        for (const auto& [name, s] : p.scalars()) {
+            scalar[name] = s.value ? json(*s.value) : json(nullptr);
+        }
+        out["scalar"] = std::move(scalar);
+    }
+    return out;
+}
+
+util::expected<envvars::patch, std::string> env_from_json(const json& j) {
+    if (!j.is_object()) {
+        return util::unexpected{std::string{"env: must be an object"}};
+    }
+    auto check_name =
+        [](const std::string& name) -> util::expected<void, std::string> {
+        if (!envvars::validate_name(name)) {
+            return util::unexpected{fmt::format(
+                "env: '{}' is not a valid variable name: a name has the form "
+                "[A-Za-z_][A-Za-z0-9_]*",
+                name)};
+        }
+        return {};
+    };
+
+    envvars::patch p;
+    if (const auto* scalar = find_field(j, "scalar")) {
+        if (!scalar->is_object()) {
+            return util::unexpected{
+                std::string{"env: the field 'scalar' must be an object"}};
+        }
+        for (const auto& [name, value] : scalar->items()) {
+            if (auto r = check_name(name); !r) {
+                return util::unexpected{std::move(r.error())};
+            }
+            if (value.is_null()) {
+                p.update_scalar(name, std::nullopt);
+            } else if (value.is_string()) {
+                p.update_scalar(name, value.get<std::string>());
+            } else {
+                return util::unexpected{fmt::format(
+                    "env: the value of '{}' must be a string or null", name)};
+            }
+        }
+    }
+    if (const auto* list = find_field(j, "list")) {
+        if (!list->is_object()) {
+            return util::unexpected{
+                std::string{"env: the field 'list' must be an object"}};
+        }
+        for (const auto& [name, updates] : list->items()) {
+            if (auto r = check_name(name); !r) {
+                return util::unexpected{std::move(r.error())};
+            }
+            if (!updates.is_array()) {
+                return util::unexpected{fmt::format(
+                    "env: the updates of '{}' must be a list", name)};
+            }
+            for (const auto& u : updates) {
+                if (!u.is_object()) {
+                    return util::unexpected{fmt::format(
+                        "env: an update of '{}' must be an object", name)};
+                }
+                const auto what = fmt::format("env: an update of '{}'", name);
+                auto op = required_string(u, "op", what);
+                if (!op) {
+                    return util::unexpected{std::move(op.error())};
+                }
+                envvars::update_kind kind;
+                if (*op == "set") {
+                    kind = envvars::update_kind::set;
+                } else if (*op == "prepend") {
+                    kind = envvars::update_kind::prepend;
+                } else if (*op == "append") {
+                    kind = envvars::update_kind::append;
+                } else if (*op == "unset") {
+                    kind = envvars::update_kind::unset;
+                } else {
+                    return util::unexpected{fmt::format(
+                        "{}: the operation '{}' is not one of set, prepend, "
+                        "append and unset",
+                        what, *op)};
+                }
+                const auto* value = find_field(u, "value");
+                if (!value) {
+                    return util::unexpected{fmt::format(
+                        "{}: the required field 'value' is missing", what)};
+                }
+                if (!value->is_array()) {
+                    return util::unexpected{fmt::format(
+                        "{}: the field 'value' must be a list of strings",
+                        what)};
+                }
+                std::vector<std::string> values;
+                for (const auto& x : *value) {
+                    if (!x.is_string()) {
+                        return util::unexpected{fmt::format(
+                            "{}: the field 'value' must be a list of strings",
+                            what)};
+                    }
+                    values.push_back(x.get<std::string>());
+                }
+                // update_prefix_path is true if the variable has a value
+                if (p.update_prefix_path(name, {kind, std::move(values)})) {
+                    return util::unexpected{fmt::format(
+                        "env: '{}' is both in 'list' and in 'scalar'", name)};
+                }
+            }
+        }
+    }
+    return p;
+}
+
+//
+// the configs
+//
+
+util::expected<image_config, std::string>
+image_config::make(config shared, std::map<uenv::name, image_view> views,
+                   std::optional<uenv::name> default_view) {
+    if (default_view && !views.contains(*default_view)) {
+        return util::unexpected{fmt::format(
+            "the default view '{}' of the image {} is not one of its views",
+            *default_view, shared)};
+    }
+    return image_config{.shared = std::move(shared),
+                        .views = std::move(views),
+                        .default_view = std::move(default_view)};
+}
+
+util::expected<json, std::string> to_json(const layer_config& c) {
+    auto j = shared_json(c.shared, "layer config");
+    if (!j) {
+        return j;
+    }
+    (*j)["mount"] = c.mount.string();
+    (*j)["relocatable"] = c.relocatable;
+    (*j)["overlay"] = c.overlay;
+    json views = json::object();
+    for (const auto& [name, v] : c.views) {
+        json jv = json::object();
+        if (!v.description.empty()) {
+            jv["description"] = v.description;
+        }
+        jv["env"] = env_to_json(v.env);
+        views[name.string()] = std::move(jv);
+    }
+    (*j)["views"] = std::move(views);
+    if (c.default_view) {
+        (*j)["default_view"] = c.default_view->string();
+    }
+    return j;
+}
+
+util::expected<json, std::string> to_json(const image_config& c) {
+    auto j = shared_json(c.shared, "image config");
+    if (!j) {
+        return j;
+    }
+    json views = json::object();
+    for (const auto& [name, v] : c.views) {
+        json jv = json::object();
+        if (!v.description.empty()) {
+            jv["description"] = v.description;
+        }
+        if (!v.include.empty()) {
+            json include = json::array();
+            for (const auto& r : v.include) {
+                include.push_back(format_as(r));
+            }
+            jv["include"] = std::move(include);
+        }
+        if (auto env = env_to_json(v.env); !env.empty()) {
+            jv["env"] = std::move(env);
+        }
+        views[name.string()] = std::move(jv);
+    }
+    (*j)["views"] = std::move(views);
+    if (c.default_view) {
+        (*j)["default_view"] = c.default_view->string();
+    }
+    return j;
+}
+
+util::expected<layer_config, std::string>
+parse_layer_config(std::string_view body) {
+    constexpr std::string_view what = "layer config";
+    auto j = parse_json_object(body, what);
+    if (!j) {
+        return util::unexpected{std::move(j.error())};
+    }
+    auto shared = parse_shared(*j, what);
+    if (!shared) {
+        return util::unexpected{std::move(shared.error())};
+    }
+    auto mount = required_string(*j, "mount", what);
+    if (!mount) {
+        return util::unexpected{std::move(mount.error())};
+    }
+    auto mp = mount_point::parse(*mount);
+    if (!mp) {
+        return util::unexpected{
+            fmt::format("{}: the field 'mount' is not a mount point: {}", what,
+                        mp.error().message())};
+    }
+    auto relocatable = required_bool(*j, "relocatable", what);
+    if (!relocatable) {
+        return util::unexpected{std::move(relocatable.error())};
+    }
+    auto overlay = required_bool(*j, "overlay", what);
+    if (!overlay) {
+        return util::unexpected{std::move(overlay.error())};
+    }
+    auto views = parse_views<layer_view>(
+        *j, what,
+        [](const json& v, std::string_view view_what)
+            -> util::expected<layer_view, std::string> {
+            auto description = optional_string(v, "description", view_what);
+            if (!description) {
+                return util::unexpected{std::move(description.error())};
+            }
+            auto env = view_env(v, view_what);
+            if (!env) {
+                return util::unexpected{std::move(env.error())};
+            }
+            return layer_view{.description = description->value_or(""),
+                              .env = std::move(*env)};
+        });
+    if (!views) {
+        return util::unexpected{std::move(views.error())};
+    }
+    auto default_view = parse_default_view(*j, what);
+    if (!default_view) {
+        return util::unexpected{std::move(default_view.error())};
+    }
+    return layer_config::make(std::move(*shared), std::move(*mp), *relocatable,
+                              *overlay, std::move(*views),
+                              std::move(*default_view));
+}
+
+util::expected<image_config, std::string>
+parse_image_config(std::string_view body) {
+    constexpr std::string_view what = "image config";
+    auto j = parse_json_object(body, what);
+    if (!j) {
+        return util::unexpected{std::move(j.error())};
+    }
+    auto shared = parse_shared(*j, what);
+    if (!shared) {
+        return util::unexpected{std::move(shared.error())};
+    }
+    auto views = parse_views<image_view>(
+        *j, what,
+        [](const json& v, std::string_view view_what)
+            -> util::expected<image_view, std::string> {
+            auto description = optional_string(v, "description", view_what);
+            if (!description) {
+                return util::unexpected{std::move(description.error())};
+            }
+            image_view out{.description = description->value_or("")};
+            if (const auto* include = find_field(v, "include")) {
+                if (!include->is_array()) {
+                    return util::unexpected{fmt::format(
+                        "{}: the field 'include' must be a list of strings",
+                        view_what)};
+                }
+                for (const auto& x : *include) {
+                    if (!x.is_string()) {
+                        return util::unexpected{fmt::format(
+                            "{}: the field 'include' must be a list of "
+                            "strings",
+                            view_what)};
+                    }
+                    auto r = parse_layer_view_ref(x.get<std::string>());
+                    if (!r) {
+                        return util::unexpected{fmt::format(
+                            "{}: the include '{}' is not alias:view: {}",
+                            view_what, x.get<std::string>(),
+                            r.error().message())};
+                    }
+                    out.include.push_back(std::move(*r));
+                }
+            }
+            auto env = view_env(v, view_what);
+            if (!env) {
+                return util::unexpected{std::move(env.error())};
+            }
+            out.env = std::move(*env);
+            return out;
+        });
+    if (!views) {
+        return util::unexpected{std::move(views.error())};
+    }
+    auto default_view = parse_default_view(*j, what);
+    if (!default_view) {
+        return util::unexpected{std::move(default_view.error())};
+    }
+    return image_config::make(std::move(*shared), std::move(*views),
+                              std::move(*default_view));
+}
+
+} // namespace uenv::oci_format

@@ -64,6 +64,11 @@ util::expected<std::string, parse_error> parse_name(const std::string& in);
 
 util::expected<uenv_label, parse_error> parse_uenv_label(const std::string& in);
 
+// a reference to a layer view, "alias:view", as an image view includes it: the
+// whole input
+util::expected<layer_view_ref, parse_error>
+parse_layer_view_ref(const std::string& in);
+
 util::expected<uenv_description, parse_error>
 parse_uenv_description(const std::string& in);
 
