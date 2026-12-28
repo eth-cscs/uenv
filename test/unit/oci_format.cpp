@@ -14,6 +14,7 @@
 
 #include <oci/digest.h>
 #include <oci/types.h>
+#include <uenv/image.h>
 #include <uenv/layer.h>
 #include <uenv/oci_format.h>
 #include <uenv/view.h>
@@ -457,6 +458,129 @@ TEST_CASE("oci_format: an index is read strictly", "[oci_format]") {
                 j["manifests"][1]["annotations"]["other"] = "x";
                 j["annotations"] = {{"other", "x"}};
             }).empty());
+}
+
+//
+// the objects of a layer or an image, and the tags
+//
+
+namespace {
+
+// a layer of the example, with its file system image and its layer manifest
+uenv::layer stored_layer(const uenv::layer_config& cfg,
+                         const oci::digest& squashfs, std::uint64_t size) {
+    const uenv::storage store{.size = size, .digest = squashfs};
+    const auto objects = of::make_layer_objects(cfg, store).value();
+    return uenv::layer::make(cfg, store, of::layer_descriptor(objects.manifest))
+        .value();
+}
+
+uenv::composed_image my_env_image() {
+    const auto c = my_env_config();
+    return uenv::make_composed_image(
+               std::nullopt, c.shared,
+               {{n("prgenv-gnu"), mp("/user-environment"),
+                 stored_layer(prgenv_gnu_config(), squashfs_a, 1048576)},
+                {n("tools"), mp("/user-environment/tools"),
+                 stored_layer(tools_config(), squashfs_b, 65536)}},
+               c.views, c.default_view)
+        .value();
+}
+
+} // namespace
+
+TEST_CASE("oci_format: the objects of a layer", "[oci_format]") {
+    const auto o = of::make_layer_objects(
+        prgenv_gnu_config(), {.size = 1048576, .digest = squashfs_a});
+    REQUIRE(o);
+    REQUIRE(o->config.digest() == encoded(prgenv_gnu_config()).digest());
+    REQUIRE(o->manifest.digest() == prgenv_gnu_manifest().digest());
+
+    // a squashfs file that a user starts directly has no digest
+    REQUIRE_FALSE(of::make_layer_objects(prgenv_gnu_config(), {.size = 1}));
+    // a stored config has a version and a release
+    auto c = prgenv_gnu_config();
+    c.shared.version = std::nullopt;
+    REQUIRE_FALSE(
+        of::make_layer_objects(c, {.size = 1048576, .digest = squashfs_a}));
+}
+
+TEST_CASE("oci_format: the objects of an image", "[oci_format]") {
+    const auto o = of::make_image_objects(my_env_image());
+    REQUIRE(o);
+    REQUIRE(o->config.digest() == encoded(my_env_config()).digest());
+    REQUIRE(o->wrapper.digest() == my_env_wrapper().digest());
+    REQUIRE(o->index.digest() == sha256("54c4c27e707bff53e096fcc5b93b780e"
+                                        "2be5680ca0f93c6229adf6035dfe5a0b"));
+
+    // the index has the alias and the mount point of each layer in the image,
+    // not the name and the build mount point of the layer
+    {
+        // the layers at their build mount points
+        const auto img = make_image("img", {prgenv, tools}).layers();
+        auto moved =
+            uenv::make_composed_image(
+                std::nullopt, my_env_config().shared,
+                {img[0], {n("my-tools"), mp("/opt/tools"), img[1].layer}}, {},
+                std::nullopt)
+                .value();
+        auto e = of::parse_image_index(
+            text_of(of::make_image_objects(moved).value().index));
+        REQUIRE(e);
+        REQUIRE(e->layers[0].alias == n("my-tools"));
+        REQUIRE(e->layers[0].mount == mp("/opt/tools"));
+        REQUIRE(e->layers[1].alias == n("prgenv-gnu"));
+        REQUIRE(e->layers[1].mount == mp("/user-environment"));
+    }
+    // a layer without a layer manifest: a squashfs file
+    auto file = prgenv;
+    file.digest = std::nullopt;
+    auto r = of::make_image_objects(make_image("img", {file}));
+    REQUIRE_FALSE(r);
+    REQUIRE(r.error() == "the image img/1.0:v1 has no objects: its layer "
+                         "'prgenv-gnu' has no layer manifest");
+    // the same layer, with a layer manifest
+    REQUIRE(of::make_image_objects(make_image("img", {prgenv})));
+}
+
+TEST_CASE("oci_format: id_of", "[oci_format]") {
+    REQUIRE(of::id_of(prgenv_gnu_manifest().digest()).string() ==
+            "e3fa87c61fe9f5cf");
+}
+
+TEST_CASE("oci_format: make_tag", "[oci_format]") {
+    const auto d = prgenv_gnu_manifest().digest();
+    {
+        auto t = of::make_tag(prgenv_gnu_config().shared, d);
+        REQUIRE(t);
+        REQUIRE(t->string() == "25.6-v1-e3fa87c61fe9f5cf");
+    }
+    // the readable part is shortened to make a tag of 128 characters
+    {
+        auto c = prgenv_gnu_config().shared;
+        c.version = n(std::string(200, 'x').c_str());
+        auto t = of::make_tag(c, d);
+        REQUIRE(t);
+        REQUIRE(t->string().size() == 128u);
+        REQUIRE(t->string() == std::string(111, 'x') + "-e3fa87c61fe9f5cf");
+    }
+    {
+        auto c = prgenv_gnu_config().shared;
+        c.version = n(std::string(108, 'x').c_str());
+        REQUIRE(of::make_tag(c, d)->string().size() == 128u);
+        c.version = n(std::string(107, 'x').c_str());
+        REQUIRE(of::make_tag(c, d)->string() ==
+                std::string(107, 'x') + "-v1-e3fa87c61fe9f5cf");
+    }
+    // a tag needs a version and a release
+    {
+        auto c = prgenv_gnu_config().shared;
+        c.release = std::nullopt;
+        auto t = of::make_tag(c, d);
+        REQUIRE_FALSE(t);
+        REQUIRE(t.error() ==
+                "prgenv-gnu has no tag: a tag needs a version and a release");
+    }
 }
 
 //
