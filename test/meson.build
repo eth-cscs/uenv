@@ -152,6 +152,7 @@ unit_src = [
         'unit/squashfs_layer.cpp',
         'unit/subprocess.cpp',
         'unit/tasks_per_node.cpp',
+        'unit/uenv_list.cpp',
         'unit/v1_meta.cpp',
         'unit/telemetry.cpp',
         'unit/unique_fd.cpp',

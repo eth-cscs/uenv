@@ -164,6 +164,7 @@ lib_uenv_src = [
         'src/uenv/store.cpp',
         'src/uenv/telemetry.cpp',
         'src/uenv/uenv.cpp',
+        'src/uenv/uenv_list.cpp',
         'src/uenv/v1_meta.cpp',
         'src/uenv/view.cpp',
         'src/util/archive.cpp',

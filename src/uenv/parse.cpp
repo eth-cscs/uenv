@@ -514,6 +514,52 @@ parse_env_view_description(const std::string& arg) {
     return views;
 }
 
+util::expected<std::vector<uenv_list_entry>, parse_error>
+parse_uenv_list_entries(const std::string& arg) {
+    const std::string sanitised = util::strip(arg);
+    auto L = lex::lexer(sanitised);
+    std::vector<uenv_list_entry> entries;
+
+    while (true) {
+        uenv_list_entry entry;
+        // [alias=]: a name followed by '='. Else the name is the start of a
+        // label, and the lexer goes back to it.
+        if (is_name_start_tok(L.current_kind())) {
+            const auto start = L.peek().loc;
+            auto alias = parse_name(L);
+            if (alias && L.current_kind() == lex::tok::equals) {
+                L.next();
+                entry.alias = *alias;
+            } else {
+                L.seek(start);
+            }
+        }
+        // [+]: the layer marker
+        if (L.current_kind() == lex::tok::plus) {
+            L.next();
+            entry.layer = true;
+        }
+        PARSE(L, uenv_description, entry.what);
+        entries.push_back(std::move(entry));
+
+        if (L.peek() != lex::tok::comma) {
+            break;
+        }
+        // eat the comma
+        L.next();
+
+        // handle trailing comma elegantly
+        if (L.peek() == lex::tok::end) {
+            break;
+        }
+    }
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    return entries;
+}
+
 // parse a comma-separated list of uenv descriptions
 util::expected<std::vector<uenv_description>, parse_error>
 parse_uenv_args(const std::string& arg) {

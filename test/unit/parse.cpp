@@ -308,6 +308,61 @@ TEST_CASE("parse env_view list", "[parse]") {
     }
 }
 
+TEST_CASE("parse the entries of a uenv list", "[parse]") {
+    {
+        auto r = uenv::parse_uenv_list_entries("prgenv-gnu/24.11:v1");
+        REQUIRE(r);
+        REQUIRE(r->size() == 1u);
+        const auto& e = r->front();
+        REQUIRE_FALSE(e.alias);
+        REQUIRE_FALSE(e.layer);
+        REQUIRE(e.what.label()->name == "prgenv-gnu");
+        REQUIRE(e.what.label()->tag == "v1");
+        REQUIRE_FALSE(e.what.mount());
+    }
+    {
+        auto r = uenv::parse_uenv_list_entries(
+            "gnu=prgenv-gnu/24.11:v1,tools=+tools/1.0:/user-environment/tools,"
+            "+netcdf");
+        REQUIRE(r);
+        REQUIRE(r->size() == 3u);
+        REQUIRE((*r)[0].alias == "gnu");
+        REQUIRE_FALSE((*r)[0].layer);
+        REQUIRE((*r)[0].what.label()->name == "prgenv-gnu");
+        REQUIRE((*r)[1].alias == "tools");
+        REQUIRE((*r)[1].layer);
+        REQUIRE((*r)[1].what.label()->name == "tools");
+        REQUIRE((*r)[1].what.label()->version == "1.0");
+        REQUIRE((*r)[1].what.mount() == "/user-environment/tools");
+        REQUIRE_FALSE((*r)[2].alias);
+        REQUIRE((*r)[2].layer);
+        REQUIRE((*r)[2].what.label()->name == "netcdf");
+    }
+    {
+        // files, and a comma at the end
+        auto r = uenv::parse_uenv_list_entries(
+            "./store.squashfs:/user-environment,app=/images/app.squashfs,");
+        REQUIRE(r);
+        REQUIRE(r->size() == 2u);
+        REQUIRE((*r)[0].what.filename() == "./store.squashfs");
+        REQUIRE((*r)[0].what.mount() == "/user-environment");
+        REQUIRE((*r)[1].alias == "app");
+        REQUIRE((*r)[1].what.filename() == "/images/app.squashfs");
+    }
+    // a name that is not followed by '=' is a label
+    {
+        auto r = uenv::parse_uenv_list_entries("gnu");
+        REQUIRE(r);
+        REQUIRE_FALSE(r->front().alias);
+        REQUIRE(r->front().what.label()->name == "gnu");
+    }
+    for (const auto* in :
+         {"", "gnu=", "+", "a,,b", "a b", "gnu=gnu=x", "++a"}) {
+        CAPTURE(in);
+        REQUIRE_FALSE(uenv::parse_uenv_list_entries(in));
+    }
+}
+
 TEST_CASE("parse uenv list", "[parse]") {
     {
         auto in = "prgenv-gnu/24.7:rc1:/user-environment";

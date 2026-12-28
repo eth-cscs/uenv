@@ -35,6 +35,19 @@ parse_env_view_description(const std::string& arg);
 util::expected<std::vector<uenv_description>, parse_error>
 parse_uenv_args(const std::string& arg);
 
+// One uenv of the list of uenv run, uenv start and srun --uenv, as it is
+// written: [alias=][+](label|path)[:mount]. The '+' is the layer marker.
+struct uenv_list_entry {
+    std::optional<std::string> alias;
+    bool layer = false;
+    uenv_description what;
+};
+
+// The list of uenv run, uenv start and srun --uenv: entries separated by
+// commas. A comma at the end is ignored, as by parse_uenv_args.
+util::expected<std::vector<uenv_list_entry>, parse_error>
+parse_uenv_list_entries(const std::string& arg);
+
 // parse the value of --sqfs or UENV_MOUNT_LIST: a comma-separated list of at
 // least one <sqfs>:<mount> item (an empty string is an error). Paths are
 // returned as written.
