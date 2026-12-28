@@ -5,8 +5,9 @@
 
 // The objects that uenv stores and pushes, as OCI objects: the media types,
 // the encoding, the configs of a layer and of an image, the layer manifest, the
-// wrapper manifest and the index. The OCI types themselves (descriptor,
-// manifest, index, blob) are in src/oci.
+// wrapper manifest and the index, the objects of a layer or an image, and their
+// tags. The OCI types themselves (descriptor, manifest, index, blob, tag) are
+// in src/oci.
 
 #include <cstdint>
 #include <map>
@@ -18,13 +19,16 @@
 #include <nlohmann/json.hpp>
 
 #include <oci/manifest.h>
+#include <oci/tag.h>
 #include <oci/types.h>
+#include <uenv/image.h>
 #include <uenv/layer.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
 #include <uenv/view.h>
 #include <util/envvars.h>
 #include <util/expected.h>
+#include <util/sha.h>
 
 namespace uenv::oci_format {
 
@@ -185,5 +189,51 @@ util::expected<wrapper_manifest, std::string>
 parse_wrapper_manifest(std::string_view body);
 util::expected<image_entries, std::string>
 parse_image_index(std::string_view body);
+
+//
+// the objects of a layer or an image
+//
+
+// The objects that uenv stores for a layer: its layer config and its layer
+// manifest. The descriptor of the manifest, layer_descriptor(manifest), is the
+// identity of the layer.
+struct layer_objects {
+    oci::blob config;
+    oci::blob manifest;
+};
+
+// The objects of the layer with the layer config cfg and the file system image
+// store. The file system image must have a digest: a squashfs file that a user
+// starts directly is not hashed, and has no objects.
+util::expected<layer_objects, std::string>
+make_layer_objects(const layer_config& cfg, const storage& store);
+
+// The objects that uenv stores for an image: its image config, its wrapper
+// manifest and its index. The digest of the index is the identity of the
+// image.
+struct image_objects {
+    oci::blob config;
+    oci::blob wrapper;
+    oci::blob index;
+};
+
+// The objects of an image. Each layer of the image must have a layer manifest.
+util::expected<image_objects, std::string>
+make_image_objects(const composed_image& img);
+
+//
+// tags
+//
+
+// The id of an image or a layer: the first 16 hex characters of the digest of
+// its index or its layer manifest.
+util::uenv_id id_of(const oci::digest& d);
+
+// The tag of an image or a layer with the shared config c and the digest d:
+// "<version>-<release>-<id>". The readable part is shortened, so that the tag
+// has at most 128 characters. A version and a release are names, so the tag
+// needs no other change to be a valid OCI tag.
+util::expected<oci::tag, std::string> make_tag(const config& c,
+                                               const oci::digest& d);
 
 } // namespace uenv::oci_format

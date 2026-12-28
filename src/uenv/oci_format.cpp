@@ -963,4 +963,104 @@ parse_image_index(std::string_view body) {
                          .layers = std::move(layers)};
 }
 
+//
+// the objects of a layer or an image
+//
+
+util::expected<layer_objects, std::string>
+make_layer_objects(const layer_config& cfg, const storage& store) {
+    if (!store.digest) {
+        return util::unexpected{fmt::format(
+            "the layer {} has no objects: its file system image has no digest",
+            cfg.shared)};
+    }
+    auto j = to_json(cfg);
+    if (!j) {
+        return util::unexpected{std::move(j.error())};
+    }
+    auto config = encode(*j);
+    if (!config) {
+        return util::unexpected{std::move(config.error())};
+    }
+    auto manifest =
+        encode(make_layer_manifest(*config, *store.digest, store.size));
+    if (!manifest) {
+        return util::unexpected{std::move(manifest.error())};
+    }
+    return layer_objects{.config = std::move(*config),
+                         .manifest = std::move(*manifest)};
+}
+
+util::expected<image_objects, std::string>
+make_image_objects(const composed_image& img) {
+    std::vector<index_entry> entries;
+    for (const auto& l : img.layers()) {
+        if (!l.layer.manifest) {
+            return util::unexpected{fmt::format(
+                "the image {} has no objects: its layer '{}' has no layer "
+                "manifest",
+                img.config(), l.alias)};
+        }
+        entries.push_back(index_entry{
+            .manifest = *l.layer.manifest, .alias = l.alias, .mount = l.mount});
+    }
+    // the views of a composed_image are checked: the image config is valid
+    auto j = to_json(image_config{.shared = img.config(),
+                                  .views = img.views(),
+                                  .default_view = img.default_view()});
+    if (!j) {
+        return util::unexpected{std::move(j.error())};
+    }
+    auto config = encode(*j);
+    if (!config) {
+        return util::unexpected{std::move(config.error())};
+    }
+    auto wrapper = encode(make_wrapper_manifest(*config));
+    if (!wrapper) {
+        return util::unexpected{std::move(wrapper.error())};
+    }
+    auto index = make_index(wrapper_descriptor(*wrapper), std::move(entries));
+    if (!index) {
+        return util::unexpected{std::move(index.error())};
+    }
+    auto index_blob = encode(*index);
+    if (!index_blob) {
+        return util::unexpected{std::move(index_blob.error())};
+    }
+    return image_objects{.config = std::move(*config),
+                         .wrapper = std::move(*wrapper),
+                         .index = std::move(*index_blob)};
+}
+
+//
+// tags
+//
+
+util::uenv_id id_of(const oci::digest& d) {
+    // the hex of a digest is lowercase hex, longer than 16 characters
+    return util::uenv_id::parse(std::string_view{d.hex()}.substr(0, 16))
+        .value();
+}
+
+util::expected<oci::tag, std::string> make_tag(const config& c,
+                                               const oci::digest& d) {
+    if (!c.version || !c.release) {
+        return util::unexpected{fmt::format(
+            "{} has no tag: a tag needs a version and a release", c)};
+    }
+    // the tag is "<readable>-<id>": 1 + 16 characters after the readable part
+    constexpr std::size_t max_readable = 128 - 1 - 16;
+    auto readable = fmt::format("{}-{}", *c.version, *c.release);
+    if (readable.size() > max_readable) {
+        readable.resize(max_readable);
+    }
+    const auto text = fmt::format("{}-{}", readable, id_of(d).string());
+    auto t = oci::tag::parse(text);
+    if (!t) {
+        return util::unexpected{fmt::format("'{}' is not a valid tag: {}", text,
+                                            t.error().message())};
+    }
+    return *t;
+}
+
 } // namespace uenv::oci_format
