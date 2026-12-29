@@ -68,7 +68,10 @@ layer_from_squashfs(const fs::path& sqfs, std::optional<mount_point> mount) {
             fmt::format("the uenv image {} {}", sqfs.string(), r.error())};
     }
     // the layer config: from meta/env.json, else a layer with no views at the
-    // mount point that the user gives
+    // mount point that the user gives. A squashfs file can only describe
+    // itself with a meta/env.json in the v1 format, also a file that a build
+    // tool makes today: the layer config of a stored layer is a blob outside
+    // its squashfs file.
     auto cfg = [&]() -> util::expected<layer_config, std::string> {
         const auto info = find_meta_path(sqfs);
         if (info.env) {
