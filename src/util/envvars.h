@@ -185,6 +185,29 @@ struct patch {
     std::unordered_map<std::string, prefix_path> prefix_paths_;
 };
 
+// The messages of apply_patches, for the user. None of them stops the caller.
+struct apply_report {
+    // a name that is not set, or that is not a valid name: one for each name
+    std::vector<std::string> warnings;
+    // a ${@ with no closing @}
+    std::vector<std::string> errors;
+};
+
+// Apply each patch to env, in order, one at a time. In each value that a patch
+// sets or adds, ${@NAME@} is the value of NAME in env as it was before the
+// patch: a patch sees the variables of the earlier patches, not its own.
+//
+// - ${@NAME@} with a name that is not a valid name stays in the value as it
+//   is, with a warning.
+// - ${@NAME@} with a name that is not set is replaced with an empty string,
+//   with a warning.
+// - ${@ with no closing @} is an error: the text from ${@ to the end of the
+//   value is dropped.
+//
+// state::apply_patch expands the whole value after the patch, with the
+// environment as it changes, and drops a name that is not valid.
+apply_report apply_patches(state& env, const std::vector<patch>& patches);
+
 // removes duplicate entries from a prefix path.
 // prefix paths are searched in order, e.g. each path in PATH is searched in
 // turn when looking for an executable, and the first match is used.

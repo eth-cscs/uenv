@@ -334,6 +334,56 @@ struct parser {
     }
 };
 
+// The names that apply_patches has warned about: one warning for each name.
+struct view_expansion {
+    apply_report report;
+    std::set<std::string, std::less<>> invalid;
+    std::set<std::string, std::less<>> unset;
+};
+
+// expand ${@NAME@} in in, with the values of before, by the rules of
+// apply_patches
+std::string expand_view(std::string_view in, const state& before,
+                        view_expansion& x) {
+    std::string result;
+    result.reserve(in.size());
+    auto P = parser{in, expand_delim::view};
+    while (P) {
+        auto s = P.to_delim();
+        result.append(s.begin(), s.end());
+        if (!P) {
+            break;
+        }
+        const auto start = P.current;
+        auto name = P.parse_name();
+        if (!name) {
+            x.report.errors.push_back(fmt::format(
+                "the value '{}' has '${{@' with no closing '@}}': the text "
+                "from '${{@' to the end is dropped",
+                in));
+            break;
+        }
+        if (!validate_name(*name, true)) {
+            // keep the text, so that the user can find it in the environment
+            result.append(start, P.current);
+            if (x.invalid.emplace(*name).second) {
+                x.report.warnings.push_back(fmt::format(
+                    "'{}' in '${{@{}@}}' is not a valid variable name: the "
+                    "text is kept as it is",
+                    *name, *name));
+            }
+        } else if (auto value = before.get(*name)) {
+            result += *value;
+        } else if (x.unset.emplace(*name).second) {
+            x.report.warnings.push_back(fmt::format(
+                "the variable {} is not set: it is replaced with an empty "
+                "string",
+                *name));
+        }
+    }
+    return result;
+}
+
 std::string expand(std::string_view in, expand_delim mode, const state& vars) {
     std::string result;
     result.reserve(in.size());
@@ -372,6 +422,36 @@ std::string expand(std::string_view in, expand_delim mode, const state& vars) {
 }
 
 } // namespace impl
+
+apply_report apply_patches(state& env, const std::vector<patch>& patches) {
+    impl::view_expansion x;
+    for (const auto& p : patches) {
+        const state before = env;
+        for (const auto& [name, s] : p.scalars()) {
+            if (s.value) {
+                env.set(name, impl::expand_view(*s.value, before, x));
+            } else {
+                env.unset(name);
+            }
+        }
+        for (const auto& [name, path] : p.prefix_paths()) {
+            // expand the values that the patch adds, not the current value
+            prefix_path expanded{name};
+            for (auto u : path.updates()) {
+                for (auto& v : u.values) {
+                    v = impl::expand_view(v, before, x);
+                }
+                expanded.update(std::move(u));
+            }
+            if (auto value = expanded.get(env.get(name).value_or(""))) {
+                env.set(name, *value);
+            } else {
+                env.unset(name);
+            }
+        }
+    }
+    return std::move(x.report);
+}
 
 //
 // scalar implementation
