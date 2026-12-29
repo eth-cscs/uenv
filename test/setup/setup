@@ -16,3 +16,4 @@ setup_repos $install_path
 
 cp -R $DIR/../data/env-files $install_path/
 cp -R $DIR/../data/config-files $install_path/
+cp -R $DIR/../data/v1-repos $install_path/

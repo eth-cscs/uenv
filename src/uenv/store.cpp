@@ -8,6 +8,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <fmt/core.h>
@@ -172,7 +174,26 @@ util::expected<store, std::string> store::create(const fs::path& root) {
     case repo_layout::none:
         break;
     }
+    return make_v2(root);
+}
 
+util::expected<store, std::string>
+store::create_beside_v1(const fs::path& root) {
+    switch (inspect_repo(root)) {
+    case repo_layout::v2:
+        return open(root, util::sqlite::open_mode::readwrite);
+    case repo_layout::none:
+        return unexpected{
+            fmt::format("there is no repository at {}", root.string())};
+    case repo_layout::invalid:
+        return unexpected{fmt::format("{} is not a repository", root.string())};
+    case repo_layout::v1_only:
+        break;
+    }
+    return make_v2(root);
+}
+
+util::expected<store, std::string> store::make_v2(const fs::path& root) {
     // Each step can be made again, and the database is made last: it marks the
     // v2 part as complete. Thus a create that stops is completed by the next
     // one, and two creates at the same time make one repository.
@@ -300,6 +321,105 @@ store::put_file(const fs::path& src,
         fs::remove(part, ec);
         return unexpected{fmt::format("unable to move {} into the store: {}",
                                       src.string(), ec.message())};
+    }
+    return storage{.size = size, .digest = d, .file = path};
+}
+
+std::optional<storage> store::find_link(const fs::path& src) {
+    struct stat st{};
+    // a file with one name is not a blob
+    if (::stat(src.c_str(), &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_nlink < 2) {
+        return std::nullopt;
+    }
+    if (!links_) {
+        // the blobs with more than one name, by their inode: made one time
+        // for each store, and kept up to date by link_file
+        links_.emplace();
+        std::error_code ec;
+        for (const auto& e :
+             fs::directory_iterator(root_ / "v2" / "blobs" / "sha256", ec)) {
+            struct stat b{};
+            if (::stat(e.path().c_str(), &b) != 0 || !S_ISREG(b.st_mode) ||
+                b.st_nlink < 2) {
+                continue;
+            }
+            if (auto d = oci::digest::parse("sha256:" +
+                                            e.path().filename().string())) {
+                links_->emplace(inode{b.st_dev, b.st_ino}, *d);
+            }
+        }
+    }
+    const auto it = links_->find(inode{st.st_dev, st.st_ino});
+    if (it == links_->end()) {
+        return std::nullopt;
+    }
+    // another process can change the store: the blob must still be src
+    const auto path = blob_path(it->second);
+    struct stat b{};
+    if (::stat(path.c_str(), &b) != 0 || b.st_dev != st.st_dev ||
+        b.st_ino != st.st_ino) {
+        links_->erase(it);
+        return std::nullopt;
+    }
+    return storage{.size = static_cast<std::uint64_t>(st.st_size),
+                   .digest = it->second,
+                   .file = path};
+}
+
+util::expected<storage, std::string>
+store::link_file(const fs::path& src,
+                 std::function<void(std::uint64_t)> progress) {
+    if (auto r = check_writable(); !r) {
+        return unexpected{std::move(r.error())};
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(src, ec)) {
+        return unexpected{
+            fmt::format("{} is not a regular file", src.string())};
+    }
+    // the link is made before the hash, so that the bytes that are hashed are
+    // the bytes of the blob
+    const auto part =
+        root_ / "v2" / "tmp" / fmt::format("link.{}.part", process_hash());
+    fs::remove(part, ec);
+    fs::create_hard_link(src, part, ec);
+    if (ec) {
+        return unexpected{fmt::format("unable to link {} into the store: {}",
+                                      src.string(), ec.message())};
+    }
+    auto fail = [&](std::string message) {
+        fs::remove(part, ec);
+        return unexpected{std::move(message)};
+    };
+    auto sha = util::sha256_file(part, std::move(progress));
+    if (!sha) {
+        return fail(std::move(sha.error()));
+    }
+    const auto d = oci::digest::sha256(*sha);
+    const auto size = fs::file_size(part, ec);
+    if (ec) {
+        return fail(
+            fmt::format("unable to read {}: {}", part.string(), ec.message()));
+    }
+    // the modification time of a blob that is not recorded yet is now, so that
+    // the maintenance does not delete it before it is recorded. The file is
+    // also src, which gets the same time.
+    util::touch(part);
+    const auto path = blob_path(d);
+    // As with put_file, the link replaces a blob that is in the store. When
+    // the blob is already src, the rename does nothing, and part stays.
+    fs::rename(part, path, ec);
+    if (ec) {
+        return fail(fmt::format("unable to move {} into the store: {}",
+                                src.string(), ec.message()));
+    }
+    fs::remove(part, ec);
+    if (links_) {
+        struct stat st{};
+        if (::stat(path.c_str(), &st) == 0) {
+            links_->insert_or_assign(inode{st.st_dev, st.st_ino}, d);
+        }
     }
     return storage{.size = size, .digest = d, .file = path};
 }

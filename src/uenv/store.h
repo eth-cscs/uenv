@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <oci/digest.h>
@@ -102,6 +104,11 @@ class store {
     static util::expected<store, std::string>
     create(const std::filesystem::path& root);
 
+    // Make the v2 part of a repository that has only a v1 part, or open the
+    // v2 part if it has one. Only the update of a repository to v2 uses it.
+    static util::expected<store, std::string>
+    create_beside_v1(const std::filesystem::path& root);
+
     // the root of the repository: the parent of v2/
     const std::filesystem::path& root() const;
     bool has_blob(const oci::digest& d) const;
@@ -120,6 +127,20 @@ class store {
     util::expected<storage, std::string>
     put_file(const std::filesystem::path& src,
              std::function<void(std::uint64_t)> progress = {});
+
+    // Store the file src as a hard link, with no copy: src and the blob are
+    // then the same file, which uses its space until both are deleted. Gives
+    // the file system image, as put_file does, and src is read once to hash
+    // it. A blob with the digest that is in the store is replaced by the link.
+    // It is an error if src is on a different file system.
+    util::expected<storage, std::string>
+    link_file(const std::filesystem::path& src,
+              std::function<void(std::uint64_t)> progress = {});
+
+    // The file system image whose blob is the file src, if link_file stored
+    // it before, also in a different process. src is not read: the blob is
+    // found by its inode.
+    std::optional<storage> find_link(const std::filesystem::path& src);
 
     // The bytes of a blob of at most max_read_size bytes, checked against its
     // digest.
@@ -178,6 +199,10 @@ class store {
   private:
     store(std::filesystem::path root, record_db db, bool writable);
 
+    // make the v2 part at root
+    static util::expected<store, std::string>
+    make_v2(const std::filesystem::path& root);
+
     // the path of the blob with the digest d, also if it is not in the store
     std::filesystem::path blob_path(const oci::digest& d) const;
 
@@ -194,6 +219,10 @@ class store {
     std::filesystem::path root_;
     record_db db_;
     bool writable_;
+    // the blobs that have more than one name, by their inode: find_link makes
+    // it when it is first called
+    using inode = std::pair<std::uint64_t, std::uint64_t>;
+    std::optional<std::map<inode, oci::digest>> links_;
 };
 
 } // namespace uenv

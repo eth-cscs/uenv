@@ -34,4 +34,9 @@ struct meta {
 // typically $mount/meta/env.json
 util::expected<meta, std::string> load_meta(const std::filesystem::path&);
 
+// The meta data inside the squashfs file sqfs: its meta/env.json, unpacked to
+// a temporary directory. A directory meta next to the file is not read.
+util::expected<meta, std::string>
+read_squashfs_meta(const std::filesystem::path& sqfs);
+
 } // namespace uenv::v1

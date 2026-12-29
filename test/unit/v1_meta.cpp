@@ -76,3 +76,35 @@ TEST_CASE("v1_meta: a field that is not valid", "[v1_meta]") {
               m.default_view = "spack";
           }).starts_with("meta/env.json: "));
 }
+
+TEST_CASE("v1_meta: the label of the v1 database", "[v1_meta]") {
+    using uenv::v1::v1_label;
+    // the name of the database replaces the name of env.json, and the tag is
+    // the release
+    auto c = uenv::v1::make_layer_config(
+        app_meta(),
+        v1_label{.name = "prgenv", .version = "24.11", .tag = "v2"});
+    REQUIRE(c);
+    REQUIRE(c->label == uenv::label_config{.name = n("prgenv"),
+                                           .version = n("24.11"),
+                                           .release = n("v2")});
+    REQUIRE(c->mount == mp("/user-environment"));
+    REQUIRE(c->views.size() == 2u);
+
+    auto error = [](v1_label l) {
+        auto c = uenv::v1::make_layer_config(app_meta(), l);
+        REQUIRE_FALSE(c);
+        return c.error();
+    };
+    CHECK(error({.name = "my env", .version = "1", .tag = "v1"})
+              .starts_with("the v1 database: the name "));
+    CHECK(error({.name = "env", .version = "1 0", .tag = "v1"})
+              .starts_with("the v1 database: the version "));
+    CHECK(error({.name = "env", .version = "1", .tag = "v 1"})
+              .starts_with("the v1 database: the tag "));
+    // a field of env.json is still checked
+    auto m = app_meta();
+    m.mount = "relative";
+    REQUIRE_FALSE(uenv::v1::make_layer_config(
+        m, v1_label{.name = "env", .version = "1", .tag = "v1"}));
+}

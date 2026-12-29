@@ -219,6 +219,117 @@ TEST_CASE("store: put_file", "[store]") {
     REQUIRE(files_in(dir / "repo" / "v2" / "tmp").empty());
 }
 
+TEST_CASE("store: link_file and find_link", "[store]") {
+    const auto dir = util::make_temp_dir().value();
+    const std::string content(3u << 20, 'l');
+    write(dir / "image.squashfs", content);
+    const auto d = oci::digest::sha256(util::sha256_string(content));
+    const auto tmp = dir / "repo" / "v2" / "tmp";
+    auto same_file = [](const fs::path& a, const fs::path& b) {
+        return fs::equivalent(a, b);
+    };
+    {
+        auto s = store::create(dir / "repo").value();
+        // a file that was not linked is not found, and is not read
+        REQUIRE_FALSE(s.find_link(dir / "image.squashfs"));
+
+        // an old file: the blob is made new, so that the maintenance keeps
+        // it until it is recorded
+        const auto old =
+            fs::file_time_type::clock::now() - std::chrono::hours(48);
+        fs::last_write_time(dir / "image.squashfs", old);
+        std::uint64_t last = 0;
+        auto st = s.link_file(dir / "image.squashfs",
+                              [&last](std::uint64_t n) { last = n; });
+        REQUIRE(st);
+        REQUIRE(st->size == content.size());
+        REQUIRE(st->digest == d);
+        REQUIRE(st->file == s.blob_file(d));
+        REQUIRE(last == content.size());
+        REQUIRE(fs::last_write_time(*st->file) > old + std::chrono::hours(47));
+        // the blob is the source: a link, not a copy
+        REQUIRE(same_file(*st->file, dir / "image.squashfs"));
+        REQUIRE(fs::hard_link_count(dir / "image.squashfs") == 2);
+        REQUIRE(files_in(tmp).empty());
+
+        // found by its inode, in the same store
+        auto found = s.find_link(dir / "image.squashfs");
+        REQUIRE(found);
+        REQUIRE(found->digest == d);
+        REQUIRE(found->size == content.size());
+        REQUIRE(found->file == st->file);
+
+        // a second link of a file that is the blob: nothing changes
+        REQUIRE(s.link_file(dir / "image.squashfs").value().digest == d);
+        REQUIRE(fs::hard_link_count(dir / "image.squashfs") == 2);
+        REQUIRE(files_in(tmp).empty());
+    }
+    {
+        // found by a store that is opened later, also to read
+        auto s = store::open(dir / "repo", util::sqlite::open_mode::readonly)
+                     .value();
+        auto found = s.find_link(dir / "image.squashfs");
+        REQUIRE(found);
+        REQUIRE(found->digest == d);
+        REQUIRE_FALSE(s.link_file(dir / "image.squashfs"));
+    }
+    {
+        auto s = store::open(dir / "repo", util::sqlite::open_mode::readwrite)
+                     .value();
+        REQUIRE(s.find_link(dir / "image.squashfs"));
+        // a copy with the same bytes is a different file: it is not found.
+        // Its link replaces the blob, as put_file does.
+        fs::copy_file(dir / "image.squashfs", dir / "copy.squashfs");
+        REQUIRE_FALSE(s.find_link(dir / "copy.squashfs"));
+        REQUIRE(s.link_file(dir / "copy.squashfs").value().digest == d);
+        REQUIRE(same_file(*s.blob_file(d), dir / "copy.squashfs"));
+        REQUIRE(s.find_link(dir / "copy.squashfs"));
+        // the file that was the blob is not found any more
+        REQUIRE_FALSE(s.find_link(dir / "image.squashfs"));
+        REQUIRE(fs::hard_link_count(dir / "image.squashfs") == 1);
+
+        // a blob that another store replaced is not found
+        fs::create_hard_link(dir / "copy.squashfs", dir / "copy.extra");
+        {
+            auto other = store::open(dir / "repo", mode::readwrite).value();
+            fs::copy_file(dir / "image.squashfs", dir / "third.squashfs");
+            REQUIRE(other.link_file(dir / "third.squashfs"));
+        }
+        REQUIRE(fs::hard_link_count(dir / "copy.squashfs") == 2);
+        REQUIRE_FALSE(s.find_link(dir / "copy.squashfs"));
+
+        // a blob that another process removed is not found
+        fs::remove(*s.blob_file(d));
+        REQUIRE_FALSE(s.find_link(dir / "copy.squashfs"));
+
+        // a file that does not exist, and a directory
+        REQUIRE_FALSE(s.link_file(dir / "none"));
+        REQUIRE_FALSE(s.link_file(dir));
+        REQUIRE_FALSE(s.find_link(dir / "none"));
+        REQUIRE(files_in(tmp).empty());
+    }
+}
+
+TEST_CASE("store: create_beside_v1", "[store]") {
+    const auto dir = util::make_temp_dir().value();
+    // only a repository with a v1 part
+    REQUIRE_FALSE(store::create_beside_v1(dir / "none"));
+    fs::create_directories(dir / "empty");
+    REQUIRE_FALSE(store::create_beside_v1(dir / "empty"));
+    write(dir / "file", "x");
+    REQUIRE_FALSE(store::create_beside_v1(dir / "file"));
+
+    fs::create_directories(dir / "v1");
+    write(dir / "v1" / "index.db", "");
+    REQUIRE_FALSE(store::create(dir / "v1"));
+    REQUIRE(store::create_beside_v1(dir / "v1"));
+    REQUIRE(uenv::inspect_repo(dir / "v1") == uenv::repo_layout::v2);
+    // the v1 part is not changed
+    REQUIRE(fs::file_size(dir / "v1" / "index.db") == 0);
+    // a v2 part that exists is opened
+    REQUIRE(store::create_beside_v1(dir / "v1"));
+}
+
 TEST_CASE("store: add and load", "[store]") {
     const auto dir = util::make_temp_dir().value();
     auto s = store::create(dir / "repo").value();
