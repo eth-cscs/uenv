@@ -150,31 +150,48 @@ TEST_CASE("uenv_list: resolve", "[uenv_list]") {
         REQUIRE(s);
         REQUIRE(s->layers().size() == 2u);
     }
-    SECTION("a squashfs file") {
-        write(r.dir / "app.squashfs", "not a squashfs image");
-        auto u = uenv::resolve_uenvs(
-            r.stores, parse(fmt::format("app={}:/ue",
-                                        (r.dir / "app.squashfs").string())));
-        REQUIRE(u);
-        const auto& f = u->front();
-        REQUIRE(f.alias == n("app"));
-        // the mount point of the user is in the layer
-        REQUIRE_FALSE(f.mount);
-        REQUIRE(f.source.as_layer().mount == mp("/ue"));
-        REQUIRE(f.source.as_layer().store.file == r.dir / "app.squashfs");
-        REQUIRE_FALSE(f.source.as_layer().digest());
-    }
-    SECTION("a label that is not found") {
-        auto u = uenv::resolve_uenvs(r.stores, parse("my-env,other"));
+    SECTION("the first error stops the list") {
+        auto u = uenv::resolve_uenvs(r.stores, parse("my-env,other,+my-env"));
         REQUIRE_FALSE(u);
         REQUIRE(u.error() == "no image matches 'other'");
-        u = uenv::resolve_uenvs(r.stores, parse("+my-env"));
+    }
+}
+
+TEST_CASE("uenv_list: resolve one uenv", "[uenv_list]") {
+    repo r;
+    auto one = [](const std::string& text) { return parse(text).front(); };
+
+    SECTION("an image") {
+        auto u = uenv::resolve_uenv(r.stores, one("env=my-env:/ue"));
+        REQUIRE(u);
+        REQUIRE(u->alias == n("env"));
+        REQUIRE(u->mount == mp("/ue"));
+        REQUIRE(u->source.as_image().digest() == r.image);
+    }
+    SECTION("a squashfs file") {
+        write(r.dir / "app.squashfs", "not a squashfs image");
+        auto u = uenv::resolve_uenv(
+            r.stores,
+            one(fmt::format("app={}:/ue", (r.dir / "app.squashfs").string())));
+        REQUIRE(u);
+        REQUIRE(u->alias == n("app"));
+        // the mount point of the user is in the layer
+        REQUIRE_FALSE(u->mount);
+        REQUIRE(u->source.as_layer().mount == mp("/ue"));
+        REQUIRE(u->source.as_layer().store.file == r.dir / "app.squashfs");
+        REQUIRE_FALSE(u->source.as_layer().digest());
+    }
+    SECTION("a label that is not found") {
+        auto u = uenv::resolve_uenv(r.stores, one("other"));
+        REQUIRE_FALSE(u);
+        REQUIRE(u.error() == "no image matches 'other'");
+        u = uenv::resolve_uenv(r.stores, one("+my-env"));
         REQUIRE_FALSE(u);
         REQUIRE(u.error() == "no layer matches '+my-env'");
     }
     SECTION("an object that can not be loaded") {
         fs::remove(r.stores[0].s.blob_path(*r.image));
-        auto u = uenv::resolve_uenvs(r.stores, parse("my-env"));
+        auto u = uenv::resolve_uenv(r.stores, one("my-env"));
         REQUIRE_FALSE(u);
         REQUIRE(u.error().starts_with(fmt::format(
             "unable to load 'my-env' from {}: ", (r.dir / "repo").string())));

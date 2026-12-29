@@ -88,34 +88,42 @@ parse_uenv_list(const std::string& text, const label_keys& keys,
     return requests;
 }
 
+util::expected<resolved_uenv, std::string>
+resolve_uenv(std::vector<opened_store>& stores, const uenv_request& request) {
+    const auto& r = request;
+    if (const auto* file = std::get_if<std::filesystem::path>(&r.what)) {
+        auto l = layer_from_squashfs(*file, r.mount);
+        if (!l) {
+            return unexpected{std::move(l.error())};
+        }
+        // the mount point of the user is already the one of the layer
+        return resolved_uenv{.alias = r.alias, .source = std::move(*l)};
+    }
+    const auto& q = std::get<label_query>(r.what);
+    auto f = find_unique_object(stores, q, r.text);
+    if (!f) {
+        return unexpected{std::move(f.error())};
+    }
+    auto obj = stores[f->store_index].s.load(f->digest);
+    if (!obj) {
+        return unexpected{fmt::format("unable to load '{}' from {}: {}", r.text,
+                                      stores[f->store_index].repo.path,
+                                      obj.error())};
+    }
+    return resolved_uenv{
+        .alias = r.alias, .mount = r.mount, .source = std::move(obj->object)};
+}
+
 util::expected<std::vector<resolved_uenv>, std::string>
 resolve_uenvs(std::vector<opened_store>& stores,
               const std::vector<uenv_request>& requests) {
     std::vector<resolved_uenv> out;
     for (const auto& r : requests) {
-        if (const auto* file = std::get_if<std::filesystem::path>(&r.what)) {
-            auto l = layer_from_squashfs(*file, r.mount);
-            if (!l) {
-                return unexpected{std::move(l.error())};
-            }
-            // the mount point of the user is already the one of the layer
-            out.push_back({.alias = r.alias, .source = std::move(*l)});
-            continue;
+        auto u = resolve_uenv(stores, r);
+        if (!u) {
+            return unexpected{std::move(u.error())};
         }
-        const auto& q = std::get<label_query>(r.what);
-        auto f = find_unique_object(stores, q, r.text);
-        if (!f) {
-            return unexpected{std::move(f.error())};
-        }
-        auto obj = stores[f->store_index].s.load(f->digest);
-        if (!obj) {
-            return unexpected{
-                fmt::format("unable to load '{}' from {}: {}", r.text,
-                            stores[f->store_index].repo.path, obj.error())};
-        }
-        out.push_back({.alias = r.alias,
-                       .mount = r.mount,
-                       .source = std::move(obj->object)});
+        out.push_back(std::move(*u));
     }
     return out;
 }
