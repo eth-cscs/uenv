@@ -15,7 +15,6 @@
 #include <fmt/core.h>
 
 #include <oci/digest.h>
-#include <oci/manifest.h>
 #include <oci/types.h>
 #include <uenv/image.h>
 #include <uenv/layer.h>
@@ -81,9 +80,7 @@ oci::digest add_image(store& s, const char* name, const char* version,
                          "", std::move(named), {}, std::nullopt)
                          .value();
     const auto o = uenv::oci_format::make_image_objects(img).value();
-    REQUIRE(s.add(
-        {o.config, o.wrapper, o.index, oci::blob::make(oci::empty_config_body)},
-        o.index.digest()));
+    REQUIRE(s.add(o.blobs(), o.index.digest()));
     return o.index.digest();
 }
 

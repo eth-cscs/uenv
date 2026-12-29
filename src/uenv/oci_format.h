@@ -215,6 +215,9 @@ parse_image_index(std::string_view body);
 struct layer_objects {
     oci::blob config;
     oci::blob manifest;
+
+    // the blobs, for store::add
+    std::vector<oci::blob> blobs() const;
 };
 
 // The objects of the layer with the layer config cfg and the file system image
@@ -224,12 +227,16 @@ util::expected<layer_objects, std::string>
 make_layer_objects(const layer_config& cfg, const storage& store);
 
 // The objects that uenv stores for an image: its image config, its wrapper
-// manifest and its index. The digest of the index is the identity of the
-// image.
+// manifest, the empty blob {} that the wrapper manifest refers to, and its
+// index. The digest of the index is the identity of the image.
 struct image_objects {
     oci::blob config;
     oci::blob wrapper;
+    oci::blob empty;
     oci::blob index;
+
+    // the blobs, for store::add
+    std::vector<oci::blob> blobs() const;
 };
 
 // The objects of an image. Each layer of the image must have a layer manifest.
@@ -237,6 +244,24 @@ struct image_objects {
 // read, and it is an error to make them again.
 util::expected<image_objects, std::string>
 make_image_objects(const composed_image& img);
+
+// The objects of a file system image that is added to a store, and the digest
+// to record: what store::add takes.
+struct added_objects {
+    std::vector<oci::blob> blobs;
+    oci::digest digest;
+};
+
+// The objects of the file system image store, which store::put_file gives, as
+// a layer with the layer config cfg. With as_layer, the objects are those of a
+// layer on its own, and the digest is that of the layer manifest. Else the
+// layer is promoted to an image, with image_meta added to the meta of the
+// layer: the objects are those of the layer and of the image, and the digest
+// is that of the index.
+util::expected<added_objects, std::string>
+make_added_objects(const layer_config& cfg, const storage& store,
+                   const std::map<uenv::name, std::string>& image_meta,
+                   bool as_layer);
 
 //
 // loading

@@ -16,6 +16,7 @@
 
 #include <oci/manifest.h>
 #include <oci/types.h>
+#include <uenv/image.h>
 #include <uenv/layer.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
@@ -1048,7 +1049,48 @@ make_image_objects(const composed_image& img) {
     }
     return image_objects{.config = std::move(*config),
                          .wrapper = std::move(*wrapper),
+                         .empty = oci::blob::make(oci::empty_config_body),
                          .index = std::move(*index_blob)};
+}
+
+std::vector<oci::blob> layer_objects::blobs() const {
+    return {config, manifest};
+}
+
+std::vector<oci::blob> image_objects::blobs() const {
+    return {config, wrapper, empty, index};
+}
+
+util::expected<added_objects, std::string>
+make_added_objects(const layer_config& cfg, const storage& store,
+                   const std::map<uenv::name, std::string>& image_meta,
+                   bool as_layer) {
+    auto lo = make_layer_objects(cfg, store);
+    if (!lo) {
+        return util::unexpected{std::move(lo.error())};
+    }
+    if (as_layer) {
+        auto d = lo->manifest.digest();
+        return added_objects{.blobs = lo->blobs(), .digest = std::move(d)};
+    }
+    const auto l = layer::make(cfg, store, layer_descriptor(lo->manifest));
+    if (!l) {
+        return util::unexpected{l.error()};
+    }
+    auto img = promote(*l, image_meta);
+    if (!img) {
+        return util::unexpected{std::move(img.error())};
+    }
+    auto io = make_image_objects(*img);
+    if (!io) {
+        return util::unexpected{std::move(io.error())};
+    }
+    auto blobs = lo->blobs();
+    for (auto& b : io->blobs()) {
+        blobs.push_back(std::move(b));
+    }
+    return added_objects{.blobs = std::move(blobs),
+                         .digest = io->index.digest()};
 }
 
 //

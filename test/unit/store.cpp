@@ -364,6 +364,38 @@ TEST_CASE("store: add stores the blobs, then records", "[store]") {
     }
 }
 
+TEST_CASE("store: add a file system image as a layer or an image", "[store]") {
+    const auto dir = util::make_temp_dir().value();
+    auto s = store::create(dir / "repo").value();
+    write(dir / "tools.squashfs", "tools fs");
+    const auto cfg = fixtures::layer_config("tools", "/opt/tools");
+    const std::map<uenv::name, std::string> meta{{n("system"), "daint"}};
+    const auto st = s.put_file(dir / "tools.squashfs").value();
+
+    SECTION("a layer on its own") {
+        const auto a = of::make_added_objects(cfg, st, meta, true).value();
+        REQUIRE(s.add(a.blobs, a.digest));
+        auto layers = s.standalone_layers({}).value();
+        REQUIRE(layers.size() == 1u);
+        REQUIRE(layers[0].layer.digest == a.digest);
+        REQUIRE(layers[0].layer.squashfs == *st.digest);
+        REQUIRE(s.images({}).value().empty());
+    }
+    SECTION("an image") {
+        const auto a = of::make_added_objects(cfg, st, meta, false).value();
+        REQUIRE(s.add(a.blobs, a.digest));
+        auto images = s.images({}).value();
+        REQUIRE(images.size() == 1u);
+        REQUIRE(images[0].digest == a.digest);
+        REQUIRE(images[0].label.meta.at(n("system")) == "daint");
+        REQUIRE(images[0].label.meta.at(n("uarch")) == "zen2");
+        REQUIRE(images[0].layers.size() == 1u);
+        REQUIRE(images[0].layers[0].layer.squashfs == *st.digest);
+        // the layer is not recorded on its own
+        REQUIRE(s.standalone_layers({}).value().empty());
+    }
+}
+
 TEST_CASE("store: remove", "[store]") {
     const auto dir = util::make_temp_dir().value();
     auto s = store::create(dir / "repo").value();
