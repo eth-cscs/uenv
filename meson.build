@@ -157,6 +157,7 @@ lib_uenv_src = [
         'src/uenv/parse.cpp',
         'src/uenv/print.cpp',
         'src/uenv/record_db.cpp',
+        'src/uenv/record_print.cpp',
         'src/uenv/repo_config.cpp',
         'src/uenv/repository.cpp',
         'src/uenv/session.cpp',
