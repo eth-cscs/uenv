@@ -177,7 +177,7 @@ template <typename T> std::vector<T> entries_of(const mount_plan& plan) {
 
 util::expected<void, std::string>
 check_mount_list_path(const std::filesystem::path& path) {
-    if (auto r = parse_path(path.string()); !r) {
+    if (auto r = parse_path(path.native()); !r) {
         return util::unexpected{
             fmt::format("{} can not be written in a mount list: {}",
                         path.string(), r.error().message())};

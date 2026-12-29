@@ -24,9 +24,9 @@ parse_view_description(lex::lexer& L);
 util::expected<mount_description, parse_error> parse_mount_entry(lex::lexer& L);
 util::expected<repo_label, parse_error> parse_repo_label(lex::lexer& L);
 util::expected<std::vector<tmpfs_description>, parse_error>
-parse_tmpfs_list(const std::string& arg);
+parse_tmpfs_list(std::string_view arg);
 util::expected<std::vector<bindmount_description>, parse_error>
-parse_bindmount_list(const std::string& arg);
+parse_bindmount_list(std::string_view arg);
 } // namespace uenv
 
 TEST_CASE("parse names", "[parse]") {

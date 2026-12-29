@@ -12,7 +12,7 @@
 namespace uenv {
 
 util::expected<name, util::parse_error> name::parse(std::string_view text) {
-    auto n = parse_name(std::string(text));
+    auto n = parse_name(text);
     if (!n) {
         return util::unexpected(std::move(n.error()));
     }

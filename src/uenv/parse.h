@@ -5,6 +5,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <util/expected.h>
@@ -27,13 +28,13 @@ namespace uenv {
 using parse_error = util::parse_error;
 
 util::expected<std::vector<view_description>, parse_error>
-parse_view_args(const std::string& arg);
+parse_view_args(std::string_view arg);
 
 util::expected<std::vector<env_view_description>, parse_error>
-parse_env_view_description(const std::string& arg);
+parse_env_view_description(std::string_view arg);
 
 util::expected<std::vector<uenv_description>, parse_error>
-parse_uenv_args(const std::string& arg);
+parse_uenv_args(std::string_view arg);
 
 // A label that can have the layer marker: [+]label. The '+' is the layer
 // marker.
@@ -55,13 +56,13 @@ struct uenv_list_entry {
 // The list of uenv run, uenv start and srun --uenv: entries separated by
 // commas. A comma at the end is ignored, as by parse_uenv_args.
 util::expected<std::vector<uenv_list_entry>, parse_error>
-parse_uenv_list_entries(const std::string& arg);
+parse_uenv_list_entries(std::string_view arg);
 
 // parse the value of --sqfs or UENV_MOUNT_LIST: a comma-separated list of at
 // least one <sqfs>:<mount> item (an empty string is an error). Paths are
 // returned as written.
 util::expected<std::vector<mount_description>, parse_error>
-parse_mount_list(const std::string& arg);
+parse_mount_list(std::string_view arg);
 
 // Parse everything that describes the mounts to perform: the value of --sqfs
 // (or of UENV_MOUNT_LIST), of --bind-mount and of --tmpfs. An option that was
@@ -78,46 +79,45 @@ parse_mount_request(const std::optional<std::string>& sqfs,
                     const std::optional<std::string>& bind_mounts = {},
                     const std::optional<std::string>& tmpfs = {});
 
-util::expected<uenv_date, parse_error> parse_uenv_date(const std::string& arg);
+util::expected<uenv_date, parse_error> parse_uenv_date(std::string_view arg);
 
-util::expected<std::string, parse_error> parse_path(const std::string& in);
+util::expected<std::string, parse_error> parse_path(std::string_view in);
 
 // a name, [A-Za-z0-9_][A-Za-z0-9_.-]*: the whole input
-util::expected<std::string, parse_error> parse_name(const std::string& in);
+util::expected<std::string, parse_error> parse_name(std::string_view in);
 
-util::expected<uenv_label, parse_error> parse_uenv_label(const std::string& in);
+util::expected<uenv_label, parse_error> parse_uenv_label(std::string_view in);
 
 // a reference to a layer view, "alias:view", as an image view includes it: the
 // whole input
 util::expected<layer_view_ref, parse_error>
-parse_layer_view_ref(const std::string& in);
+parse_layer_view_ref(std::string_view in);
 
 util::expected<uenv_description, parse_error>
-parse_uenv_description(const std::string& in);
+parse_uenv_description(std::string_view in);
 
 util::expected<uenv_nslabel, parse_error>
-parse_uenv_nslabel(const std::string& in);
+parse_uenv_nslabel(std::string_view in);
 
 util::expected<uenv_registry_entry, parse_error>
-parse_registry_entry(const std::string& in);
+parse_registry_entry(std::string_view in);
 
 // TODO: remove as soon as the old config file format is dropped
 util::expected<config_line, parse_error>
-parse_config_line(const std::string& arg);
+parse_config_line(std::string_view arg);
 
 util::expected<std::optional<std::string>, parse_error>
-parse_cluster_name(const std::string& in);
+parse_cluster_name(std::string_view in);
 
-util::expected<std::string, parse_error>
-parse_xthostname(const std::string& in);
+util::expected<std::string, parse_error> parse_xthostname(std::string_view in);
 
-util::expected<std::string, parse_error> parse_repo_name(const std::string& in);
+util::expected<std::string, parse_error> parse_repo_name(std::string_view in);
 
 util::expected<std::vector<repo_label>, parse_error>
-parse_repo_list(const std::string& in);
+parse_repo_list(std::string_view in);
 
-util::expected<repo_label, parse_error> parse_repo_label(const std::string& in);
+util::expected<repo_label, parse_error> parse_repo_label(std::string_view in);
 
-util::expected<util::semver, parse_error> parse_semver(const std::string& arg);
+util::expected<util::semver, parse_error> parse_semver(std::string_view arg);
 
 } // namespace uenv
