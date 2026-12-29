@@ -52,7 +52,7 @@ struct uenv_info {
     // path to manifest.json if looked up from repo
     std::optional<std::filesystem::path> manifest_path;
     // meta data loaded from meta_path/env.json
-    std::optional<uenv::meta> meta;
+    std::optional<uenv::v1::meta> meta;
     // the repo this image was found in (nullopt for squashfs file path inputs)
     std::optional<repo_description> repo;
 };
@@ -80,7 +80,7 @@ class resolved_record_set {
     using const_iterator = std::vector<uenv_info>::const_iterator;
 
     const repo_description& repo() const;
-    record_set as_record_set() const;
+    v1::record_set as_record_set() const;
 
     bool empty() const;
 

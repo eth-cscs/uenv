@@ -75,7 +75,7 @@ layer_from_squashfs(const fs::path& sqfs, std::optional<mount_point> mount) {
     auto cfg = [&]() -> util::expected<layer_config, std::string> {
         const auto info = find_meta_path(sqfs);
         if (info.env) {
-            if (auto m = load_meta(*info.env)) {
+            if (auto m = v1::load_meta(*info.env)) {
                 auto c = v1::make_layer_config(*m);
                 if (!c) {
                     return unexpected{

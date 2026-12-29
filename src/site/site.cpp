@@ -83,7 +83,7 @@ parse_registry_listing(std::string_view body, const std::string& nspace) {
     return records;
 }
 
-util::expected<uenv::repository, std::string>
+util::expected<uenv::v1::repository, std::string>
 registry_listing(const std::optional<util::url>& listing_url,
                  const std::string& nspace,
                  const std::optional<std::filesystem::path>& cache_root) {
@@ -121,7 +121,7 @@ registry_listing(const std::optional<util::url>& listing_url,
     }
 
     //   generate list of records from json
-    auto store = uenv::create_repository();
+    auto store = uenv::v1::create_repository();
     for (auto r : records.value()) {
         store->add(r);
     }

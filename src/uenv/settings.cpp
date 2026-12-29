@@ -77,7 +77,7 @@ parse_config_url(std::string_view key, const std::string& text,
     return *u;
 }
 
-util::expected<repository, std::string>
+util::expected<v1::repository, std::string>
 concretise_user_repo(const configuration& config) {
     const auto description = config.user_repo();
     if (!description) {
@@ -86,7 +86,8 @@ concretise_user_repo(const configuration& config) {
             "flag or configuration file."};
     }
 
-    return create_repository(description->path, repo_create_mode::existsokay);
+    return v1::create_repository(description->path,
+                                 v1::repo_create_mode::existsokay);
 }
 
 std::optional<uenv::repo_description> configuration::user_repo() const {
@@ -143,7 +144,7 @@ config_base default_config(const envvars::state& env) {
 }
 
 configuration generate_configuration(const config_base& base) {
-    using enum repo_state;
+    using enum v1::repo_state;
 
     configuration config;
 
@@ -156,7 +157,7 @@ configuration generate_configuration(const config_base& base) {
     // the default repository, before they can start using it confusing and
     // inconvenient.
     if (base.repos.size() &&
-        uenv::validate_repository(base.repos[0].path) == no_exist) {
+        uenv::v1::validate_repository(base.repos[0].path) == no_exist) {
         config.default_repo = base.repos[0];
     }
 
@@ -164,7 +165,7 @@ configuration generate_configuration(const config_base& base) {
     // invalid state.
     config.repos = base.repos;
     config.repos.filter([](const auto& r) {
-        const auto status = uenv::validate_repository(r.path);
+        const auto status = uenv::v1::validate_repository(r.path);
         switch (status) {
         case readwrite:
         case readonly:

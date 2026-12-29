@@ -29,7 +29,7 @@
 
 namespace uenv {
 
-util::expected<repository, std::string>
+util::expected<v1::repository, std::string>
 fetch_registry_listing(const global_settings& settings,
                        const std::string& nspace) {
     if (!settings.config.registry) {

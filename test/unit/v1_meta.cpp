@@ -18,7 +18,7 @@ using fixtures::n;
 
 namespace {
 
-uenv::meta app_meta() {
+uenv::v1::meta app_meta() {
     envvars::patch env;
     env.update_scalar("APP", "/user-environment/app");
     return {.name = "app",
@@ -59,20 +59,20 @@ TEST_CASE("v1_meta: a field that is not valid", "[v1_meta]") {
         REQUIRE_FALSE(c);
         return c.error();
     };
-    CHECK(error([](uenv::meta& m) {
+    CHECK(error([](uenv::v1::meta& m) {
               m.name = "my app";
           }).starts_with("meta/env.json: the name "));
-    CHECK(error([](uenv::meta& m) {
+    CHECK(error([](uenv::v1::meta& m) {
               m.mount = "user-environment";
           }).starts_with("meta/env.json: "));
-    CHECK(error([](uenv::meta& m) {
+    CHECK(error([](uenv::v1::meta& m) {
               m.views["bad view"] = {"bad view", "", {}};
           }).starts_with("meta/env.json: the view name "));
-    CHECK(error([](uenv::meta& m) {
+    CHECK(error([](uenv::v1::meta& m) {
               m.default_view = "bad view";
           }).starts_with("meta/env.json: the default view "));
     // the default view is not one of the views
-    CHECK(error([](uenv::meta& m) {
+    CHECK(error([](uenv::v1::meta& m) {
               m.default_view = "spack";
           }).starts_with("meta/env.json: "));
 }

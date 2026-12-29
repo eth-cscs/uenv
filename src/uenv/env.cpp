@@ -96,7 +96,7 @@ namespace impl {
 //
 // resolves the squashfs path, meta data and record
 util::expected<uenv_info, std::string>
-resolve_uenv_info(const uenv_record& record, const repository& store) {
+resolve_uenv_info(const uenv_record& record, const v1::repository& store) {
     if (store.is_in_memory()) {
         throw std::runtime_error(
             "(internal error) the store is not from an on-disk repository");
@@ -126,7 +126,7 @@ resolve_uenv_info(const uenv_record& record, const repository& store) {
     info.meta_path = meta.path;
 
     if (meta.env) {
-        if (const auto result = uenv::load_meta(*(meta.env))) {
+        if (const auto result = uenv::v1::load_meta(*(meta.env))) {
             info.meta = result.value();
             spdlog::info("loaded meta (name {}, mount {})", info.meta->name,
                          info.meta->mount);
@@ -164,7 +164,7 @@ resolve_uenv_info(const std::filesystem::path& sqfs_path) {
     info.meta_path = meta.path;
 
     if (meta.env) {
-        if (const auto result = uenv::load_meta(meta.env.value())) {
+        if (const auto result = uenv::v1::load_meta(meta.env.value())) {
             info.meta = result.value();
             spdlog::info("loaded meta (name {}, mount {})", info.meta->name,
                          info.meta->mount);
@@ -184,7 +184,7 @@ util::expected<resolved_record_set, std::string>
 search_repo(const uenv_label& label, const repo_description& repo) {
     spdlog::info("search_repo: {} in {}", label, repo);
 
-    auto store = uenv::open_repository(repo.path);
+    auto store = uenv::v1::open_repository(repo.path);
     if (!store) {
         return unexpected(
             fmt::format("unable to open repo: {}", store.error()));
@@ -595,7 +595,7 @@ resolved_record_set::const_iterator resolved_record_set::cend() const {
     return records_.cend();
 }
 
-record_set resolved_record_set::as_record_set() const {
+v1::record_set resolved_record_set::as_record_set() const {
     std::vector<uenv_record> out{};
     out.reserve(records_.size());
     for (auto r : records_) {

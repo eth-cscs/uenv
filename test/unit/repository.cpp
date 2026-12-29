@@ -44,7 +44,7 @@ std::vector<uenv::uenv_record> duplicate_records = {
 // clang-format on
 
 auto create_full_repo() {
-    auto repo = uenv::create_repository();
+    auto repo = uenv::v1::create_repository();
     for (auto& record_set :
          {prgenvgnu_records, icon_records, duplicate_records}) {
         for (auto r : record_set) {
@@ -56,7 +56,8 @@ auto create_full_repo() {
 }
 
 auto create_mini_repo(std::optional<std::filesystem::path> p = {}) {
-    auto repo = p ? uenv::create_repository(*p) : uenv::create_repository();
+    auto repo =
+        p ? uenv::v1::create_repository(*p) : uenv::v1::create_repository();
     // clang-format off
     std::vector<uenv::uenv_record> wombat_records = {
         {"arapiles", "gh200", "wombat", "2024", "v2",  {}, 1024, msha('a'), mid('a')},
@@ -74,7 +75,7 @@ auto create_mini_repo(std::optional<std::filesystem::path> p = {}) {
 } // namespace
 
 TEST_CASE("create-in-memory", "[repository]") {
-    auto repo = uenv::create_repository();
+    auto repo = uenv::v1::create_repository();
     REQUIRE(repo);
     REQUIRE(repo->is_in_memory());
 
@@ -107,10 +108,10 @@ TEST_CASE("existing", "[repository]") {
 
     // trying to create a repository in the location of an existing repository
     // is an error by default
-    REQUIRE(!uenv::create_repository(repo_dir));
+    REQUIRE(!uenv::v1::create_repository(repo_dir));
     // with exists_okay=true a reference to the existing repository
-    auto R =
-        uenv::create_repository(repo_dir, uenv::repo_create_mode::existsokay);
+    auto R = uenv::v1::create_repository(
+        repo_dir, uenv::v1::repo_create_mode::existsokay);
     REQUIRE(R);
     // the reference should be writeable
     // REQUIRE(!R->is_readonly());
@@ -260,7 +261,7 @@ TEST_CASE("create disk repo", "[repository]") {
         REQUIRE(!R->is_in_memory());
     }
     {
-        auto R = uenv::open_repository(repo_dir);
+        auto R = uenv::v1::open_repository(repo_dir);
         REQUIRE(R);
         REQUIRE(!R->is_in_memory());
         REQUIRE(R->query({})->size() == 3);
@@ -323,7 +324,7 @@ TEST_CASE("a failed add is rolled back", "[repository]") {
 
 TEST_CASE("uenv_paths includes the manifest path", "[repository]") {
     auto repo_dir = util::make_temp_dir().value();
-    auto R = uenv::create_repository(repo_dir);
+    auto R = uenv::v1::create_repository(repo_dir);
     REQUIRE(R);
 
     const auto sha = msha('a');

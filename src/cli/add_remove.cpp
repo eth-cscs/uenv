@@ -530,7 +530,7 @@ int image_rm([[maybe_unused]] const image_rm_args& args,
 
     // Step 2: perform deletion
 
-    record_set removed;
+    v1::record_set removed;
 
     if (sha) {
         spdlog::info("removing sha {}", *sha);

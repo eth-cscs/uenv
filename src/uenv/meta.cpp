@@ -18,7 +18,7 @@
 #include <util/envvars.h>
 #include <util/expected.h>
 
-namespace uenv {
+namespace uenv::v1 {
 
 namespace {
 
@@ -193,4 +193,4 @@ util::expected<meta, std::string> load_meta(const std::filesystem::path& file) {
                 .default_view = default_view};
 }
 
-} // namespace uenv
+} // namespace uenv::v1

@@ -106,7 +106,7 @@ user_cache_path(const envvars::state& calling_env);
 // create) that need to pick one repo to modify.
 // it will create the default repo, if one has been specified but has not yet
 // been created.
-util::expected<repository, std::string>
+util::expected<v1::repository, std::string>
 concretise_user_repo(const configuration&);
 
 } // namespace uenv

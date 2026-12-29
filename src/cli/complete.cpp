@@ -80,12 +80,12 @@ class sources {
     }
 
     // the repositories, in order of priority
-    std::vector<repository>& repos() {
+    std::vector<v1::repository>& repos() {
         if (!repos_loaded_) {
             repos_loaded_ = true;
             if (auto c = config()) {
                 for (auto& r : c->repos) {
-                    if (auto repo = open_repository(r.path)) {
+                    if (auto repo = v1::open_repository(r.path)) {
                         repos_.push_back(std::move(*repo));
                     }
                 }
@@ -161,7 +161,7 @@ class sources {
     bool config_loaded_ = false;
     std::optional<configuration> config_;
     bool repos_loaded_ = false;
-    std::vector<repository> repos_;
+    std::vector<v1::repository> repos_;
     std::optional<std::vector<uenv_record>> records_;
     std::map<std::string, std::vector<uenv_record>> listings_;
 
@@ -217,9 +217,9 @@ class sources {
 // The meta data of each uenv in a comma separated list of uenv descriptions,
 // paired with the name of the uenv. The meta data is read only where it is on
 // disk next to the image: it is not extracted from a squashfs file.
-std::vector<std::pair<std::string, meta>> uenv_meta(std::string_view uenvs,
-                                                    sources& src) {
-    std::vector<std::pair<std::string, meta>> result;
+std::vector<std::pair<std::string, v1::meta>> uenv_meta(std::string_view uenvs,
+                                                        sources& src) {
+    std::vector<std::pair<std::string, v1::meta>> result;
     auto descriptions = parse_uenv_args(uenvs);
     if (!descriptions) {
         return result;
@@ -245,7 +245,7 @@ std::vector<std::pair<std::string, meta>> uenv_meta(std::string_view uenvs,
         if (env_json.empty()) {
             continue;
         }
-        if (auto m = load_meta(env_json)) {
+        if (auto m = v1::load_meta(env_json)) {
             result.emplace_back(name.value_or(m->name), std::move(*m));
         }
     }
@@ -285,7 +285,7 @@ std::vector<uenv_record> copied_uenv(const argparse::completion_request& req,
         if (!nslabel || !nslabel->nspace) {
             return result;
         }
-        auto store = create_repository();
+        auto store = v1::create_repository();
         if (!store) {
             return result;
         }

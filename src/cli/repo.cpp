@@ -194,7 +194,7 @@ namespace impl {
 
 // check a repository for missing squashfs files, which can be caused by user
 // intervention or file system deletion policies.
-repo_consistency check_repo_consistency(const uenv::repository& store) {
+repo_consistency check_repo_consistency(const uenv::v1::repository& store) {
     namespace fs = std::filesystem;
 
     // an empty query will return all uenv for all systems
@@ -255,7 +255,7 @@ repo_consistency check_repo_consistency(const uenv::repository& store) {
 }
 
 std::unordered_map<sha256, std::vector<uenv_record>>
-get_record_map(const repository& store) {
+get_record_map(const v1::repository& store) {
     const auto query = store.query({});
     if (!query) {
         term::error("unable to query database: {}", query.error());
@@ -278,7 +278,7 @@ int repo_create(const repo_create_args& args, const global_settings& settings) {
     }
     spdlog::info("attempting to create uenv repo at {}", repo->path);
 
-    if (auto result = create_repository(repo->path); !result) {
+    if (auto result = v1::create_repository(repo->path); !result) {
         term::error("{}", result.error());
         return 1;
     }
@@ -308,7 +308,7 @@ int repo_create(const repo_create_args& args, const global_settings& settings) {
 // }
 
 int repo_status(const repo_status_args& args, const global_settings& settings) {
-    using enum repo_state;
+    using enum v1::repo_state;
 
     repo_list repos{};
     if (args.repo) {
@@ -326,7 +326,7 @@ int repo_status(const repo_status_args& args, const global_settings& settings) {
     using nlohmann::json;
     auto json_repos = json::array();
     for (auto& repo : repos) {
-        auto status = validate_repository(repo.path);
+        auto status = v1::validate_repository(repo.path);
 
         const bool valid_repo = status == readonly || status == readwrite;
         bool update = false;
@@ -344,7 +344,7 @@ int repo_status(const repo_status_args& args, const global_settings& settings) {
             }
 
             // check for inconsistencies between stored images and the database
-            if (auto store = uenv::open_repository(repo.path)) {
+            if (auto store = uenv::v1::open_repository(repo.path)) {
                 if (auto c = impl::check_repo_consistency(store.value()); !c) {
                     store_state = c;
                     update = true;
@@ -434,7 +434,7 @@ int repo_status(const repo_status_args& args, const global_settings& settings) {
 }
 
 int repo_update(const repo_update_args& args, const global_settings& settings) {
-    using enum repo_state;
+    using enum v1::repo_state;
 
     auto repo = resolve_repo_arg(args.repo, settings.config.repos, "cli");
     if (!repo) {
@@ -442,7 +442,7 @@ int repo_update(const repo_update_args& args, const global_settings& settings) {
         return 1;
     }
 
-    auto status = validate_repository(repo->path);
+    auto status = v1::validate_repository(repo->path);
     if (status == readonly) {
         term::error("the repository at {} is read only\n", repo->path);
         return 1;
@@ -467,8 +467,8 @@ int repo_update(const repo_update_args& args, const global_settings& settings) {
     }
 
     // check for inconsistencies between stored images and the database
-    if (auto store = uenv::open_repository(repo->path,
-                                           uenv::repo_open_mode::readwrite)) {
+    if (auto store = uenv::v1::open_repository(
+            repo->path, uenv::v1::repo_open_mode::readwrite)) {
         if (auto C = impl::check_repo_consistency(*store); !C) {
             term::msg("the repository at {} has missing uenv images:",
                       repo->path);
@@ -509,7 +509,7 @@ int repo_update(const repo_update_args& args, const global_settings& settings) {
 
 int repo_migrate(const repo_migrate_args& args,
                  const global_settings& settings) {
-    using enum repo_state;
+    using enum v1::repo_state;
     namespace fs = std::filesystem;
 
     auto source_result =
@@ -537,7 +537,7 @@ int repo_migrate(const repo_migrate_args& args,
     }
 
     // validate that the source repo exists and is a valid repo
-    if (auto status = validate_repository(source.path);
+    if (auto status = v1::validate_repository(source.path);
         !(status == readonly || status == readwrite)) {
         term::error("source repo {} is not a valid repo", source);
         return 1;
@@ -545,7 +545,7 @@ int repo_migrate(const repo_migrate_args& args,
 
     // validate the destination repo either does not exist,
     // or is writable if the sync option is enabled.
-    const auto dest_status = validate_repository(destination.path);
+    const auto dest_status = v1::validate_repository(destination.path);
     if (args.sync && !(dest_status == no_exist || dest_status == readwrite)) {
         term::error("destination repo {} can not be synced because it is {}.",
                     destination,
@@ -566,8 +566,8 @@ int repo_migrate(const repo_migrate_args& args,
         return 1;
     }
 
-    if (const auto src_store =
-            uenv::open_repository(source.path, uenv::repo_open_mode::readonly);
+    if (const auto src_store = uenv::v1::open_repository(
+            source.path, uenv::v1::repo_open_mode::readonly);
         !src_store) {
         term::error("the repo {} could not be opened {}", source,
                     src_store.error());
@@ -584,8 +584,9 @@ int repo_migrate(const repo_migrate_args& args,
         // create/open the destination repo
         auto dst_store =
             dest_status == no_exist
-                ? create_repository(destination.path)
-                : open_repository(destination.path, repo_open_mode::readwrite);
+                ? v1::create_repository(destination.path)
+                : v1::open_repository(destination.path,
+                                      v1::repo_open_mode::readwrite);
 
         if (!dst_store) {
             term::error("unable to open destination repo for migration: {}",

@@ -38,7 +38,7 @@ inline constexpr std::string_view registry_namespaces[] = {"build", "deploy",
 // listing_url overrides the service base URL (default: default_listing_url
 // above) — used to point at a local/mock endpoint for testing.
 // If cache_root is set, the listing is saved in the cache (see below).
-util::expected<uenv::repository, std::string>
+util::expected<uenv::v1::repository, std::string>
 registry_listing(const std::optional<util::url>& listing_url,
                  const std::string& nspace,
                  const std::optional<std::filesystem::path>& cache_root);
