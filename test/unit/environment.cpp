@@ -503,9 +503,9 @@ TEST_CASE("environment: prepare_session of a layer in a repository",
     auto s = uenv::store::create(dir / "repo").value();
     const auto base =
         fixtures::put_layer(s, dir, "base", "/user-environment", "base fs");
-    REQUIRE(s.record(*base.digest()));
+    REQUIRE(s.add({}, *base.digest()));
     const auto repos = repos_of({{.name = "default", .path = dir / "repo"}});
-    const auto blob = s.blob_path(*base.store.digest);
+    const auto blob = s.blob_file(*base.store.digest).value();
 
     SECTION("the layer") {
         auto p = uenv::prepare_session(options_of("+base"), repos, std::nullopt,

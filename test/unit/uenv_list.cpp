@@ -60,8 +60,8 @@ struct repo {
                           {{n("base"), mp("/user-environment"), base},
                            {n("tools"), mp("/opt/tools"), t}});
         tools = *t.digest();
-        REQUIRE(s.record(*image));
-        REQUIRE(s.record(*tools));
+        REQUIRE(s.add({}, *image));
+        REQUIRE(s.add({}, *tools));
         stores.push_back(
             {.repo = {.name = "repo", .path = dir / "repo"},
              .s = store::open(dir / "repo", util::sqlite::open_mode::readonly)
@@ -143,7 +143,9 @@ TEST_CASE("uenv_list: resolve", "[uenv_list]") {
         REQUIRE(layer.source.as_layer().digest() == r.tools);
         // the store file of the layer is its blob
         REQUIRE(layer.source.as_layer().store.file ==
-                r.stores[0].s.blob_path(*layer.source.as_layer().store.digest));
+                r.stores[0]
+                    .s.blob_file(*layer.source.as_layer().store.digest)
+                    .value());
     }
     SECTION("the input of a session") {
         auto u = uenv::resolve_uenvs(r.stores, parse("my-env"));
@@ -193,7 +195,7 @@ TEST_CASE("uenv_list: resolve one uenv", "[uenv_list]") {
         REQUIRE(u.error() == "no layer matches '+my-env'");
     }
     SECTION("an object that can not be loaded") {
-        fs::remove(r.stores[0].s.blob_path(*r.image));
+        fs::remove(r.stores[0].s.blob_file(*r.image).value());
         auto u = uenv::resolve_uenv(r.stores, one("my-env"));
         REQUIRE_FALSE(u);
         REQUIRE(u.error().starts_with(fmt::format(
