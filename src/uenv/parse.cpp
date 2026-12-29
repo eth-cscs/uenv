@@ -530,28 +530,39 @@ parse_marked_label(std::string_view in) {
     return result;
 }
 
+// parse_view_description reads each part with parse_name, which is the parser
+// of uenv::name, so each conversion succeeds
+static view_request view_request_of(const view_description& v) {
+    if (v.uenv) {
+        return view_request{.prefix = uenv::name::parse(*v.uenv).value(),
+                            .name = uenv::name::parse(v.name).value()};
+    }
+    return view_request{.name = uenv::name::parse(v.name).value()};
+}
+
 util::expected<view_request, parse_error>
 parse_view_request(std::string_view in) {
     auto L = lex::lexer(in);
-    std::string first;
-    PARSE(L, name, first);
-    std::optional<std::string> second;
-    if (L.current_kind() == lex::tok::colon) {
-        L.next();
-        std::string s;
-        PARSE(L, name, s);
-        second = std::move(s);
-    }
+    view_description v;
+    PARSE(L, view_description, v);
     if (const auto t = L.peek(); t != lex::tok::end) {
         return util::unexpected(parse_error{
             L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
     }
-    // parse_name has the grammar of uenv::name, so each parse succeeds
-    if (second) {
-        return view_request{.prefix = uenv::name::parse(first).value(),
-                            .name = uenv::name::parse(*second).value()};
+    return view_request_of(v);
+}
+
+util::expected<std::vector<view_request>, parse_error>
+parse_view_requests(std::string_view in) {
+    auto views = parse_view_args(in);
+    if (!views) {
+        return util::unexpected(std::move(views.error()));
     }
-    return view_request{.name = uenv::name::parse(first).value()};
+    std::vector<view_request> out;
+    for (const auto& v : *views) {
+        out.push_back(view_request_of(v));
+    }
+    return out;
 }
 
 util::expected<std::vector<uenv_list_entry>, parse_error>

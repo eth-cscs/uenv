@@ -321,6 +321,12 @@ TEST_CASE("parse a view of a session", "[parse]") {
         INFO(bad);
         REQUIRE_FALSE(uenv::parse_view_request(bad));
     }
+    auto l = uenv::parse_view_requests("dev,tools:tools,");
+    REQUIRE(l);
+    REQUIRE(l->size() == 2u);
+    REQUIRE(format_as((*l)[0]) == "dev");
+    REQUIRE(format_as((*l)[1]) == "tools:tools");
+    REQUIRE_FALSE(uenv::parse_view_requests("dev,a:b:c"));
 }
 
 TEST_CASE("parse a label with the layer marker", "[parse]") {
