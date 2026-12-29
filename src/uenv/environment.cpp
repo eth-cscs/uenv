@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -72,6 +73,45 @@ T value_of(util::expected<T, E> r, std::string_view what) {
     }
     return std::move(*r);
 }
+
+// the variables that the loader removes from the environment of a setuid
+// program
+std::set<std::string_view> unsecure_envvars__{
+    "GCONV_PATH",
+    "GETCONF_DIR",
+    "GLIBC_TUNABLES",
+    "HOSTALIASES",
+    "LD_AUDIT",
+    "LD_BIND_NOT",
+    "LD_BIND_NOW",
+    "LD_DEBUG",
+    "LD_DEBUG_OUTPUT",
+    "LD_DYNAMIC_WEAK",
+    "LD_LIBRARY_PATH",
+    "LD_ORIGIN_PATH",
+    "LD_PRELOAD",
+    "LD_PROFILE",
+    "LD_PROFILE_OUTPUT",
+    "LD_SHOW_AUXV",
+    "LD_VERBOSE",
+    "LD_WARN",
+    "LOCALDOMAIN",
+    "LOCPATH",
+    "MALLOC_ARENA_MAX",
+    "MALLOC_ARENA_TEST",
+    "MALLOC_MMAP_MAX_",
+    "MALLOC_MMAP_THRESHOLD_",
+    "MALLOC_PERTURB_",
+    "MALLOC_TOP_PAD_",
+    "MALLOC_TRACE",
+    "MALLOC_TRIM_THRESHOLD_",
+    "NIS_PATH",
+    "NLSPATH",
+    "RESOLV_HOST_CONF",
+    "RES_OPTIONS",
+    "TMPDIR",
+    "TZDIR",
+};
 
 uenv::name name_at(const nlohmann::json& j, const char* key) {
     return value_of(uenv::name::parse(j.at(key).get<std::string>()), key);
@@ -268,6 +308,23 @@ session_telemetry(const std::vector<session_entry>& entries, const session& s,
         out.push_back(std::move(T));
     }
     return out;
+}
+
+bool in_uenv_session(const envvars::state& e) {
+    return e.get("UENV_MOUNT_LIST") && e.get("UENV_VIEW");
+}
+
+void forward_unsecure_variables(envvars::state& env, std::string_view prefix) {
+    // two loops: a set in the first loop would invalidate its iterators
+    std::vector<envvars::scalar> copies;
+    for (const auto& [name, value] : env.variables()) {
+        if (unsecure_envvars__.contains(name)) {
+            copies.push_back({fmt::format("{}{}", prefix, name), value});
+        }
+    }
+    for (const auto& var : copies) {
+        env.set(var.name, *(var.value));
+    }
 }
 
 std::optional<session_request> request_from_env(const envvars::state& env) {

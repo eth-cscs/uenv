@@ -42,6 +42,15 @@ parse_session_request(std::string_view json);
 // not valid, with a warning.
 std::optional<session_request> request_from_env(const envvars::state& env);
 
+// true if env is the environment of a uenv session: UENV_MOUNT_LIST and
+// UENV_VIEW are set
+bool in_uenv_session(const envvars::state& env);
+
+// A setuid program, such as squashfs-mount, does not get the variables that
+// the loader thinks are not secure (LD_LIBRARY_PATH, TMPDIR and others). Set
+// a copy of each with the prefix prefix, for the program to set again.
+void forward_unsecure_variables(envvars::state& env, std::string_view prefix);
+
 // One entry of UENV_SESSION: what uenv status shows of a uenv of the list.
 //
 //   {"name": "solver-viz", "kind": "image", "label": "solver-viz/1.0:v1",

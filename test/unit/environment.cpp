@@ -296,3 +296,24 @@ TEST_CASE("environment: UENV_TELEMETRY", "[uenv_environment]") {
         REQUIRE(t[1].views == strings{"tools"});
     }
 }
+
+TEST_CASE("environment: in a session, and the variables for a setuid program",
+          "[uenv_environment]") {
+    envvars::state env;
+    REQUIRE_FALSE(uenv::in_uenv_session(env));
+    env.set("UENV_MOUNT_LIST", "/a.squashfs:/ue");
+    REQUIRE_FALSE(uenv::in_uenv_session(env));
+    env.set("UENV_VIEW", "/ue:a:v");
+    REQUIRE(uenv::in_uenv_session(env));
+
+    env.set("LD_LIBRARY_PATH", "/lib");
+    env.set("TMPDIR", "/tmp/x");
+    env.set("PATH", "/bin");
+    uenv::forward_unsecure_variables(env, "FWD_");
+    REQUIRE(env.get("FWD_LD_LIBRARY_PATH") == "/lib");
+    REQUIRE(env.get("FWD_TMPDIR") == "/tmp/x");
+    REQUIRE(env.get("LD_LIBRARY_PATH") == "/lib");
+    REQUIRE_FALSE(env.get("FWD_PATH"));
+    REQUIRE_FALSE(env.get("FWD_UENV_VIEW"));
+    REQUIRE(env.variables().size() == 7u);
+}

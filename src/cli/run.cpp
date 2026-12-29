@@ -12,6 +12,7 @@
 
 #include <uenv/config.h>
 #include <uenv/env.h>
+#include <uenv/environment.h>
 #include <util/expected.h>
 #include <util/shell.h>
 #include <util/subprocess.h>

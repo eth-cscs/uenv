@@ -18,6 +18,7 @@
 
 #include <site/site.h>
 #include <uenv/env.h>
+#include <uenv/environment.h>
 #include <uenv/meta.h>
 #include <uenv/mount.h>
 #include <uenv/parse.h>
@@ -87,13 +88,6 @@ envvars::patch env::patch() const {
     p.update_scalar("UENV_TELEMETRY", to_string(make_telemetry(*this)));
 
     return p;
-}
-
-// returns true iff in a running uenv session
-bool in_uenv_session(const envvars::state& e) {
-    // TODO: this could be extended to check whether squashfs files are mounted
-    // at the locations in UENV_MOUNT_LIST
-    return e.get("UENV_MOUNT_LIST") && e.get("UENV_VIEW");
 }
 
 namespace impl {
@@ -520,43 +514,6 @@ concretise_env(const std::vector<v1_resolved_uenv>& input_uenvs,
 // list of environment variables that are ignored in setuid applications
 // the full list is defined here:
 //      https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/generic/unsecvars.h
-std::set<std::string_view> unsecure_envvars__{
-    "GCONV_PATH",
-    "GETCONF_DIR",
-    "GLIBC_TUNABLES",
-    "HOSTALIASES",
-    "LD_AUDIT",
-    "LD_BIND_NOT",
-    "LD_BIND_NOW",
-    "LD_DEBUG",
-    "LD_DEBUG_OUTPUT",
-    "LD_DYNAMIC_WEAK",
-    "LD_LIBRARY_PATH",
-    "LD_ORIGIN_PATH",
-    "LD_PRELOAD",
-    "LD_PROFILE",
-    "LD_PROFILE_OUTPUT",
-    "LD_SHOW_AUXV",
-    "LD_VERBOSE",
-    "LD_WARN",
-    "LOCALDOMAIN",
-    "LOCPATH",
-    "MALLOC_ARENA_MAX",
-    "MALLOC_ARENA_TEST",
-    "MALLOC_MMAP_MAX_",
-    "MALLOC_MMAP_THRESHOLD_",
-    "MALLOC_PERTURB_",
-    "MALLOC_TOP_PAD_",
-    "MALLOC_TRACE",
-    "MALLOC_TRIM_THRESHOLD_",
-    "NIS_PATH",
-    "NLSPATH",
-    "RESOLV_HOST_CONF",
-    "RES_OPTIONS",
-    "TMPDIR",
-    "TZDIR",
-};
-
 envvars::state generate_environment(const env& environment,
                                     envvars::state const& base,
                                     std::optional<std::string> secure_prefix) {
@@ -564,21 +521,8 @@ envvars::state generate_environment(const env& environment,
 
     vars.apply_patch(environment.patch(), envvars::expand_delim::view);
 
-    // search the environment for variables that are security sensitive, and
-    // generate renamed copies.
-    // Performed in two stages, because directly updating in the first loop
-    // would invalidate iterators.
-    std::vector<envvars::scalar> secure_vars;
     if (secure_prefix) {
-        for (const auto& e : vars.variables()) {
-            if (unsecure_envvars__.contains(e.first)) {
-                secure_vars.push_back(
-                    {secure_prefix.value() + e.first, e.second});
-            }
-        }
-    }
-    for (const auto& var : secure_vars) {
-        vars.set(var.name, *(var.value));
+        forward_unsecure_variables(vars, *secure_prefix);
     }
     return vars;
 }
