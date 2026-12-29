@@ -12,6 +12,7 @@
 #include <uenv/concretise.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
+#include <uenv/repo_config.h>
 #include <uenv/session.h>
 #include <uenv/telemetry.h>
 #include <uenv/view.h>
@@ -105,5 +106,52 @@ parse_session_entries(std::string_view json);
 std::vector<telemetry_data>
 session_telemetry(const std::vector<session_entry>& entries, const session& s,
                   const concrete_image& c, const session_request& request);
+
+// What makes a session: the options of uenv run, uenv start and srun --uenv.
+struct session_options {
+    // the uenv list, --view and --repo, as the user gave them
+    session_request request;
+    // false with --no-default-view
+    bool use_default_views = true;
+    // --ignore-overlay and --force
+    rule_set rules;
+};
+
+// A session, ready to start.
+struct prepared_session {
+    // the environment of the command
+    envvars::state environment;
+    // the file systems to mount, as file:mount, in the order of the layers
+    std::vector<std::string> mounts;
+    // the entries of UENV_TELEMETRY, which environment also holds
+    std::vector<telemetry_data> telemetry;
+    // for the user: a check that the rule set relaxed, and a name in a value
+    // that is not set or not valid
+    std::vector<std::string> warnings;
+    // for the user: a ${@ with no closing @}. The session can start.
+    std::vector<std::string> errors;
+};
+
+// Make the session of options, and the environment of its command, from the
+// calling environment:
+//
+// 1. Parse the uenv list and the views, look up each label in repos, with the
+//    default system system_name, then make and concretise the session. The
+//    repositories are opened only if the list has a label.
+// 2. Check that each squashfs file of the session exists, and can be written
+//    in a mount list.
+// 3. Apply the patches of the views (envvars::apply_patches).
+// 4. Set UENV_MOUNT_LIST, UENV_VIEW, UENV_REQUEST, UENV_SESSION and
+//    UENV_TELEMETRY, and unset UENV_LABEL and UENV_REPO, which v1 sets. These
+//    values are set as they are, with no expansion of ${@NAME@}.
+// 5. With a forward_prefix, copy the variables that a setuid program does not
+//    get (forward_unsecure_variables).
+//
+// An error stops at the first step that fails.
+util::expected<prepared_session, std::string>
+prepare_session(const session_options& options, const repo_list& repos,
+                const std::optional<std::string>& system_name,
+                const envvars::state& calling_environment,
+                std::optional<std::string_view> forward_prefix);
 
 } // namespace uenv

@@ -9,9 +9,11 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <variant>
 #include <vector>
 
 #include <fmt/core.h>
+#include <fmt/ranges.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -19,14 +21,18 @@
 #include <uenv/concretise.h>
 #include <uenv/environment.h>
 #include <uenv/label_config.h>
+#include <uenv/lookup.h>
+#include <uenv/mount.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
 #include <uenv/parse.h>
 #include <uenv/session.h>
 #include <uenv/telemetry.h>
+#include <uenv/uenv_list.h>
 #include <uenv/view.h>
 #include <util/envvars.h>
 #include <util/expected.h>
+#include <util/fs.h>
 
 namespace uenv {
 
@@ -338,6 +344,103 @@ std::optional<session_request> request_from_env(const envvars::state& env) {
         return std::nullopt;
     }
     return *r;
+}
+
+util::expected<prepared_session, std::string>
+prepare_session(const session_options& options, const repo_list& repos,
+                const std::optional<std::string>& system_name,
+                const envvars::state& calling_environment,
+                std::optional<std::string_view> forward_prefix) {
+    using util::unexpected;
+    const auto& request = options.request;
+
+    // 1. the session, and its concretisation
+    auto list = parse_uenv_list(request.uenv, label_keys{}, system_name);
+    if (!list) {
+        return unexpected{std::move(list.error())};
+    }
+    std::vector<view_request> views;
+    if (request.view) {
+        auto v = parse_view_requests(*request.view);
+        if (!v) {
+            return unexpected{fmt::format("invalid --view '{}': {}",
+                                          *request.view, v.error().message())};
+        }
+        views = std::move(*v);
+    }
+    std::vector<opened_store> stores;
+    for (const auto& r : *list) {
+        if (std::holds_alternative<label_query>(r.what)) {
+            auto s = open_stores(repos);
+            if (!s) {
+                return unexpected{std::move(s.error())};
+            }
+            stores = std::move(*s);
+            break;
+        }
+    }
+    auto uenvs = resolve_uenvs(stores, *list);
+    if (!uenvs) {
+        return unexpected{std::move(uenvs.error())};
+    }
+    // make_session takes the list, and session_entries needs it after
+    auto s = make_session(*uenvs, options.rules);
+    if (!s) {
+        return unexpected{std::move(s.error())};
+    }
+    auto c = concretise(*s, views, options.use_default_views);
+    if (!c) {
+        return unexpected{std::move(c.error())};
+    }
+
+    // 2. the squashfs files
+    prepared_session out;
+    for (const auto& l : s->layers()) {
+        // concretise makes sure that each layer has a file
+        const auto& file = *l.layer.store.file;
+        if (auto r = util::check_file(file); !r) {
+            return unexpected{fmt::format("the squashfs file {} of the layer "
+                                          "'{}' {}",
+                                          file.string(), l.alias, r.error())};
+        }
+        if (auto r = check_mount_list_path(file); !r) {
+            return unexpected{
+                fmt::format("the layer '{}': {}", l.alias, r.error())};
+        }
+        out.mounts.push_back(fmt::format("{}:{}", file.string(), l.mount));
+    }
+
+    // 3. the patches of the views
+    out.environment = calling_environment;
+    auto report = envvars::apply_patches(out.environment, c->patches);
+
+    // 4. the variables of the session
+    std::vector<std::string> loaded;
+    for (const auto& v : c->views) {
+        loaded.push_back(format_as(v.name));
+    }
+    const auto entries = session_entries(*uenvs, *s, *c);
+    out.telemetry = session_telemetry(entries, *s, *c, request);
+    auto& env = out.environment;
+    env.set("UENV_MOUNT_LIST", fmt::format("{}", fmt::join(out.mounts, ",")));
+    env.set("UENV_VIEW", fmt::format("{}", fmt::join(loaded, ",")));
+    env.set("UENV_REQUEST", to_string(request));
+    env.set("UENV_SESSION", to_string(entries));
+    env.set("UENV_TELEMETRY", to_string(out.telemetry));
+    env.unset("UENV_LABEL");
+    env.unset("UENV_REPO");
+
+    // 5. the variables that a setuid program does not get
+    if (forward_prefix) {
+        forward_unsecure_variables(env, *forward_prefix);
+    }
+
+    out.warnings = s->warnings();
+    for (auto& w : report.warnings) {
+        out.warnings.push_back(std::move(w));
+    }
+    out.errors = std::move(report.errors);
+    return out;
 }
 
 } // namespace uenv

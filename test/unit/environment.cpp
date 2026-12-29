@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,10 +13,14 @@
 
 #include <uenv/concretise.h>
 #include <uenv/environment.h>
+#include <uenv/repo_config.h>
 #include <uenv/session.h>
+#include <uenv/store.h>
 #include <util/envvars.h>
+#include <util/fs.h>
 
 #include "model_fixtures.h"
+#include "store_fixtures.h"
 
 using namespace fixtures;
 using uenv::session_entry;
@@ -316,4 +322,203 @@ TEST_CASE("environment: in a session, and the variables for a setuid program",
     REQUIRE_FALSE(env.get("FWD_PATH"));
     REQUIRE_FALSE(env.get("FWD_UENV_VIEW"));
     REQUIRE(env.variables().size() == 7u);
+}
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// the squashfs files that the test setup makes, or nothing
+std::optional<fs::path> standalone() {
+    auto exe = util::exe_path();
+    if (!exe) {
+        return std::nullopt;
+    }
+    auto p = exe->parent_path() / "data/sqfs/apptool/standalone";
+    if (!fs::is_regular_file(p / "app43.squashfs")) {
+        return std::nullopt;
+    }
+    return p;
+}
+
+uenv::repo_list repos_of(std::vector<uenv::repo_description> v) {
+    uenv::repo_list l;
+    l.accumulate(v);
+    return l;
+}
+
+uenv::session_options options_of(std::string uenv,
+                                 std::optional<std::string> view = {}) {
+    return {.request = {.uenv = std::move(uenv), .view = std::move(view)}};
+}
+
+} // namespace
+
+TEST_CASE("environment: prepare_session", "[uenv_environment]") {
+    auto data = standalone();
+    if (!data) {
+        SKIP("the squashfs images of the tests are not there");
+    }
+    const auto app = (*data / "app43.squashfs").string();
+    const auto tool = (*data / "tool.squashfs").string();
+    const auto dir = util::make_temp_dir().value();
+    // a v1 repository that the user can write: open_stores refuses it
+    fs::create_directories(dir / "v1");
+    std::ofstream(dir / "v1" / "index.db") << "";
+    const auto v1 = repos_of({{.name = "v1", .path = dir / "v1"}});
+
+    envvars::state calling;
+    calling.set("PATH", "/bin");
+    calling.set("LD_LIBRARY_PATH", "/lib");
+    calling.set("UENV_LABEL", "old");
+    calling.set("UENV_REPO", "old");
+
+    SECTION("squashfs files: the repositories are not opened") {
+        const auto opts = options_of(fmt::format("{},{}", app, tool), "app");
+        auto p = uenv::prepare_session(opts, v1, std::nullopt, calling, "FWD_");
+        REQUIRE(p);
+        REQUIRE(p->mounts.size() == 2u);
+        REQUIRE(p->mounts[0] == app + ":/user-environment");
+        REQUIRE(p->errors.empty());
+        const auto& env = p->environment;
+        REQUIRE(env.get("PATH") == "/user-environment/env/app/bin:/bin");
+        REQUIRE(env.get("UENV_MOUNT_LIST") ==
+                fmt::format("{},{}", p->mounts[0], p->mounts[1]));
+        // app, then the default view of tool
+        REQUIRE(env.get("UENV_VIEW") == "app:app,tool:defaultwombat");
+        REQUIRE(env.get("WOMBAT") == "soup");
+        REQUIRE(uenv::parse_session_request(*env.get("UENV_REQUEST")) ==
+                opts.request);
+        auto entries = uenv::parse_session_entries(*env.get("UENV_SESSION"));
+        REQUIRE(entries);
+        REQUIRE(entries->size() == 2u);
+        REQUIRE((*entries)[0].kind == kind::file);
+        REQUIRE((*entries)[0].label == app);
+        auto t = uenv::parse_telemetry(*env.get("UENV_TELEMETRY"));
+        REQUIRE(t);
+        REQUIRE(t->size() == 2u);
+        REQUIRE((*t)[0].views == strings{"app"});
+        REQUIRE((*t)[0].request_view == "app");
+        REQUIRE(p->telemetry.size() == 2u);
+        REQUIRE_FALSE(env.get("UENV_LABEL"));
+        REQUIRE_FALSE(env.get("UENV_REPO"));
+        REQUIRE(env.get("FWD_LD_LIBRARY_PATH") == "/lib");
+        REQUIRE(uenv::in_uenv_session(env));
+        // the calling environment does not change
+        REQUIRE(calling.get("PATH") == "/bin");
+    }
+    SECTION("no default view, and no forward") {
+        auto opts = options_of(tool);
+        opts.use_default_views = false;
+        auto p = uenv::prepare_session(opts, v1, std::nullopt, calling,
+                                       std::nullopt);
+        REQUIRE(p);
+        REQUIRE(p->environment.get("UENV_VIEW") == "");
+        REQUIRE_FALSE(p->environment.get("WOMBAT"));
+        REQUIRE(p->environment.get("PATH") == "/bin");
+        REQUIRE_FALSE(p->environment.get("FWD_LD_LIBRARY_PATH"));
+        REQUIRE(uenv::in_uenv_session(p->environment));
+    }
+    SECTION("the values of the views read the calling environment") {
+        calling.set("USER", "bob");
+        // a value of the calling environment is not expanded
+        calling.set("PATH", "${@USER@}");
+        auto p = uenv::prepare_session(options_of(tool, "wombat,tool"), v1,
+                                       std::nullopt, calling, std::nullopt);
+        REQUIRE(p);
+        REQUIRE(p->environment.get("WOMBAT") == "soup for bob");
+        REQUIRE(p->environment.get("PATH") ==
+                "/user-tools/env/tool/bin:${@USER@}");
+        REQUIRE(p->warnings.empty());
+        REQUIRE(p->errors.empty());
+    }
+    SECTION("the report of the patches: the session starts") {
+        auto p = uenv::prepare_session(options_of(tool, "wombat"), v1,
+                                       std::nullopt, calling, std::nullopt);
+        REQUIRE(p);
+        REQUIRE(p->environment.get("WOMBAT") == "soup for ");
+        REQUIRE(p->warnings ==
+                strings{"the variable USER is not set: it is replaced with "
+                        "an empty string"});
+        // a meta/env.json next to the squashfs file comes first
+        fs::copy_file(app, dir / "store.squashfs");
+        fs::create_directories(dir / "meta");
+        std::ofstream(dir / "meta" / "env.json") << R"({
+            "name": "broken", "mount": "/user-environment", "description": "",
+            "views": {"v": {"root": "/user-environment", "env": {
+                "version": 1, "type": "augment",
+                "values": {"list": {}, "scalar": {"B": "a${@USER"}}}}}})";
+        p = uenv::prepare_session(
+            options_of((dir / "store.squashfs").string(), "v"), v1,
+            std::nullopt, calling, std::nullopt);
+        REQUIRE(p);
+        REQUIRE(p->environment.get("B") == "a");
+        REQUIRE(p->errors.size() == 1u);
+        REQUIRE(p->errors[0].starts_with("the value 'a${@USER' has '${@'"));
+    }
+    SECTION("errors") {
+        auto error = [&](uenv::session_options opts,
+                         const uenv::repo_list& repos) {
+            auto p = uenv::prepare_session(opts, repos, std::nullopt, calling,
+                                           std::nullopt);
+            REQUIRE_FALSE(p);
+            return p.error();
+        };
+        REQUIRE(error(options_of(""), v1).starts_with("invalid list of uenv"));
+        REQUIRE(error(options_of(app, "a:b:c"), v1)
+                    .starts_with("invalid --view 'a:b:c': "));
+        REQUIRE(error(options_of(app, "none"), v1)
+                    .starts_with("'none' is not a view of the session"));
+        // a label opens the repositories
+        REQUIRE(error(options_of("app"), v1)
+                    .starts_with(fmt::format("the repository {} is out of date",
+                                             (dir / "v1").string())));
+    }
+}
+
+TEST_CASE("environment: prepare_session of a layer in a repository",
+          "[uenv_environment]") {
+    const auto dir = util::make_temp_dir().value();
+    auto s = uenv::store::create(dir / "repo").value();
+    const auto base =
+        fixtures::put_layer(s, dir, "base", "/user-environment", "base fs");
+    REQUIRE(s.record(*base.digest()));
+    const auto repos = repos_of({{.name = "default", .path = dir / "repo"}});
+    const auto blob = s.blob_path(*base.store.digest);
+
+    SECTION("the layer") {
+        auto p = uenv::prepare_session(options_of("+base"), repos, std::nullopt,
+                                       {}, std::nullopt);
+        REQUIRE(p);
+        REQUIRE(p->mounts == strings{blob.string() + ":/user-environment"});
+        auto e =
+            uenv::parse_session_entries(*p->environment.get("UENV_SESSION"));
+        REQUIRE(e);
+        REQUIRE(e->at(0).kind == kind::layer);
+        REQUIRE(e->at(0).repo ==
+                fmt::format("default:{}", (dir / "repo").string()));
+    }
+    SECTION("a warning of the session") {
+        // base is not relocatable: --force makes the move a warning
+        auto opts = options_of("+base:/opt/base");
+        REQUIRE_FALSE(
+            uenv::prepare_session(opts, repos, std::nullopt, {}, std::nullopt));
+        opts.rules.force = true;
+        auto p =
+            uenv::prepare_session(opts, repos, std::nullopt, {}, std::nullopt);
+        REQUIRE(p);
+        REQUIRE(p->mounts == strings{blob.string() + ":/opt/base"});
+        REQUIRE(p->warnings.size() == 1u);
+        REQUIRE(p->errors.empty());
+    }
+    SECTION("a squashfs file that is missing") {
+        fs::remove(blob);
+        auto p = uenv::prepare_session(options_of("+base"), repos, std::nullopt,
+                                       {}, std::nullopt);
+        REQUIRE_FALSE(p);
+        REQUIRE(p.error() ==
+                fmt::format("the squashfs file {} of the layer 'base' does "
+                            "not exist",
+                            blob.string()));
+    }
 }
