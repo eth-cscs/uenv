@@ -117,6 +117,7 @@ unit_src = [
         'unit/join_context.cpp',
         'unit/layer.cpp',
         'unit/layer_rules.cpp',
+        'unit/listing.cpp',
         'unit/lookup.cpp',
         'unit/lex.cpp',
         'unit/main.cpp',
@@ -178,7 +179,9 @@ unit = executable('unit',
         build_by_default: true,
         install: false)
 
-test('unit', unit, is_parallel : false)
+# the whole suite is one test: under the sanitizers it takes longer than the
+# default timeout of meson (30 s) on a CI runner
+test('unit', unit, is_parallel : false, timeout : 300)
 if uenv_cli
   cli_env = []
   if uenv_squashfs_mount
