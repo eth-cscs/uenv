@@ -107,6 +107,14 @@ layer_record layer_record_of(const layer& l) {
                         .squashfs_size = l.store.size};
 }
 
+// the error of a repository that has only a v1 part
+std::string out_of_date(const fs::path& root) {
+    return fmt::format(
+        "the repository {0} is out of date: update it with `uenv repo update "
+        "{0}`",
+        root.string());
+}
+
 } // namespace
 
 repo_layout inspect_repo(const fs::path& root) {
@@ -135,10 +143,7 @@ util::expected<store, std::string> store::open(const fs::path& root,
     }
     switch (inspect_repo(root)) {
     case repo_layout::v1_only:
-        return unexpected{fmt::format(
-            "the repository {} has only a v1 part: run `uenv repo update` to "
-            "convert it",
-            root.string())};
+        return unexpected{out_of_date(root)};
     case repo_layout::none:
         return unexpected{
             fmt::format("there is no repository at {}", root.string())};
@@ -160,10 +165,7 @@ util::expected<store, std::string> store::create(const fs::path& root) {
     case repo_layout::v2:
         return open(root, util::sqlite::open_mode::readwrite);
     case repo_layout::v1_only:
-        return unexpected{fmt::format(
-            "the repository {} has only a v1 part: run `uenv repo update` to "
-            "convert it",
-            root.string())};
+        return unexpected{out_of_date(root)};
     case repo_layout::invalid:
         return unexpected{fmt::format("{} is not a repository", root.string())};
     case repo_layout::none:

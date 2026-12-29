@@ -116,9 +116,10 @@ TEST_CASE("store: what is not a v2 repository", "[store]") {
     // a v1 repository: it is converted by the migration, not here
     fs::create_directories(dir / "v1");
     write(dir / "v1" / "index.db", "");
-    const auto v1 = fmt::format("the repository {} has only a v1 part: run "
-                                "`uenv repo update` to convert it",
-                                (dir / "v1").string());
+    const auto v1 = fmt::format(
+        "the repository {0} is out of date: update it with `uenv repo update "
+        "{0}`",
+        (dir / "v1").string());
     REQUIRE(error(store::open(dir / "v1", mode::readwrite)) == v1);
     REQUIRE(error(store::create(dir / "v1")) == v1);
     REQUIRE_FALSE(fs::exists(dir / "v1" / "v2"));

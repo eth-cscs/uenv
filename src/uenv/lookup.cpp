@@ -126,8 +126,9 @@ open_stores(const repo_list& repos) {
         if (inspect_repo(r.path) == repo_layout::v1_only &&
             util::file_access_level(r.path) != util::file_level::readwrite) {
             spdlog::warn(
-                "the repository {} is compatible with an older version of "
-                "uenv, and is read only: it is skipped until it is updated",
+                "the repository {0} is out of date, and you can not write to "
+                "it: it is skipped. Its owner can update it with `uenv repo "
+                "update {0}`",
                 r.path.string());
             continue;
         }
