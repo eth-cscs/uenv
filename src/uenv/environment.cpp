@@ -1,15 +1,25 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <vector>
 
 #include <fmt/core.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#include <oci/digest.h>
+#include <uenv/concretise.h>
 #include <uenv/environment.h>
+#include <uenv/label_config.h>
+#include <uenv/mount_point.h>
+#include <uenv/name.h>
+#include <uenv/session.h>
 #include <util/envvars.h>
 #include <util/expected.h>
 
@@ -33,6 +43,36 @@ std::optional<std::string> optional_at(const nlohmann::json& j,
     return it->get<std::string>();
 }
 
+const char* kind_string(session_entry::kind_t k) {
+    switch (k) {
+    case session_entry::kind_t::layer:
+        return "layer";
+    case session_entry::kind_t::file:
+        return "file";
+    case session_entry::kind_t::image:
+        break;
+    }
+    return "image";
+}
+
+// the value of a parse, or an exception that the parse of the JSON reports
+template <typename T, typename E>
+T value_of(util::expected<T, E> r, std::string_view what) {
+    if (!r) {
+        if constexpr (std::is_same_v<E, std::string>) {
+            throw std::runtime_error(fmt::format("{}: {}", what, r.error()));
+        } else {
+            throw std::runtime_error(
+                fmt::format("{}: {}", what, r.error().message()));
+        }
+    }
+    return std::move(*r);
+}
+
+uenv::name name_at(const nlohmann::json& j, const char* key) {
+    return value_of(uenv::name::parse(j.at(key).get<std::string>()), key);
+}
+
 } // namespace
 
 std::string to_string(const session_request& r) {
@@ -53,6 +93,126 @@ parse_session_request(std::string_view json) {
                                .repo = optional_at(j, "repo")};
     } catch (const std::exception& e) {
         return unexpected{fmt::format("invalid request: {}", e.what())};
+    }
+}
+
+std::vector<session_entry>
+session_entries(const std::vector<resolved_uenv>& uenvs, const session& s,
+                const concrete_image& c) {
+    std::vector<session_entry> out;
+    // make_session keeps the order of the list, one session_uenv for each uenv
+    const auto& in_session = s.uenvs();
+    for (std::size_t i = 0; i < in_session.size(); ++i) {
+        const auto& u = uenvs.at(i);
+        session_entry e{.name = in_session[i].name,
+                        .label = fmt::format("{}", u.source.label()),
+                        .repo = u.repo};
+        if (!u.source.is_layer()) {
+            e.digest = u.source.as_image().digest();
+        } else if (auto d = u.source.as_layer().digest()) {
+            e.kind = session_entry::kind_t::layer;
+            e.digest = *d;
+        } else {
+            e.kind = session_entry::kind_t::file;
+            if (const auto& f = u.source.as_layer().store.file) {
+                e.label = f->string();
+            }
+        }
+        for (const auto& alias : in_session[i].layers) {
+            for (const auto& l : s.layers()) {
+                if (l.alias == alias) {
+                    e.layers.push_back(
+                        {.alias = alias,
+                         .label = fmt::format("{}", l.layer.label),
+                         .mount = l.mount});
+                }
+            }
+        }
+        out.push_back(std::move(e));
+    }
+    // a view with no uenv is a view of the one uenv of the list
+    for (const auto& v : c.views) {
+        auto owner = v.prefix;
+        if (!owner && out.size() == 1u) {
+            owner = out.front().name;
+        }
+        for (auto& e : out) {
+            if (owner == e.name) {
+                e.views.push_back(v.name);
+            }
+        }
+    }
+    return out;
+}
+
+std::string to_string(const std::vector<session_entry>& entries) {
+    auto j = nlohmann::json::array();
+    for (const auto& e : entries) {
+        auto layers = nlohmann::json::array();
+        for (const auto& l : e.layers) {
+            layers.push_back({{"alias", l.alias.string()},
+                              {"label", l.label},
+                              {"mount", l.mount.string()}});
+        }
+        auto views = nlohmann::json::array();
+        for (const auto& v : e.views) {
+            views.push_back(v.string());
+        }
+        j.push_back({{"name", e.name.string()},
+                     {"kind", kind_string(e.kind)},
+                     {"label", e.label},
+                     {"digest",
+                      e.digest ? nlohmann::json(e.digest->string()) : nullptr},
+                     {"repo", json_of(e.repo)},
+                     {"layers", layers},
+                     {"views", views}});
+    }
+    return j.dump();
+}
+
+util::expected<std::vector<session_entry>, std::string>
+parse_session_entries(std::string_view json) {
+    try {
+        const auto j = nlohmann::json::parse(json);
+        if (!j.is_array()) {
+            return unexpected{std::string{"the session is not a JSON array"}};
+        }
+        std::vector<session_entry> out;
+        for (const auto& item : j) {
+            session_entry e{.name = name_at(item, "name"),
+                            .label = item.at("label").get<std::string>(),
+                            .repo = optional_at(item, "repo")};
+            const auto kind = item.at("kind").get<std::string>();
+            if (kind == "layer") {
+                e.kind = session_entry::kind_t::layer;
+            } else if (kind == "file") {
+                e.kind = session_entry::kind_t::file;
+            } else if (kind != "image") {
+                return unexpected{fmt::format(
+                    "invalid session: the kind '{}' is not image, layer or "
+                    "file",
+                    kind)};
+            }
+            if (auto d = optional_at(item, "digest")) {
+                e.digest = value_of(oci::digest::parse(*d), "digest");
+            }
+            for (const auto& l : item.at("layers")) {
+                e.layers.push_back(
+                    {.alias = name_at(l, "alias"),
+                     .label = l.at("label").get<std::string>(),
+                     .mount = value_of(
+                         mount_point::parse(l.at("mount").get<std::string>()),
+                         "mount")});
+            }
+            for (const auto& v : item.at("views")) {
+                e.views.push_back(
+                    value_of(uenv::name::parse(v.get<std::string>()), "view"));
+            }
+            out.push_back(std::move(e));
+        }
+        return out;
+    } catch (const std::exception& e) {
+        return unexpected{fmt::format("invalid session: {}", e.what())};
     }
 }
 

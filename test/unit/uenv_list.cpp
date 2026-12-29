@@ -134,6 +134,8 @@ TEST_CASE("uenv_list: resolve", "[uenv_list]") {
         REQUIRE_FALSE(image.source.is_layer());
         REQUIRE(image.source.as_image().digest() == r.image);
         REQUIRE(image.source.as_image().layers().size() == 2u);
+        REQUIRE(image.repo ==
+                fmt::format("repo:{}", (r.dir / "repo").string()));
         const auto& layer = (*u)[1];
         REQUIRE_FALSE(layer.alias);
         REQUIRE(layer.mount == mp("/opt/other"));
@@ -180,6 +182,7 @@ TEST_CASE("uenv_list: resolve one uenv", "[uenv_list]") {
         REQUIRE(u->source.as_layer().mount == mp("/ue"));
         REQUIRE(u->source.as_layer().store.file == r.dir / "app.squashfs");
         REQUIRE_FALSE(u->source.as_layer().digest());
+        REQUIRE_FALSE(u->repo);
     }
     SECTION("a label that is not found") {
         auto u = uenv::resolve_uenv(r.stores, one("other"));

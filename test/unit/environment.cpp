@@ -3,13 +3,53 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_all.hpp>
+#include <fmt/core.h>
+#include <nlohmann/json.hpp>
 
+#include <uenv/concretise.h>
 #include <uenv/environment.h>
+#include <uenv/session.h>
 #include <util/envvars.h>
 
+#include "model_fixtures.h"
+
+using namespace fixtures;
+using uenv::session_entry;
 using uenv::session_request;
+using kind = uenv::session_entry::kind_t;
+
+namespace {
+
+uenv::resolved_uenv uenv_of(uenv::image_or_layer x,
+                            std::optional<const char*> alias = {},
+                            std::optional<const char*> mount = {},
+                            std::optional<std::string> repo = {}) {
+    uenv::resolved_uenv it{.source = std::move(x), .repo = std::move(repo)};
+    if (alias) {
+        it.alias = n(*alias);
+    }
+    if (mount) {
+        it.mount = mp(*mount);
+    }
+    return it;
+}
+
+// the entries of the session of the list, with its default views
+std::vector<session_entry> entries(std::vector<uenv::resolved_uenv> uenvs) {
+    const auto s = uenv::make_session(uenvs, {}).value();
+    const auto c = uenv::concretise(s, {}, true).value();
+    return uenv::session_entries(uenvs, s, c);
+}
+
+session_entry::layer_t layer_of(const char* alias, const char* label,
+                                const char* mount) {
+    return {.alias = n(alias), .label = label, .mount = mp(mount)};
+}
+
+} // namespace
 
 TEST_CASE("environment: the request of a session", "[uenv_environment]") {
     SECTION("to and from JSON") {
@@ -45,5 +85,107 @@ TEST_CASE("environment: the request of a session", "[uenv_environment]") {
         // not valid: ignored
         env.set("UENV_REQUEST", "app");
         REQUIRE_FALSE(uenv::request_from_env(env));
+    }
+}
+
+TEST_CASE("environment: the entries of a session", "[uenv_environment]") {
+    SECTION("one image") {
+        const auto e = entries({uenv_of(my_env(), {}, {}, "default:/repo")});
+        REQUIRE(e == std::vector<session_entry>{
+                         {.name = n("my-env"),
+                          .kind = kind::image,
+                          .label = "my-env/1.0:v1",
+                          .repo = "default:/repo",
+                          .layers = {layer_of("prgenv-gnu", "prgenv-gnu/1.0:v1",
+                                              "/user-environment"),
+                                     layer_of("tools", "tools/1.0:v1",
+                                              "/user-environment/tools")},
+                          .views = {n("dev")}}});
+    }
+    SECTION("a layer, and a squashfs file") {
+        const auto file = make_layer({.name = "app",
+                                      .mount = "/user-environment",
+                                      .file = "/images/app.squashfs"});
+        const auto e = entries(
+            {uenv_of(file, "app"),
+             uenv_of(make_layer(tools), "t", "/opt/tools", "default:/repo")});
+        REQUIRE(e.size() == 2u);
+        REQUIRE(e[0].name == n("app"));
+        REQUIRE(e[0].kind == kind::file);
+        REQUIRE(e[0].label == "/images/app.squashfs");
+        REQUIRE_FALSE(e[0].digest);
+        REQUIRE_FALSE(e[0].repo);
+        REQUIRE(e[0].layers == std::vector{layer_of("app", "app/1.0:v1",
+                                                    "/user-environment")});
+        REQUIRE(e[0].views.empty());
+        REQUIRE(e[1].kind == kind::layer);
+        REQUIRE(e[1].label == "tools/1.0:v1");
+        REQUIRE(e[1].digest == digest('d'));
+        REQUIRE(e[1].repo == "default:/repo");
+        // the layer is at the mount point of the list, and its view is in
+        // the session as t:tools
+        REQUIRE(e[1].layers ==
+                std::vector{layer_of("t", "tools/1.0:v1", "/opt/tools")});
+        REQUIRE(e[1].views == std::vector{n("tools")});
+    }
+    SECTION("two images that share a layer") {
+        const auto e = entries({uenv_of(py_env()), uenv_of(dbg_env())});
+        REQUIRE(e.size() == 2u);
+        // the base is in both
+        REQUIRE(e[0].layers.front() == layer_of("prgenv-gnu",
+                                                "prgenv-gnu/1.0:v1",
+                                                "/user-environment"));
+        REQUIRE(e[1].layers.front() == e[0].layers.front());
+        REQUIRE(e[0].views == std::vector{n("py")});
+        REQUIRE(e[1].views == std::vector{n("dbg")});
+    }
+}
+
+TEST_CASE("environment: UENV_SESSION", "[uenv_environment]") {
+    const std::vector<session_entry> in{
+        {.name = n("solver-viz"),
+         .kind = kind::image,
+         .label = "solver-viz/1.0:v1",
+         .digest = digest('a'),
+         .repo = "default:/repo",
+         .layers = {layer_of("base", "base/1.0:v1", "/user-environment")},
+         .views = {n("viz")}},
+        {.name = n("app"),
+         .kind = kind::file,
+         .label = "/images/app.squashfs",
+         .layers = {layer_of("app", "app", "/ue")}}};
+    SECTION("to and from JSON") {
+        const auto text = uenv::to_string(in);
+        REQUIRE(text.starts_with(fmt::format(
+            R"([{{"digest":"{}","kind":"image","label":)"
+            R"("solver-viz/1.0:v1","layers":[{{"alias":"base",)"
+            R"("label":"base/1.0:v1","mount":"/user-environment"}}],)"
+            R"("name":"solver-viz","repo":"default:/repo",)"
+            R"("views":["viz"]}},)",
+            digest('a').string())));
+        REQUIRE(uenv::parse_session_entries(text) == in);
+        REQUIRE(uenv::parse_session_entries("[]") ==
+                std::vector<session_entry>{});
+    }
+    SECTION("errors") {
+        const auto good = nlohmann::json::parse(uenv::to_string(in));
+        auto changed = [&](auto&& f) {
+            auto j = good;
+            f(j[0]);
+            return uenv::parse_session_entries(j.dump());
+        };
+        for (auto r :
+             {uenv::parse_session_entries("{}"),
+              uenv::parse_session_entries("[1]"),
+              changed([](auto& e) { e["kind"] = "other"; }),
+              changed([](auto& e) { e["name"] = "a b"; }),
+              changed([](auto& e) { e["digest"] = "sha256:x"; }),
+              changed([](auto& e) { e["layers"][0]["mount"] = "rel"; }),
+              changed([](auto& e) { e["views"] = {1}; }),
+              changed([](auto& e) { e.erase("label"); })}) {
+            REQUIRE_FALSE(r);
+            REQUIRE((r.error().starts_with("invalid session: ") ||
+                     r.error() == "the session is not a JSON array"));
+        }
     }
 }
