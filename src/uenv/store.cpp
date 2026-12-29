@@ -283,23 +283,23 @@ store::put_file(const fs::path& src,
     }
     const auto d = oci::digest::sha256(*sha);
     const auto path = blob_path(d);
+    // the size of the bytes that were hashed
     std::error_code ec;
-    if (has_blob(d)) {
-        fs::remove(part, ec);
-        util::touch(path);
-    } else {
-        fs::rename(part, path, ec);
-        if (ec) {
-            fs::remove(part, ec);
-            return unexpected{
-                fmt::format("unable to move {} into the store: {}",
-                            src.string(), ec.message())};
-        }
-    }
-    const auto size = fs::file_size(path, ec);
+    const auto size = fs::file_size(part, ec);
     if (ec) {
+        fs::remove(part, ec);
         return unexpected{
-            fmt::format("unable to read {}: {}", path.string(), ec.message())};
+            fmt::format("unable to read {}: {}", part.string(), ec.message())};
+    }
+    // The copy replaces a blob that is in the store: the blob is not read
+    // again after it is stored, and can be damaged, for example cut short when
+    // the disk was full. The rename is atomic, and a mount of the blob keeps
+    // the file that it opened.
+    fs::rename(part, path, ec);
+    if (ec) {
+        fs::remove(part, ec);
+        return unexpected{fmt::format("unable to move {} into the store: {}",
+                                      src.string(), ec.message())};
     }
     return storage{.size = size, .digest = d, .file = path};
 }

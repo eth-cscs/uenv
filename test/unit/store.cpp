@@ -199,6 +199,20 @@ TEST_CASE("store: put_file", "[store]") {
     REQUIRE(fs::last_write_time(*st->file) > old + std::chrono::hours(47));
     REQUIRE(files_in(dir / "repo" / "v2" / "tmp").empty());
 
+    // a blob that was damaged, for example cut short: the copy replaces it
+    write(*st->file, "cut");
+    std::ifstream open_blob{*st->file};
+    auto again = s.put_file(dir / "image.squashfs");
+    REQUIRE(again);
+    REQUIRE(again->digest == d);
+    REQUIRE(again->size == content.size());
+    REQUIRE(util::read_file(*again->file).value() == content);
+    REQUIRE(files_in(dir / "repo" / "v2" / "tmp").empty());
+    // a file that is open, for example by a mount, is not changed
+    std::string seen;
+    std::getline(open_blob, seen);
+    REQUIRE(seen == "cut");
+
     // a file that can not be read
     auto r = s.put_file(dir / "none");
     REQUIRE_FALSE(r);

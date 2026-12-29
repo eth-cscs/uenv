@@ -115,6 +115,7 @@ class store {
 
     // Copy the squashfs file src into the store. Gives the file system image:
     // its digest, its size, and its blob as the file. src is read once.
+    // A blob with the digest that is in the store is replaced by the copy.
     // `progress` is called with the number of bytes copied.
     util::expected<storage, std::string>
     put_file(const std::filesystem::path& src,
