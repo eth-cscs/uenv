@@ -160,113 +160,88 @@ url = "https://my-elastic")"sv;
         REQUIRE(result->elastic_config.value() == "https://my-elastic");
     }
     {
-        // registry config incl. the optional listing_url override
+        // registries, with and without a namespace, and the default
         const std::string_view input = R"(
+default_registry = 'deploy'
+[[registries]]
+name = 'deploy'
+url = 'jfrog.svc.cscs.ch/uenv'
+namespace = 'production/deploy'
+[[registries]]
+name = 'local'
+url = 'http://127.0.0.1:5000')"sv;
+        auto result = parse_config_toml(toml::parse(input), {});
+        REQUIRE(result);
+        REQUIRE(result->registries.size() == 2u);
+        const auto& deploy = result->registries[0];
+        REQUIRE(deploy.name.string() == "deploy");
+        // a url with no scheme, as the CSCS deployment writes it, is https
+        REQUIRE(deploy.url.string() == "https://jfrog.svc.cscs.ch/uenv");
+        REQUIRE(deploy.namespace_parts.size() == 2u);
+        REQUIRE(deploy.namespace_parts[0].string() == "production");
+        REQUIRE(deploy.namespace_parts[1].string() == "deploy");
+        const auto& local = result->registries[1];
+        // an explicit http:// is kept, so that a local registry can be used
+        REQUIRE(local.url.string() == "http://127.0.0.1:5000");
+        REQUIRE(local.namespace_parts.empty());
+        REQUIRE(result->default_registry);
+        REQUIRE(result->default_registry->string() == "deploy");
+    }
+    {
+        // the [registry] table of uenv 10 is ignored, with each of its keys:
+        // the rest of the file is read
+        const std::string_view input = R"(
+system_name = 'daint'
 [registry]
 url = "jfrog.svc.cscs.ch/uenv"
 default_namespace = "deploy"
-listing_url = "http://127.0.0.1:8080/list")"sv;
-        auto result = parse_config_toml(toml::parse(input), {});
-        REQUIRE(result);
-        REQUIRE(result->registry);
-        // the url is parsed at load, and a scheme-less config value - the form
-        // the CSCS deployment uses - is defaulted to https.
-        REQUIRE(result->registry->url.string() ==
-                "https://jfrog.svc.cscs.ch/uenv");
-        REQUIRE(result->registry->default_namespace == "deploy");
-        REQUIRE(result->registry->listing_url);
-        REQUIRE(result->registry->listing_url->string() ==
-                "http://127.0.0.1:8080/list");
-    }
-    {
-        // listing_url is optional
-        const std::string_view input = R"(
-[registry]
-url = "jfrog.svc.cscs.ch/uenv"
-default_namespace = "deploy")"sv;
-        auto result = parse_config_toml(toml::parse(input), {});
-        REQUIRE(result);
-        REQUIRE(result->registry);
-        REQUIRE(!result->registry->listing_url);
-    }
-    {
-        // artifactory_url is gone, but the key must still parse rather than
-        // being rejected as unknown: a system config that uenv cannot parse is
-        // discarded wholesale, which would take registry.url and system_name
-        // with it. Tolerating the key is what lets a test build run on a
-        // production system whose config has not been updated yet. Its value
-        // is ignored entirely, so even a nonsense one must not fail the parse.
-        const std::string_view input = R"(
-[registry]
-url = "jfrog.svc.cscs.ch/uenv"
-default_namespace = "deploy"
+listing_url = "not even a url"
 artifactory_url = "not even a url")"sv;
         auto result = parse_config_toml(toml::parse(input), {});
         REQUIRE(result);
-        REQUIRE(result->registry);
-        // the rest of the section is unaffected by its presence
-        REQUIRE(result->registry->url.string() ==
-                "https://jfrog.svc.cscs.ch/uenv");
-        REQUIRE(result->registry->default_namespace == "deploy");
+        REQUIRE(result->registries.empty());
+        REQUIRE(result->system_name == "daint");
     }
     {
-        // an unknown key in [registry] is still an error: tolerating the one
-        // retired key must not turn into tolerating typos.
+        // the label keys
         const std::string_view input = R"(
-[registry]
-url = "jfrog.svc.cscs.ch/uenv"
-default_namespace = "deploy"
-artifactroy_url = "a typo")"sv;
-        auto result = parse_config_toml(toml::parse(input), {});
-        REQUIRE_FALSE(result);
-        REQUIRE(result.error().message.find("artifactroy_url") !=
-                std::string::npos);
-    }
-    {
-        // an explicit http:// is honoured, so a local registry can be used
-        const std::string_view input = R"(
-[registry]
-url = "http://127.0.0.1:5000/uenv"
-default_namespace = "deploy")"sv;
+[label]
+at = 'cluster'
+percent = 'gpu')"sv;
         auto result = parse_config_toml(toml::parse(input), {});
         REQUIRE(result);
-        REQUIRE(result->registry->url.string() == "http://127.0.0.1:5000/uenv");
+        REQUIRE(result->label_at->string() == "cluster");
+        REQUIRE(result->label_percent->string() == "gpu");
     }
     {
-        // a malformed registry url is caught when the config is read, rather
-        // than half way through a push, and the error names the key.
-        const std::string_view input = R"(
-[registry]
-url = "bad host/uenv"
-default_namespace = "deploy")"sv;
-        auto result = parse_config_toml(toml::parse(input), {});
-        REQUIRE_FALSE(result);
-        REQUIRE(result.error().message.find("registry.url") !=
-                std::string::npos);
-    }
-    {
-        // only http(s) can be spoken to a registry; anything else is refused at
-        // the boundary rather than by whatever eventually tries to fetch it.
-        const std::string_view input = R"(
-[registry]
-url = "file://somewhere/uenv"
-default_namespace = "deploy")"sv;
-        auto result = parse_config_toml(toml::parse(input), {});
-        REQUIRE_FALSE(result);
-        REQUIRE(result.error().message.find("http or https") !=
-                std::string::npos);
-    }
-    {
-        // the optional endpoints are validated too, and named
-        const std::string_view input = R"(
-[registry]
-url = "jfrog.svc.cscs.ch/uenv"
-default_namespace = "deploy"
-listing_url = "bad host/list")"sv;
-        auto result = parse_config_toml(toml::parse(input), {});
-        REQUIRE_FALSE(result);
-        REQUIRE(result.error().message.find("registry.listing_url") !=
-                std::string::npos);
+        // the errors name the key
+        for (const auto& [body, key] :
+             std::vector<std::pair<std::string_view, std::string_view>>{
+                 {"[[registries]]\nname='a'\nurl='bad host/uenv'\n",
+                  "registries.url"},
+                 {"[[registries]]\nname='a'\nurl='file://x/uenv'\n",
+                  "http or https"},
+                 {"[[registries]]\nname='a'\nurl='a.b'\nnamespace='x//y'\n",
+                  "registries.namespace"},
+                 {"[[registries]]\nname='a'\nurl='a.b'\nnamespace='x y'\n",
+                  "registries.namespace"},
+                 {"[[registries]]\nname='a b'\nurl='a.b'\n", "registries.name"},
+                 {"[[registries]]\nname='a'\nurl='a.b'\ncatalogue='c'\n",
+                  "registries.catalogue"},
+                 {"[[registries]]\nname='a'\nurl='a.b'\n"
+                  "[[registries]]\nname='a'\nurl='c.d'\n",
+                  "two times"},
+                 {"[[registries]]\nurl='a.b'\n", "registries.name"},
+                 {"[[registries]]\nname='a'\n", "registries.url"},
+                 {"default_registry = 'a b'\n", "default_registry"},
+                 {"[label]\nat = '@'\n", "label.at"},
+                 {"[label]\nhash = 'x'\n", "label.hash"},
+             }) {
+            INFO(body);
+            auto result = parse_config_toml(toml::parse(body), {});
+            REQUIRE_FALSE(result);
+            REQUIRE(result.error().message.find(key) != std::string::npos);
+        }
     }
     {
         const std::string_view input = R"(
@@ -429,11 +404,14 @@ TEST_CASE("read config files v2 malformed", "[settings]") {
                  "[[repositories]]\nname = 'a'\npath = 1\n",
                  "[[repositories]]\nname = 'a'\n",
                  "[[repositories]]\npath = '/x'\n",
-                 "registry = 1\n",
-                 "[registry]\nurl = 1\n",
-                 "[registry]\nurl = 'a.b'\n",
-                 "[registry]\nurl = 'ftp://a.b'\ndefault_namespace = 'd'\n",
-                 "[registry]\nurl = 'a.b'\ndefault_namespace = 1\n",
+                 "registries = 1\n",
+                 "registries = [1]\n",
+                 "[[registries]]\nname = 1\nurl = 'a.b'\n",
+                 "[[registries]]\nname = 'a'\nurl = 1\n",
+                 "[[registries]]\nname = 'a'\nurl = 'a.b'\nnamespace = 1\n",
+                 "default_registry = 1\n",
+                 "label = 1\n",
+                 "[label]\nat = 1\n",
                  "elastic = 'x'\n",
                  "[elastic]\nurl = 1\n",
                  "[elastic]\n",
@@ -568,4 +546,66 @@ TEST_CASE("user_cache_path", "[settings]") {
     REQUIRE(uenv::user_cache_path(env) == "/home/user/.cache/uenv");
     env.set("XDG_CACHE_HOME", "/cache");
     REQUIRE(uenv::user_cache_path(env) == "/cache/uenv");
+}
+
+TEST_CASE("registries of the site and the user", "[settings]") {
+    auto parse = [](std::string_view text) {
+        auto c = uenv::impl::v2::parse_config_toml(toml::parse(text), {});
+        REQUIRE(c);
+        return *c;
+    };
+    const auto site = parse(R"(
+default_registry = 'deploy'
+[label]
+at = 'cluster'
+[[registries]]
+name = 'deploy'
+url = 'jfrog.svc.cscs.ch/uenv'
+namespace = 'deploy'
+[[registries]]
+name = 'build'
+url = 'jfrog.svc.cscs.ch/uenv'
+namespace = 'build')");
+    const auto user = parse(R"(
+[label]
+percent = 'gpu'
+[[registries]]
+name = 'build'
+url = 'ghcr.io/lab'
+[[registries]]
+name = 'mine'
+url = 'localhost:5000')");
+
+    // the user is the more specific layer
+    auto merged = uenv::merge(user, site);
+    REQUIRE(merged.registries.size() == 3u);
+    auto find = [&](std::string_view name) {
+        auto it = std::ranges::find_if(merged.registries, [&](auto& r) {
+            return r.name.string() == name;
+        });
+        REQUIRE(it != merged.registries.end());
+        return *it;
+    };
+    REQUIRE(find("deploy").url.string() == "https://jfrog.svc.cscs.ch/uenv");
+    // the entry of the user replaces the entry of the site, with its
+    // namespace
+    REQUIRE(find("build").url.string() == "https://ghcr.io/lab");
+    REQUIRE(find("build").namespace_parts.empty());
+    // a loopback host with no scheme is http
+    REQUIRE(find("mine").url.string() == "http://localhost:5000");
+    REQUIRE(merged.default_registry->string() == "deploy");
+
+    // each label key comes from the layer that sets it
+    auto cfg = uenv::generate_configuration(merged);
+    REQUIRE(cfg.registries == merged.registries);
+    REQUIRE(cfg.default_registry == merged.default_registry);
+    REQUIRE(cfg.label.at.string() == "cluster");
+    REQUIRE(cfg.label.percent.string() == "gpu");
+
+    // with no [label], the keys are system and uarch
+    auto plain = uenv::generate_configuration(uenv::config_base{});
+    REQUIRE(plain.label.at.string() == "system");
+    REQUIRE(plain.label.percent.string() == "uarch");
+    REQUIRE(plain.registries.empty());
+    REQUIRE(!plain.default_registry);
 }

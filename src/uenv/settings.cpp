@@ -15,6 +15,7 @@
 
 #include <site/site.h>
 #include <uenv/parse.h>
+#include <uenv/registry.h>
 #include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/settings.h>
@@ -46,35 +47,6 @@ util::unexpected<config_error> make_config_error(std::string message,
                                                  std::uint32_t line) {
     return util::unexpected{
         config_error{.message = std::move(message), .line = line}};
-}
-
-// Parse a url-valued configuration key. The scheme defaults to https, which is
-// how the CSCS deployment writes registry.url ("jfrog.svc.cscs.ch/uenv"); an
-// explicit http:// is honoured so a local test registry can be reached. Any
-// other scheme is refused here, at the boundary, rather than by whatever
-// eventually tries to fetch it.
-util::expected<util::url, config_error>
-parse_config_url(std::string_view key, const std::string& text,
-                 std::uint32_t line) {
-    auto u = util::parse_url(text);
-    if (u && u->scheme() == util::url_scheme::none) {
-        // no scheme: assume https. re-parsing cannot fail - the text already
-        // parsed, and a scheme is all that is being added.
-        u = util::parse_url("https://" + text);
-    }
-    if (!u) {
-        return make_config_error(
-            fmt::format("{} is not a valid url: {}", key, u.error().message()),
-            line);
-    }
-    if (u->scheme() != util::url_scheme::https &&
-        u->scheme() != util::url_scheme::http) {
-        return make_config_error(
-            fmt::format("{} must be an http or https url, but names '{}'", key,
-                        u->scheme_text()),
-            line);
-    }
-    return *u;
 }
 
 util::expected<v1::repository, std::string>
@@ -115,9 +87,22 @@ config_base merge(const config_base& lhs, const config_base& rhs) {
     result.system_name = lhs.system_name   ? lhs.system_name
                          : rhs.system_name ? rhs.system_name
                                            : std::nullopt;
-    result.registry = lhs.registry   ? lhs.registry
-                      : rhs.registry ? rhs.registry
-                                     : std::nullopt;
+    // an entry of lhs replaces the entry of rhs with the same name
+    for (const auto& r : lhs.registries) {
+        std::erase_if(result.registries, [&](const named_registry& x) {
+            return x.name == r.name;
+        });
+        result.registries.push_back(r);
+    }
+    if (lhs.default_registry) {
+        result.default_registry = lhs.default_registry;
+    }
+    if (lhs.label_at) {
+        result.label_at = lhs.label_at;
+    }
+    if (lhs.label_percent) {
+        result.label_percent = lhs.label_percent;
+    }
     result.warnings.insert(result.warnings.end(), lhs.warnings.begin(),
                            lhs.warnings.end());
     return result;
@@ -193,7 +178,14 @@ configuration generate_configuration(const config_base& base) {
         }
     }
 
-    config.registry = base.registry;
+    config.registries = base.registries;
+    config.default_registry = base.default_registry;
+    if (base.label_at) {
+        config.label.at = *base.label_at;
+    }
+    if (base.label_percent) {
+        config.label.percent = *base.label_percent;
+    }
 
     return config;
 }
@@ -600,102 +592,110 @@ parse_elastic(const toml::node& input) {
     return url.value();
 }
 
-util::expected<registry_config, config_error>
-parse_registry(const toml::node& input) {
-    const auto tbl = input.as_table();
-    if (!tbl) {
-        return make_config_error("registry configuration is not a table",
+// [[registries]]: a list of tables, each with a name, a url and an optional
+// namespace. A name given two times in one file is an error.
+util::expected<std::vector<named_registry>, config_error>
+parse_registries(const toml::node& input) {
+    const auto arr = input.as_array();
+    if (!arr) {
+        return make_config_error("registries must be an array of tables",
                                  input.source().begin.line);
     }
-
-    std::optional<std::string> url{};
-    std::optional<std::string> default_namespace{};
-    std::optional<std::string> listing_url{};
-    std::uint32_t url_line = input.source().begin.line;
-    std::uint32_t listing_line = url_line;
-
-    for (const auto& entry : *tbl) {
-        std::string_view key = entry.first.str();
-        const auto& value = entry.second;
-        if (key == "url") {
-            if (auto v = value.value<std::string>()) {
-                url = v.value();
-                url_line = value.source().begin.line;
-            } else {
-                return make_config_error("registry.url must be a string",
-                                         value.source().begin.line);
-            }
-        } else if (key == "listing_url") {
-            if (auto v = value.value<std::string>()) {
-                listing_url = v.value();
-                listing_line = value.source().begin.line;
-            } else {
-                return make_config_error(
-                    "registry.listing_url must be a string",
-                    value.source().begin.line);
-            }
-        } else if (key == "default_namespace") {
-            if (auto v = value.value<std::string>()) {
-                default_namespace = v.value();
-            } else {
-                return make_config_error(
-                    "registry.default_namespace must be a string",
-                    value.source().begin.line);
-            }
-        } else if (key == "artifactory_url") {
-            // Removed: `uenv image delete` used to reach JFrog Artifactory's
-            // REST API, and now deletes through registry.url like every other
-            // registry operation. The key is accepted and its contents ignored
-            // rather than rejected, because an unrecognised key below fails the
-            // whole section — and a system config that uenv cannot parse is
-            // discarded wholesale (see load_config), which would take
-            // registry.url and system_name down with it. Tolerating the key is
-            // what lets a test build run on a production system whose
-            // /etc/uenv/config.toml has not been updated yet.
-            //
-            // spdlog rather than term::warn on purpose: this is a note for
-            // whoever maintains the deployed configuration, not for the user
-            // running the command, and console logging is off unless --verbose
-            // is given.
-            spdlog::warn("registry.artifactory_url (line {}) is no longer used "
-                         "and is ignored: deleting uenv goes through "
-                         "registry.url. The key can be removed from the "
-                         "configuration file.",
-                         value.source().begin.line);
-        } else {
-            return make_config_error(fmt::format("unexpected key '{}'", key),
-                                     value.source().begin.line);
+    std::vector<named_registry> out;
+    for (const auto& node : *arr) {
+        const auto line = node.source().begin.line;
+        const auto tbl = node.as_table();
+        if (!tbl) {
+            return make_config_error("each entry of registries must be a table",
+                                     line);
         }
-    }
-    if (!url) {
-        return make_config_error("registry.url is not defined",
-                                 input.source().begin.line);
-    }
-    if (!default_namespace) {
-        return make_config_error("registry.default_namespace is not defined",
-                                 input.source().begin.line);
-    }
-
-    // parse the endpoints here, at the boundary, so a malformed url is reported
-    // against the key that carries it.
-    auto parsed_url = parse_config_url("registry.url", *url, url_line);
-    if (!parsed_url) {
-        return util::unexpected{parsed_url.error()};
-    }
-    std::optional<util::url> parsed_listing;
-    if (listing_url) {
-        auto p = parse_config_url("registry.listing_url", *listing_url,
-                                  listing_line);
-        if (!p) {
-            return util::unexpected{p.error()};
+        std::optional<std::string> name;
+        std::optional<std::string> url;
+        std::optional<std::string> nspace;
+        for (const auto& [k, v] : *tbl) {
+            const auto key = k.str();
+            auto* field = key == "name"        ? &name
+                          : key == "url"       ? &url
+                          : key == "namespace" ? &nspace
+                                               : nullptr;
+            if (!field) {
+                return make_config_error(
+                    fmt::format("unexpected key 'registries.{}'", key),
+                    v.source().begin.line);
+            }
+            auto value = v.value<std::string>();
+            if (!value) {
+                return make_config_error(
+                    fmt::format("registries.{} must be a string", key),
+                    v.source().begin.line);
+            }
+            *field = std::move(*value);
         }
-        parsed_listing = std::move(*p);
+        if (!name) {
+            return make_config_error("registries.name is not defined", line);
+        }
+        if (!url) {
+            return make_config_error(
+                fmt::format("registries.url of '{}' is not defined", *name),
+                line);
+        }
+        auto parsed_name = uenv::name::parse(*name);
+        if (!parsed_name) {
+            return make_config_error(
+                fmt::format("registries.name '{}' is not a valid name: {}",
+                            *name, parsed_name.error().message()),
+                line);
+        }
+        for (const auto& r : out) {
+            if (r.name == *parsed_name) {
+                return make_config_error(
+                    fmt::format("the registry '{}' is defined two times",
+                                *name),
+                    line);
+            }
+        }
+        auto parsed_url = registry::parse_registry_url(*url);
+        if (!parsed_url) {
+            return make_config_error(
+                fmt::format("registries.url: {}", parsed_url.error()), line);
+        }
+        std::vector<uenv::name> parts;
+        if (nspace) {
+            for (const auto& part : util::split(*nspace, '/')) {
+                auto p = uenv::name::parse(part);
+                if (!p) {
+                    return make_config_error(
+                        fmt::format(
+                            "registries.namespace '{}' is not valid: each "
+                            "part between '/' must be a name",
+                            *nspace),
+                        line);
+                }
+                parts.push_back(std::move(*p));
+            }
+        }
+        out.push_back({.name = std::move(*parsed_name),
+                       .url = std::move(*parsed_url),
+                       .namespace_parts = std::move(parts)});
     }
+    return out;
+}
 
-    return registry_config{.url = std::move(*parsed_url),
-                           .default_namespace =
-                               std::move(default_namespace.value()),
-                           .listing_url = std::move(parsed_listing)};
+// a key whose value is a name, for example default_registry or label.at
+util::expected<uenv::name, config_error> parse_name_key(std::string_view key,
+                                                        const toml::node& v) {
+    const auto line = v.source().begin.line;
+    auto value = v.value<std::string>();
+    if (!value) {
+        return make_config_error(fmt::format("{} must be a string", key), line);
+    }
+    auto n = uenv::name::parse(*value);
+    if (!n) {
+        return make_config_error(fmt::format("{} '{}' is not a valid name: {}",
+                                             key, *value, n.error().message()),
+                                 line);
+    }
+    return std::move(*n);
 }
 
 util::expected<config_base, config_error>
@@ -737,14 +737,55 @@ parse_config_toml(const toml::table& input, const envvars::state& calling_env) {
             } else {
                 return util::unexpected{v.error()};
             }
-        } else if (key == "registry") {
-            if (auto v = parse_registry(value)) {
-                spdlog::debug("parse_config_toml: added registry url {}",
-                              v.value().url);
-                config.registry = std::move(v.value());
-            } else {
-                return util::unexpected{v.error()};
+        } else if (key == "registries") {
+            auto v = parse_registries(value);
+            if (!v) {
+                return util::unexpected{std::move(v.error())};
             }
+            config.registries = std::move(*v);
+        } else if (key == "default_registry") {
+            auto v = parse_name_key("default_registry", value);
+            if (!v) {
+                return util::unexpected{std::move(v.error())};
+            }
+            config.default_registry = std::move(*v);
+        } else if (key == "label") {
+            const auto tbl = value.as_table();
+            if (!tbl) {
+                return make_config_error("label must be a table",
+                                         value.source().begin.line);
+            }
+            for (const auto& [k, v] : *tbl) {
+                const auto sub = k.str();
+                auto* field = sub == "at"        ? &config.label_at
+                              : sub == "percent" ? &config.label_percent
+                                                 : nullptr;
+                if (!field) {
+                    return make_config_error(
+                        fmt::format("unexpected key 'label.{}'", sub),
+                        v.source().begin.line);
+                }
+                auto n = parse_name_key(fmt::format("label.{}", sub), v);
+                if (!n) {
+                    return util::unexpected{std::move(n.error())};
+                }
+                *field = std::move(*n);
+            }
+        } else if (key == "registry") {
+            // The [registry] table of uenv 10 (url, default_namespace and
+            // listing_url) is replaced by [[registries]] and default_registry.
+            // It is ignored, and not an error, because a system configuration
+            // that uenv cannot parse is discarded as a whole (see load_config):
+            // thus a new uenv still runs on a system whose
+            // /etc/uenv/config.toml has not been updated yet.
+            //
+            // spdlog, and not term::warn: this is a note for whoever maintains
+            // the configuration file, and console logging is off unless
+            // --verbose is given.
+            spdlog::warn("the [registry] table (line {}) is no longer used "
+                         "and is ignored: use [[registries]] and "
+                         "default_registry.",
+                         value.source().begin.line);
         } else {
             const auto error = fmt::format("unexpected key '{}'", key);
             spdlog::error("parse_config_toml: {}", error);

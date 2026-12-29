@@ -1145,3 +1145,98 @@ TEST_CASE("parse namespace uenv label long input", "[parse]") {
         REQUIRE(r->nspace == dashed);
     }
 }
+
+TEST_CASE("parse_address_text", "[parse]") {
+    using form = uenv::address_text::form;
+    auto parse = [](std::string_view in) {
+        auto r = uenv::parse_address_text(in);
+        INFO(in);
+        REQUIRE(r);
+        return *r;
+    };
+    using strings = std::vector<std::string>;
+
+    // a label: the text is not checked here
+    for (auto in : {"", "+", "foo", "foo/26.3:v2", "+netcdf/4.9:v1@daint%gh200",
+                    "foo/26.3:v2@daint", "0123456789abcdef", "foo:v1",
+                    "wombat/soup/foo:v1"}) {
+        auto a = parse(in);
+        REQUIRE(a.kind == form::label);
+        REQUIRE(a.label == in);
+    }
+
+    // reg[/ns]::label
+    {
+        auto a = parse("build::foo/26.3:v2");
+        REQUIRE(a.kind == form::named);
+        REQUIRE(a.registry == "build");
+        REQUIRE(a.ns.empty());
+        REQUIRE(a.label == "foo/26.3:v2");
+    }
+    {
+        auto a = parse("cscs/wombat/soup::+foo/26.3:v2@daint");
+        REQUIRE(a.kind == form::named);
+        REQUIRE(a.registry == "cscs");
+        REQUIRE(a.ns == strings{"wombat", "soup"});
+        REQUIRE(a.label == "+foo/26.3:v2@daint");
+    }
+    {
+        // a label with a '.' needs a registry
+        auto a = parse("deploy::foo.bar/1.0");
+        REQUIRE(a.kind == form::named);
+        REQUIRE(a.label == "foo.bar/1.0");
+    }
+    {
+        // an empty label: each image of the registry
+        auto a = parse("deploy::");
+        REQUIRE(a.kind == form::named);
+        REQUIRE(a.label.empty());
+    }
+
+    // a full reference
+    {
+        auto a = parse("ghcr.io/lab/foo:26.3-v2-3fa9c2e1d04b7a65");
+        REQUIRE(a.kind == form::reference);
+        REQUIRE(a.host == "ghcr.io");
+        REQUIRE(a.repository == strings{"lab", "foo"});
+        REQUIRE(a.reference == "26.3-v2-3fa9c2e1d04b7a65");
+        REQUIRE(!a.by_digest);
+    }
+    {
+        auto a = parse("localhost:5000/wombat/soup/prgenv-gnu:v1");
+        REQUIRE(a.kind == form::reference);
+        REQUIRE(a.host == "localhost:5000");
+        REQUIRE(a.repository == strings{"wombat", "soup", "prgenv-gnu"});
+        REQUIRE(a.reference == "v1");
+    }
+    {
+        auto a = parse("localhost/foo:v1");
+        REQUIRE(a.kind == form::reference);
+        REQUIRE(a.host == "localhost");
+    }
+    {
+        const std::string hex(64, 'a');
+        auto a = parse("ghcr.io/lab/foo@sha256:" + hex);
+        REQUIRE(a.kind == form::reference);
+        REQUIRE(a.repository == strings{"lab", "foo"});
+        REQUIRE(a.by_digest);
+        REQUIRE(a.reference == "sha256:" + hex);
+    }
+    {
+        // the tag is after the last '/': the ':' of a port is not a tag
+        auto a = parse("127.0.0.1:5000/foo:v1");
+        REQUIRE(a.host == "127.0.0.1:5000");
+        REQUIRE(a.repository == strings{"foo"});
+        REQUIRE(a.reference == "v1");
+    }
+
+    // errors
+    for (auto in : {"::foo", "/a::foo", "a//b::foo", "ghcr.io/lab/foo",
+                    "localhost:5000/foo", "ghcr.io/lab/foo:", "ghcr.io/foo@",
+                    "ghcr.io//foo:v1", "ghcr.io/:v1"}) {
+        INFO(in);
+        auto r = uenv::parse_address_text(in);
+        REQUIRE(!r);
+        REQUIRE(!r.error().message().empty());
+    }
+}

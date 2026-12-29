@@ -158,6 +158,7 @@ lib_uenv_src = [
         'src/uenv/print.cpp',
         'src/uenv/record_db.cpp',
         'src/uenv/record_print.cpp',
+        'src/uenv/registry.cpp',
         'src/uenv/repo_config.cpp',
         'src/uenv/repo_update.cpp',
         'src/uenv/repository.cpp',

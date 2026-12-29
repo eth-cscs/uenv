@@ -1216,4 +1216,121 @@ util::expected<util::semver, parse_error> parse_semver(std::string_view arg) {
     return result;
 }
 
+util::expected<address_text, parse_error>
+parse_address_text(std::string_view in) {
+    std::vector<lex::token> toks;
+    {
+        auto L = lex::lexer(in);
+        while (L.current_kind() != lex::tok::end) {
+            toks.push_back(L.next());
+        }
+    }
+    const auto end_loc = static_cast<unsigned>(in.size());
+    auto loc_of = [&](std::size_t i) {
+        return i < toks.size() ? toks[i].loc : end_loc;
+    };
+    auto fail = [&](std::string why, std::size_t i) {
+        return util::unexpected{parse_error{in, std::move(why), loc_of(i),
+                                            i < toks.size() ? 1u : 0u}};
+    };
+    // the parts of the tokens [from, to), separated by '/'. No part is empty.
+    auto parts_of = [&](std::size_t from, std::size_t to)
+        -> util::expected<std::vector<std::string>, parse_error> {
+        std::vector<std::string> out;
+        std::size_t start = from;
+        for (std::size_t i = from; i <= to; ++i) {
+            if (i == to || toks[i].kind == lex::tok::slash) {
+                if (i == start) {
+                    return fail("a part between two '/' is empty", i);
+                }
+                out.emplace_back(
+                    in.substr(loc_of(start), loc_of(i) - loc_of(start)));
+                start = i + 1;
+            }
+        }
+        return out;
+    };
+
+    // reg[/ns]::label
+    for (std::size_t i = 0; i + 1 < toks.size(); ++i) {
+        if (toks[i].kind == lex::tok::colon &&
+            toks[i + 1].kind == lex::tok::colon) {
+            if (i == 0) {
+                return fail("'::' needs a registry before it", 0);
+            }
+            auto parts = parts_of(0, i);
+            if (!parts) {
+                return util::unexpected{std::move(parts.error())};
+            }
+            address_text a{.kind = address_text::form::named};
+            a.registry = parts->front();
+            a.ns.assign(parts->begin() + 1, parts->end());
+            a.label = std::string(in.substr(loc_of(i + 2)));
+            return a;
+        }
+    }
+
+    // a full reference starts with a host: the part before the first '/'
+    // contains '.' or ':', or is localhost. A text with no '/' is a label.
+    std::size_t slash = 0;
+    while (slash < toks.size() && toks[slash].kind != lex::tok::slash) {
+        ++slash;
+    }
+    if (slash == toks.size()) {
+        return address_text{.kind = address_text::form::label,
+                            .label = std::string(in)};
+    }
+    const auto host = in.substr(0, toks[slash].loc);
+    bool is_host = host == "localhost";
+    for (std::size_t i = 0; i < slash; ++i) {
+        is_host = is_host || toks[i].kind == lex::tok::dot ||
+                  toks[i].kind == lex::tok::colon;
+    }
+    if (!is_host) {
+        return address_text{.kind = address_text::form::label,
+                            .label = std::string(in)};
+    }
+    if (slash == 0) {
+        return fail("the host is empty", 0);
+    }
+
+    address_text a{.kind = address_text::form::reference,
+                   .host = std::string(host)};
+    // the reference: '@' and a digest, else ':' and a tag after the last '/'
+    std::size_t ref = toks.size();
+    for (std::size_t i = slash + 1; i < toks.size(); ++i) {
+        if (toks[i].kind == lex::tok::at) {
+            ref = i;
+            a.by_digest = true;
+            break;
+        }
+    }
+    if (!a.by_digest) {
+        for (std::size_t i = toks.size(); i-- > slash + 1;) {
+            if (toks[i].kind == lex::tok::slash) {
+                break;
+            }
+            if (toks[i].kind == lex::tok::colon) {
+                ref = i;
+                break;
+            }
+        }
+    }
+    if (ref == toks.size()) {
+        return fail("a full reference must end with a tag or a digest",
+                    toks.size());
+    }
+    if (ref + 1 == toks.size()) {
+        return fail(a.by_digest ? "the digest is empty" : "the tag is empty",
+                    toks.size());
+    }
+    auto repository = parts_of(slash + 1, ref);
+    if (!repository) {
+        return util::unexpected{std::move(repository.error())};
+    }
+    a.repository = std::move(*repository);
+    a.reference = std::string(in.substr(loc_of(ref + 1)));
+    return a;
+}
+
 } // namespace uenv

@@ -128,4 +128,32 @@ util::expected<repo_label, parse_error> parse_repo_label(std::string_view in);
 
 util::expected<util::semver, parse_error> parse_semver(std::string_view arg);
 
+// The text of an address of a registry, in one of three forms. The form comes
+// from the text alone:
+//
+//   label            foo/26.3:v2
+//   reg[/ns]::label  build::foo/26.3:v2, cscs/wombat/soup::foo/26.3:v2
+//   full reference   ghcr.io/lab/foo:26.3-v2, localhost:5000/foo@sha256:...
+//
+// A full reference starts with a host: the part before the first '/'
+// contains a '.' or a ':', or is localhost. It must end with a tag (':' after
+// the last '/') or a digest ('@'). The parts are not checked here.
+struct address_text {
+    enum class form { label, named, reference };
+    form kind = form::label;
+    // named: the registry, and the parts of the namespace
+    std::string registry;
+    std::vector<std::string> ns;
+    // label and named: the text of the label, which can be empty
+    std::string label;
+    // reference: the host, the parts of the repository, and the tag or the
+    // digest
+    std::string host;
+    std::vector<std::string> repository;
+    std::string reference;
+    bool by_digest = false;
+};
+util::expected<address_text, parse_error>
+parse_address_text(std::string_view in);
+
 } // namespace uenv

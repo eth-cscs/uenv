@@ -146,6 +146,7 @@ unit_src = [
         'unit/ready_fork.cpp',
         'unit/record_db.cpp',
         'unit/record_print.cpp',
+        'unit/registry.cpp',
         'unit/repo_config.cpp',
         'unit/repo_update.cpp',
         'unit/store.cpp',
