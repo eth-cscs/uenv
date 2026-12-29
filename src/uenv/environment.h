@@ -36,6 +36,8 @@ struct session_request {
 
 std::string to_string(const session_request&);
 
+// The request in json. Each text must parse as a uenv list, a list of views
+// and a list of repos, but the text is kept as it is.
 util::expected<session_request, std::string>
 parse_session_request(std::string_view json);
 

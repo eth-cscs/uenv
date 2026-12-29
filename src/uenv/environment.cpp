@@ -134,17 +134,36 @@ std::string to_string(const session_request& r) {
 
 util::expected<session_request, std::string>
 parse_session_request(std::string_view json) {
+    session_request request;
     try {
         const auto j = nlohmann::json::parse(json);
         if (!j.is_object()) {
             return unexpected{std::string{"the request is not a JSON object"}};
         }
-        return session_request{.uenv = j.at("uenv").get<std::string>(),
-                               .view = optional_at(j, "view"),
-                               .repo = optional_at(j, "repo")};
+        request = session_request{.uenv = j.at("uenv").get<std::string>(),
+                                  .view = optional_at(j, "view"),
+                                  .repo = optional_at(j, "repo")};
     } catch (const std::exception& e) {
         return unexpected{fmt::format("invalid request: {}", e.what())};
     }
+    // the text is kept as it is, but it must be text that the user could give
+    if (auto r = parse_uenv_list_entries(request.uenv); !r) {
+        return unexpected{fmt::format("invalid uenv list '{}': {}",
+                                      request.uenv, r.error().message())};
+    }
+    if (request.view) {
+        if (auto r = parse_view_requests(*request.view); !r) {
+            return unexpected{fmt::format("invalid view '{}': {}",
+                                          *request.view, r.error().message())};
+        }
+    }
+    if (request.repo) {
+        if (auto r = parse_repo_list(*request.repo); !r) {
+            return unexpected{fmt::format("invalid repo '{}': {}",
+                                          *request.repo, r.error().message())};
+        }
+    }
+    return request;
 }
 
 std::vector<session_entry>

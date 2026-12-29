@@ -107,6 +107,27 @@ TEST_CASE("environment: the request of a session", "[uenv_environment]") {
                      r.error() == "the request is not a JSON object"));
         }
     }
+    SECTION("text that does not parse") {
+        for (const auto& [text, error] :
+             std::vector<std::pair<const char*, const char*>>{
+                 {R"({"uenv": "%%%"})", "invalid uenv list '%%%': "},
+                 {R"({"uenv": ""})", "invalid uenv list '': "},
+                 {R"({"uenv": "a", "view": "a:b:c"})",
+                  "invalid view 'a:b:c': "},
+                 {R"({"uenv": "a", "view": ""})", "invalid view '': "},
+                 {R"({"uenv": "a", "repo": "a b"})", "invalid repo 'a b': "}}) {
+            CAPTURE(text);
+            auto r = uenv::parse_session_request(text);
+            REQUIRE_FALSE(r);
+            REQUIRE(r.error().starts_with(error));
+        }
+    }
+    SECTION("the text is kept as it is") {
+        const session_request r{.uenv = "x=app/1.0:v1,+./tool.squashfs:/t",
+                                .view = "x:app,tool",
+                                .repo = "default,/scratch/repo"};
+        REQUIRE(uenv::parse_session_request(uenv::to_string(r)) == r);
+    }
     SECTION("from the environment") {
         envvars::state env{};
         REQUIRE_FALSE(uenv::request_from_env(env));
