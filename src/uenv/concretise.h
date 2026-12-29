@@ -16,6 +16,18 @@
 
 namespace uenv {
 
+// A view that a concrete_image loads.
+struct loaded_view {
+    // the name of the view in the session, as in UENV_VIEW
+    view_request name;
+    // the uenv of the session that has the view: for a layer view, the first
+    // uenv that has the layer
+    uenv::name uenv;
+    // the layer views that it loads: the includes of an image view, or the
+    // layer view itself
+    std::vector<layer_view_ref> layer_views;
+};
+
 // What uenv run, uenv start and the Slurm plugin apply: the file system images
 // to mount, and the patches to the environment. It is never stored.
 struct concrete_image {
@@ -24,9 +36,9 @@ struct concrete_image {
     std::vector<std::pair<std::filesystem::path, mount_point>> mounts;
     // applied in order, one at a time
     std::vector<envvars::patch> patches;
-    // the views that the patches load, in order, with their names in the
-    // session: the value of UENV_VIEW
-    std::vector<view_request> views;
+    // the views that the patches load, in order: their names are the value of
+    // UENV_VIEW
+    std::vector<loaded_view> views;
 };
 
 // Make the concrete_image of a session, in four steps:

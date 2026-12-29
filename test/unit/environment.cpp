@@ -37,12 +37,23 @@ uenv::resolved_uenv uenv_of(uenv::image_or_layer x,
     return it;
 }
 
-// the entries of the session of the list, with its default views
-std::vector<session_entry> entries(std::vector<uenv::resolved_uenv> uenvs) {
+// the entries of the session of the list, with the views and the default views
+std::vector<session_entry> entries(std::vector<uenv::resolved_uenv> uenvs,
+                                   std::vector<uenv::view_request> views = {}) {
     const auto s = uenv::make_session(uenvs, {}).value();
-    const auto c = uenv::concretise(s, {}, true).value();
+    const auto c = uenv::concretise(s, views, true).value();
     return uenv::session_entries(uenvs, s, c);
 }
+
+std::vector<std::string> names(const std::vector<uenv::view_request>& v) {
+    std::vector<std::string> out;
+    for (const auto& x : v) {
+        out.push_back(format_as(x));
+    }
+    return out;
+}
+
+using strings = std::vector<std::string>;
 
 session_entry::layer_t layer_of(const char* alias, const char* label,
                                 const char* mount) {
@@ -100,7 +111,7 @@ TEST_CASE("environment: the entries of a session", "[uenv_environment]") {
                                               "/user-environment"),
                                      layer_of("tools", "tools/1.0:v1",
                                               "/user-environment/tools")},
-                          .views = {n("dev")}}});
+                          .views = {{.name = n("dev")}}}});
     }
     SECTION("a layer, and a squashfs file") {
         const auto file = make_layer({.name = "app",
@@ -126,7 +137,23 @@ TEST_CASE("environment: the entries of a session", "[uenv_environment]") {
         // the session as t:tools
         REQUIRE(e[1].layers ==
                 std::vector{layer_of("t", "tools/1.0:v1", "/opt/tools")});
-        REQUIRE(e[1].views == std::vector{n("tools")});
+        REQUIRE(names(e[1].views) == strings{"tools"});
+    }
+    SECTION("a layer view of a layer of an image") {
+        const auto e =
+            entries({uenv_of(my_env())},
+                    {{.prefix = n("prgenv-gnu"), .name = n("modules")},
+                     {.name = n("modules")}});
+        // the view of the layer, and the view of the image of the same name
+        REQUIRE(names(e[0].views) == strings{"prgenv-gnu:modules", "modules"});
+        // with two uenvs, the views of an image have the name of the uenv in
+        // the session, and the entry has the name of the view
+        const auto two =
+            entries({uenv_of(my_env(), "env"), uenv_of(make_layer(gdb), "g")},
+                    {{.prefix = n("env"), .name = n("modules")},
+                     {.prefix = n("prgenv-gnu"), .name = n("prgenv")}});
+        REQUIRE(names(two[0].views) == strings{"modules", "prgenv-gnu:prgenv"});
+        REQUIRE(names(two[1].views) == strings{"gdb"});
     }
     SECTION("two images that share a layer") {
         const auto e = entries({uenv_of(py_env()), uenv_of(dbg_env())});
@@ -136,8 +163,8 @@ TEST_CASE("environment: the entries of a session", "[uenv_environment]") {
                                                 "prgenv-gnu/1.0:v1",
                                                 "/user-environment"));
         REQUIRE(e[1].layers.front() == e[0].layers.front());
-        REQUIRE(e[0].views == std::vector{n("py")});
-        REQUIRE(e[1].views == std::vector{n("dbg")});
+        REQUIRE(names(e[0].views) == strings{"py"});
+        REQUIRE(names(e[1].views) == strings{"dbg"});
     }
 }
 
@@ -149,7 +176,8 @@ TEST_CASE("environment: UENV_SESSION", "[uenv_environment]") {
          .digest = digest('a'),
          .repo = "default:/repo",
          .layers = {layer_of("base", "base/1.0:v1", "/user-environment")},
-         .views = {n("viz")}},
+         .views = {{.name = n("viz")},
+                   {.prefix = n("base"), .name = n("modules")}}},
         {.name = n("app"),
          .kind = kind::file,
          .label = "/images/app.squashfs",
@@ -161,7 +189,7 @@ TEST_CASE("environment: UENV_SESSION", "[uenv_environment]") {
             R"("solver-viz/1.0:v1","layers":[{{"alias":"base",)"
             R"("label":"base/1.0:v1","mount":"/user-environment"}}],)"
             R"("name":"solver-viz","repo":"default:/repo",)"
-            R"("views":["viz"]}},)",
+            R"("views":["viz","base:modules"]}},)",
             digest('a').string())));
         REQUIRE(uenv::parse_session_entries(text) == in);
         REQUIRE(uenv::parse_session_entries("[]") ==
@@ -182,6 +210,7 @@ TEST_CASE("environment: UENV_SESSION", "[uenv_environment]") {
               changed([](auto& e) { e["digest"] = "sha256:x"; }),
               changed([](auto& e) { e["layers"][0]["mount"] = "rel"; }),
               changed([](auto& e) { e["views"] = {1}; }),
+              changed([](auto& e) { e["views"] = {"a:b:c"}; }),
               changed([](auto& e) { e.erase("label"); })}) {
             REQUIRE_FALSE(r);
             REQUIRE((r.error().starts_with("invalid session: ") ||

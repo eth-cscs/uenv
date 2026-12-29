@@ -530,6 +530,30 @@ parse_marked_label(std::string_view in) {
     return result;
 }
 
+util::expected<view_request, parse_error>
+parse_view_request(std::string_view in) {
+    auto L = lex::lexer(in);
+    std::string first;
+    PARSE(L, name, first);
+    std::optional<std::string> second;
+    if (L.current_kind() == lex::tok::colon) {
+        L.next();
+        std::string s;
+        PARSE(L, name, s);
+        second = std::move(s);
+    }
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    // parse_name has the grammar of uenv::name, so each parse succeeds
+    if (second) {
+        return view_request{.prefix = uenv::name::parse(first).value(),
+                            .name = uenv::name::parse(*second).value()};
+    }
+    return view_request{.name = uenv::name::parse(first).value()};
+}
+
 util::expected<std::vector<uenv_list_entry>, parse_error>
 parse_uenv_list_entries(std::string_view arg) {
     const auto sanitised = util::trim(arg);

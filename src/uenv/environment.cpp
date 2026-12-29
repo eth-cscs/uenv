@@ -19,7 +19,9 @@
 #include <uenv/label_config.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
+#include <uenv/parse.h>
 #include <uenv/session.h>
+#include <uenv/view.h>
 #include <util/envvars.h>
 #include <util/expected.h>
 
@@ -130,15 +132,15 @@ session_entries(const std::vector<resolved_uenv>& uenvs, const session& s,
         }
         out.push_back(std::move(e));
     }
-    // a view with no uenv is a view of the one uenv of the list
     for (const auto& v : c.views) {
-        auto owner = v.prefix;
-        if (!owner && out.size() == 1u) {
-            owner = out.front().name;
-        }
+        // concretise finds an image view first: with no image view of the
+        // name, it is a layer view, alias:view
+        const bool image_view = s.views().contains(
+            image_view_name{.uenv = v.name.prefix, .name = v.name.name});
         for (auto& e : out) {
-            if (owner == e.name) {
-                e.views.push_back(v.name);
+            if (e.name == v.uenv) {
+                e.views.push_back(image_view ? view_request{.name = v.name.name}
+                                             : v.name);
             }
         }
     }
@@ -156,7 +158,7 @@ std::string to_string(const std::vector<session_entry>& entries) {
         }
         auto views = nlohmann::json::array();
         for (const auto& v : e.views) {
-            views.push_back(v.string());
+            views.push_back(format_as(v));
         }
         j.push_back({{"name", e.name.string()},
                      {"kind", kind_string(e.kind)},
@@ -206,7 +208,7 @@ parse_session_entries(std::string_view json) {
             }
             for (const auto& v : item.at("views")) {
                 e.views.push_back(
-                    value_of(uenv::name::parse(v.get<std::string>()), "view"));
+                    value_of(parse_view_request(v.get<std::string>()), "view"));
             }
             out.push_back(std::move(e));
         }

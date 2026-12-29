@@ -308,6 +308,21 @@ TEST_CASE("parse env_view list", "[parse]") {
     }
 }
 
+TEST_CASE("parse a view of a session", "[parse]") {
+    auto v = uenv::parse_view_request("viz");
+    REQUIRE(v);
+    REQUIRE_FALSE(v->prefix);
+    REQUIRE(v->name.string() == "viz");
+    v = uenv::parse_view_request("base:modules");
+    REQUIRE(v);
+    REQUIRE(v->prefix->string() == "base");
+    REQUIRE(v->name.string() == "modules");
+    for (auto bad : {"", ":", "a:", ":b", "a:b:c", "a b", "a,b"}) {
+        INFO(bad);
+        REQUIRE_FALSE(uenv::parse_view_request(bad));
+    }
+}
+
 TEST_CASE("parse a label with the layer marker", "[parse]") {
     auto m = uenv::parse_marked_label("+netcdf/4.9:v1@daint");
     REQUIRE(m);

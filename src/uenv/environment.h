@@ -13,6 +13,7 @@
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
 #include <uenv/session.h>
+#include <uenv/view.h>
 #include <util/envvars.h>
 #include <util/expected.h>
 
@@ -69,8 +70,9 @@ struct session_entry {
     // the layers of the uenv, with their aliases and mount points in the
     // session
     std::vector<layer_t> layers;
-    // the views of the uenv that the session loads, in order
-    std::vector<uenv::name> views;
+    // the views of the uenv that the session loads, in order: an image view by
+    // its name, and a layer view of a layer of the uenv as alias:view
+    std::vector<view_request> views;
     friend bool operator==(const session_entry&,
                            const session_entry&) = default;
 };
