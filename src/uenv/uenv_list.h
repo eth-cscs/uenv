@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -32,7 +33,7 @@ struct uenv_request {
 // Parse the list. Each label is a query (see query_of_label), with the label
 // keys and the default system. An empty list is an error of the parse.
 util::expected<std::vector<uenv_request>, std::string>
-parse_uenv_list(const std::string& text, const label_keys& keys,
+parse_uenv_list(std::string_view text, const label_keys& keys,
                 const std::optional<std::string>& default_system);
 
 // Resolve one uenv of the list: find its label in the stores and load the

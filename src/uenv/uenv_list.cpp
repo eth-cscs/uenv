@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -26,7 +27,7 @@ namespace uenv {
 using util::unexpected;
 
 util::expected<std::vector<uenv_request>, std::string>
-parse_uenv_list(const std::string& text, const label_keys& keys,
+parse_uenv_list(std::string_view text, const label_keys& keys,
                 const std::optional<std::string>& default_system) {
     auto entries = parse_uenv_list_entries(text);
     if (!entries) {
