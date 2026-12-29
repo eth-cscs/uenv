@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include <catch2/catch_all.hpp>
+#include <nlohmann/json.hpp>
 
 #include <uenv/name.h>
 #include <uenv/record_db.h>
@@ -45,12 +47,14 @@ fs::path v1_repo(const char* name) {
     return dst;
 }
 
-// each file of a directory, with the sha256 of its bytes
+// each file of the v1 part, with the sha256 of its bytes: the files that
+// uenv 10 uses, not the filestats.json that the update adds
 std::map<fs::path, std::string> contents(const fs::path& root) {
     std::map<fs::path, std::string> files;
     for (const auto& e : fs::recursive_directory_iterator(root)) {
         if (e.is_regular_file() &&
-            !e.path().string().starts_with((root / "v2").string())) {
+            !e.path().string().starts_with((root / "v2").string()) &&
+            e.path().filename() != "filestats.json") {
             files[fs::relative(e.path(), root)] =
                 util::sha256_file(e.path()).value().string();
         }
@@ -77,6 +81,17 @@ const std::set<std::string> all_labels{
     "app/42.0:v1@arapiles%zen3", "app/42.0:v2@arapiles%zen3",
     "app/42.0:v3@arapiles%zen3", "app/43.0:v1@arapiles%zen3",
     "app/43.0:v1@eiger%gh200",   "tool/17.3.2:v1@arapiles%zen3"};
+
+// the squashfs file of each v1 image directory
+std::vector<fs::path> v1_squashfs(const fs::path& root) {
+    std::vector<fs::path> files;
+    for (const auto& e : fs::directory_iterator(root / "images")) {
+        if (e.is_directory()) {
+            files.push_back(e.path() / "store.squashfs");
+        }
+    }
+    return files;
+}
 
 void exec(const fs::path& db, const std::string& sql) {
     auto d = util::sqlite::database::open(db, mode::readwrite).value();
@@ -183,17 +198,102 @@ TEST_CASE("repo_update_v2: the images of uenv 10.2", "[repo_update]") {
     // three different file system images
     REQUIRE(squashfs.size() == 3);
 
-    // An update that runs again adds nothing. It finds each squashfs file
-    // that it linked by its inode. Two v1 files with the same bytes have one
-    // blob, which is only one of them: the other is hashed again, and its
-    // image is skipped.
+    // the digest of each squashfs file is saved next to it
+    for (const auto& f : v1_squashfs(root)) {
+        INFO(f);
+        const auto j = nlohmann::json::parse(
+            util::read_file(f.parent_path() / "filestats.json").value());
+        REQUIRE(j.at("sha256") == util::sha256_file(f).value().string());
+        REQUIRE(j.at("size") == fs::file_size(f));
+    }
+
+    // An update that runs again adds nothing, and hashes nothing. It finds
+    // each squashfs file that it linked by its inode. Two v1 files with the
+    // same bytes have one blob, which is only one of them: the digest of the
+    // other is in its filestats.json.
     auto again = uenv::repo_update_v2(root);
     REQUIRE(again);
     REQUIRE(again->errors.empty());
     REQUIRE(again->added == 0);
     REQUIRE(again->skipped == 6);
+    REQUIRE(again->hashed == 0);
     REQUIRE(contents(root) == v1);
     REQUIRE(labels(s) == all_labels);
+}
+
+TEST_CASE("repo_update_v2: filestats.json", "[repo_update]") {
+    const auto root = v1_repo("images");
+    REQUIRE(uenv::repo_update_v2(root).value().hashed == 5);
+
+    // the files of app/42.0:v1 (one tag) and app/42.0:v2 (two tags) have the
+    // same bytes. The second is the blob.
+    const auto v1_tag =
+        root / "images" /
+        "560cab73b45d9ed014ed55d0d7f5a27d3834fde1f83d5f8ec487e0d760d157fe" /
+        "store.squashfs";
+    const auto v2_tag =
+        root / "images" /
+        "93c6109242d7056287d85782deff7c0703923644588a319655efe51d5526d180" /
+        "store.squashfs";
+    REQUIRE(fs::hard_link_count(v1_tag) == 1);
+    REQUIRE(fs::hard_link_count(v2_tag) == 2);
+    const auto stats = v1_tag.parent_path() / "filestats.json";
+
+    auto rerun = [&root]() {
+        auto r = uenv::repo_update_v2(root);
+        REQUIRE(r);
+        REQUIRE(r->errors.empty());
+        REQUIRE(r->skipped == 6);
+        return r->hashed;
+    };
+    auto age = [](const fs::path& f, int hours) {
+        fs::last_write_time(f, fs::file_time_type::clock::now() -
+                                   std::chrono::hours(hours));
+    };
+
+    // a file that changed is hashed again, and its stats are saved again
+    const auto saved = util::read_file(stats).value();
+    age(v1_tag, 1);
+    REQUIRE(rerun() == 1);
+    REQUIRE(util::read_file(stats).value() != saved);
+    // the file that was hashed is now the blob, and the other one is found
+    // by its stats
+    REQUIRE(fs::hard_link_count(v1_tag) == 2);
+    REQUIRE(fs::hard_link_count(v2_tag) == 1);
+    REQUIRE(rerun() == 0);
+
+    // stats that can not be used: the file is hashed, and the stats are
+    // written again
+    const auto v2_stats = v2_tag.parent_path() / "filestats.json";
+    int hours = 2;
+    for (const auto* text :
+         {"not json", "[]", "{}",
+          R"({"size": "4096", "mtime_ns": 0, "inode": 0, "sha256": "ab"})"}) {
+        INFO(text);
+        std::ofstream{v2_stats} << text;
+        REQUIRE(rerun() == 1);
+        REQUIRE(rerun() == 0);
+        // the file that was hashed is the blob: make the other one the blob
+        // again
+        age(v1_tag, hours++);
+        REQUIRE(rerun() == 1);
+    }
+
+    // a dry run finds the image of the file that is not the blob
+    auto dry = uenv::repo_update_v2(root, {.dry_run = true});
+    REQUIRE(dry);
+    REQUIRE(dry->pending == 0);
+    REQUIRE(dry->skipped == 6);
+    REQUIRE(dry->hashed == 0);
+
+    // stats that are not valid in a dry run: the image is pending, and
+    // nothing is written
+    REQUIRE(fs::hard_link_count(v2_tag) == 1);
+    std::ofstream{v2_stats} << "not json";
+    dry = uenv::repo_update_v2(root, {.dry_run = true});
+    REQUIRE(dry);
+    REQUIRE(dry->pending == 2);
+    REQUIRE(util::read_file(v2_stats).value() == "not json");
 }
 
 TEST_CASE("repo_update_v2: an image that fails", "[repo_update]") {
@@ -282,7 +382,8 @@ TEST_CASE("repo_update_v2: a dry run after an update", "[repo_update]") {
     REQUIRE(dry);
     REQUIRE(dry->errors.empty());
     REQUIRE(dry->hashed == 0);
-    REQUIRE(dry->pending + dry->skipped == 6);
+    REQUIRE(dry->pending == 0);
+    REQUIRE(dry->skipped == 6);
     REQUIRE(contents(root) == before);
 
     // an image that is deleted from the v2 part is pending
@@ -294,5 +395,5 @@ TEST_CASE("repo_update_v2: a dry run after an update", "[repo_update]") {
     REQUIRE(s.remove(tool));
     auto after = uenv::repo_update_v2(root, {.dry_run = true});
     REQUIRE(after);
-    REQUIRE(after->pending == dry->pending + 1);
+    REQUIRE(after->pending == 1);
 }

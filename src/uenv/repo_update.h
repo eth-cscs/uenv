@@ -35,8 +35,8 @@ struct update_v2_report {
 
 struct update_v2_options {
     // write nothing and hash nothing: count the v1 images that are not in the
-    // v2 part. An image whose squashfs file was not linked by an update is
-    // pending.
+    // v2 part. An image whose squashfs file has no digest, from its blob or
+    // from filestats.json, is pending.
     bool dry_run = false;
 };
 
@@ -45,7 +45,7 @@ bool has_v1_part(const std::filesystem::path& root);
 
 // Add each image of the v1 part of the repository at root, that is not in the
 // v2 part, to the v2 part, as an image with one layer. The v2 part is made if
-// it does not exist. The v1 part is not changed.
+// it does not exist.
 //
 //  - The layer config comes from the meta/env.json inside the squashfs file,
 //    and the name, version and tag (the release) from the v1 database. The
@@ -53,6 +53,12 @@ bool has_v1_part(const std::filesystem::path& root);
 //  - The squashfs file is not copied: its blob is a hard link to it. A file
 //    that an earlier update linked is found by its inode, and is not hashed
 //    again.
+//  - The digest of each squashfs file that is hashed is saved next to it, in
+//    filestats.json, with the size, the modification time and the inode of
+//    the file. The next update uses it while the file does not change. Thus
+//    a file with the same bytes as a blob that is a different file is not
+//    hashed again. This is the only file that the update adds to the v1
+//    part: it changes no file that uenv 10 uses.
 //  - Each image is added as an add does it: the blobs first, and the record
 //    last. Thus the v2 part can be used after each image.
 //  - The same v1 image always gives the same index. An image whose index is
