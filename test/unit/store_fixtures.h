@@ -48,8 +48,7 @@ inline uenv::layer put_layer(uenv::store& s, const std::filesystem::path& dir,
                              const char* name, const char* mount,
                              const std::string& squashfs) {
     write(dir / name, squashfs);
-    const auto d = s.put_file(dir / name).value();
-    const uenv::storage st{.size = squashfs.size(), .digest = d};
+    const auto st = s.put_file(dir / name).value();
     const auto cfg = layer_config(name, mount);
     const auto o = uenv::oci_format::make_layer_objects(cfg, st).value();
     REQUIRE(s.put_bytes(o.config));

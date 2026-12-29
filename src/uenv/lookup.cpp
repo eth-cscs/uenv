@@ -157,10 +157,10 @@ find_unique_object(std::vector<opened_store>& stores, const label_query& q,
         queries.push_back(&*q.by_id);
     }
     for (std::size_t i = 0; i < stores.size(); ++i) {
-        auto& db = stores[i].s.records();
+        auto& s = stores[i].s;
         for (const auto* query : queries) {
             if (q.layer) {
-                auto r = db.layers(*query);
+                auto r = s.layers(*query);
                 if (!r) {
                     return unexpected{std::move(r.error())};
                 }
@@ -168,7 +168,7 @@ find_unique_object(std::vector<opened_store>& stores, const label_query& q,
                     add(i, l.digest, l.label);
                 }
             } else {
-                auto r = db.images(*query);
+                auto r = s.images(*query);
                 if (!r) {
                     return unexpected{std::move(r.error())};
                 }
