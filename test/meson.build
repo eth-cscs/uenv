@@ -113,7 +113,6 @@ unit_src = [
         'unit/envvars.cpp',
         'unit/fs.cpp',
         'unit/image.cpp',
-        'unit/image_write.cpp',
         'unit/jcs.cpp',
         'unit/join_context.cpp',
         'unit/layer.cpp',

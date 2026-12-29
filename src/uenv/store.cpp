@@ -25,6 +25,7 @@
 #include <oci/digest.h>
 #include <oci/manifest.h>
 #include <oci/types.h>
+#include <uenv/layer.h>
 #include <uenv/oci_format.h>
 #include <uenv/record_db.h>
 #include <uenv/store.h>
@@ -260,7 +261,7 @@ util::expected<void, std::string> store::put_bytes(const oci::blob& b) {
         path, b.bytes());
 }
 
-util::expected<oci::digest, std::string>
+util::expected<storage, std::string>
 store::put_file(const fs::path& src,
                 std::function<void(std::uint64_t)> progress) {
     if (auto r = check_writable(); !r) {
@@ -274,19 +275,26 @@ store::put_file(const fs::path& src,
         return unexpected{std::move(sha.error())};
     }
     const auto d = oci::digest::sha256(*sha);
+    const auto path = blob_path(d);
     std::error_code ec;
     if (has_blob(d)) {
         fs::remove(part, ec);
-        util::touch(blob_path(d));
-        return d;
+        util::touch(path);
+    } else {
+        fs::rename(part, path, ec);
+        if (ec) {
+            fs::remove(part, ec);
+            return unexpected{
+                fmt::format("unable to move {} into the store: {}",
+                            src.string(), ec.message())};
+        }
     }
-    fs::rename(part, blob_path(d), ec);
+    const auto size = fs::file_size(path, ec);
     if (ec) {
-        fs::remove(part, ec);
-        return unexpected{fmt::format("unable to move {} into the store: {}",
-                                      src.string(), ec.message())};
+        return unexpected{
+            fmt::format("unable to read {}: {}", path.string(), ec.message())};
     }
-    return d;
+    return storage{.size = size, .digest = d, .file = path};
 }
 
 util::expected<std::string, std::string>
@@ -316,6 +324,17 @@ store::load(const oci::digest& d) const {
         [this](const oci::digest& b) -> std::optional<fs::path> {
             return blob_path(b);
         });
+}
+
+util::expected<void, std::string>
+store::add(const std::vector<oci::blob>& blobs, const oci::digest& d) {
+    // the blobs first, and the record last
+    for (const auto& b : blobs) {
+        if (auto r = put_bytes(b); !r) {
+            return r;
+        }
+    }
+    return record(d);
 }
 
 util::expected<void, std::string> store::record(const oci::digest& d) {

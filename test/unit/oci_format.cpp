@@ -548,6 +548,80 @@ TEST_CASE("oci_format: the objects of an image", "[oci_format]") {
     REQUIRE(of::make_image_objects(make_image("img", {prgenv})));
 }
 
+TEST_CASE("oci_format: the blobs of the objects", "[oci_format]") {
+    const auto lo =
+        of::make_layer_objects(prgenv_gnu_config(),
+                               {.size = 1048576, .digest = squashfs_a})
+            .value();
+    auto lb = lo.blobs();
+    REQUIRE(lb.size() == 2u);
+    REQUIRE(lb[0].digest() == lo.config.digest());
+    REQUIRE(lb[1].digest() == lo.manifest.digest());
+
+    // the wrapper manifest refers to the empty blob
+    const auto io = of::make_image_objects(my_env_image()).value();
+    REQUIRE(io.empty.digest() == oci::empty_config_descriptor().digest);
+    auto ib = io.blobs();
+    REQUIRE(ib.size() == 4u);
+    REQUIRE(ib[0].digest() == io.config.digest());
+    REQUIRE(ib[1].digest() == io.wrapper.digest());
+    REQUIRE(ib[2].digest() == io.empty.digest());
+    REQUIRE(ib[3].digest() == io.index.digest());
+}
+
+TEST_CASE("oci_format: the objects of a file system image that is added",
+          "[oci_format]") {
+    const uenv::storage st{.size = 1048576, .digest = squashfs_a};
+    const auto lo = of::make_layer_objects(prgenv_gnu_config(), st).value();
+    const std::map<uenv::name, std::string> meta{{n("system"), "daint"}};
+
+    auto digests = [](const std::vector<oci::blob>& blobs) {
+        std::vector<oci::digest> out;
+        for (const auto& b : blobs) {
+            out.push_back(b.digest());
+        }
+        return out;
+    };
+
+    SECTION("a layer on its own") {
+        auto a = of::make_added_objects(prgenv_gnu_config(), st, meta, true);
+        REQUIRE(a);
+        REQUIRE(a->digest == lo.manifest.digest());
+        REQUIRE(digests(a->blobs) == digests(lo.blobs()));
+    }
+    SECTION("an image") {
+        auto a = of::make_added_objects(prgenv_gnu_config(), st, meta, false);
+        REQUIRE(a);
+        // the objects of the layer, then those of its promotion
+        const auto l = uenv::layer::make(prgenv_gnu_config(), st,
+                                         of::layer_descriptor(lo.manifest))
+                           .value();
+        const auto io =
+            of::make_image_objects(uenv::promote(l, meta).value()).value();
+        REQUIRE(a->digest == io.index.digest());
+        auto expected = digests(lo.blobs());
+        for (const auto& d : digests(io.blobs())) {
+            expected.push_back(d);
+        }
+        REQUIRE(digests(a->blobs) == expected);
+        // the meta of the image
+        const auto cfg = of::parse_image_config(text_of(io.config));
+        REQUIRE(cfg);
+        REQUIRE(cfg->label.meta.at(n("system")) == "daint");
+    }
+    SECTION("what can not be stored") {
+        for (bool as_layer : {true, false}) {
+            // a file system image that is not hashed
+            REQUIRE_FALSE(of::make_added_objects(prgenv_gnu_config(),
+                                                 {.size = 1}, meta, as_layer));
+            // a label with no version
+            auto c = prgenv_gnu_config();
+            c.label.version = std::nullopt;
+            REQUIRE_FALSE(of::make_added_objects(c, st, meta, as_layer));
+        }
+    }
+}
+
 TEST_CASE("oci_format: id_of", "[oci_format]") {
     REQUIRE(of::id_of(prgenv_gnu_manifest().digest()).string() ==
             "e3fa87c61fe9f5cf");

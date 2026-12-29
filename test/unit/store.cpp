@@ -176,10 +176,13 @@ TEST_CASE("store: put_file", "[store]") {
     write(dir / "image.squashfs", content);
 
     std::uint64_t last = 0;
-    auto d = s.put_file(dir / "image.squashfs",
-                        [&last](std::uint64_t copied) { last = copied; });
-    REQUIRE(d);
-    REQUIRE(*d == oci::digest::sha256(util::sha256_string(content)));
+    auto st = s.put_file(dir / "image.squashfs",
+                         [&last](std::uint64_t copied) { last = copied; });
+    REQUIRE(st);
+    const auto d = st->digest;
+    REQUIRE(d == oci::digest::sha256(util::sha256_string(content)));
+    REQUIRE(st->size == content.size());
+    REQUIRE(st->file == s.blob_path(*d));
     REQUIRE(last == content.size());
     REQUIRE(util::read_file(s.blob_path(*d)).value() == content);
     // the source is copied, not moved
@@ -189,7 +192,7 @@ TEST_CASE("store: put_file", "[store]") {
     // a file that is in the store: it is made new
     const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
     fs::last_write_time(s.blob_path(*d), old);
-    REQUIRE(s.put_file(dir / "image.squashfs").value() == *d);
+    REQUIRE(s.put_file(dir / "image.squashfs").value().digest == d);
     REQUIRE(fs::last_write_time(s.blob_path(*d)) >
             old + std::chrono::hours(47));
     REQUIRE(files_in(dir / "repo" / "v2" / "tmp").empty());
@@ -293,6 +296,55 @@ TEST_CASE("store: record refuses an object with a missing blob", "[store]") {
     REQUIRE(s.records().all_blobs().value().empty());
 }
 
+TEST_CASE("store: add", "[store]") {
+    const auto dir = util::make_temp_dir().value();
+    auto s = store::create(dir / "repo").value();
+    write(dir / "tools.squashfs", "tools fs");
+    const auto cfg = fixtures::layer_config("tools", "/opt/tools");
+    const std::map<uenv::name, std::string> meta{{n("system"), "daint"}};
+
+    SECTION("a layer on its own") {
+        const auto st = s.put_file(dir / "tools.squashfs").value();
+        const auto a = of::make_added_objects(cfg, st, meta, true).value();
+        REQUIRE(s.add(a.blobs, a.digest));
+        auto layers = s.records().standalone_layers({}).value();
+        REQUIRE(layers.size() == 1u);
+        REQUIRE(layers[0].layer.digest == a.digest);
+        REQUIRE(layers[0].layer.squashfs == *st.digest);
+        REQUIRE(s.records().images({}).value().empty());
+        // again: one record
+        REQUIRE(s.add(a.blobs, a.digest));
+        REQUIRE(s.records().standalone_layers({}).value().size() == 1u);
+    }
+    SECTION("an image") {
+        const auto st = s.put_file(dir / "tools.squashfs").value();
+        const auto a = of::make_added_objects(cfg, st, meta, false).value();
+        REQUIRE(s.add(a.blobs, a.digest));
+        auto images = s.records().images({}).value();
+        REQUIRE(images.size() == 1u);
+        REQUIRE(images[0].digest == a.digest);
+        REQUIRE(images[0].label.meta.at(n("system")) == "daint");
+        REQUIRE(images[0].label.meta.at(n("uarch")) == "zen2");
+        REQUIRE(images[0].layers.size() == 1u);
+        REQUIRE(s.records().standalone_layers({}).value().empty());
+    }
+    SECTION("before the file system image is in the store") {
+        const auto content = std::string{"tools fs"};
+        const uenv::storage st{
+            .size = content.size(),
+            .digest = oci::digest::sha256(util::sha256_string(content))};
+        const auto a = of::make_added_objects(cfg, st, meta, false).value();
+        auto r = s.add(a.blobs, a.digest);
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().starts_with(fmt::format(
+            "the blob {} of {} is not in the store", *st.digest, a.digest)));
+        REQUIRE(s.records().images({}).value().empty());
+        // then the same objects, after the put
+        REQUIRE(s.put_file(dir / "tools.squashfs").value().digest == st.digest);
+        REQUIRE(s.add(a.blobs, a.digest));
+    }
+}
+
 TEST_CASE("store: remove", "[store]") {
     const auto dir = util::make_temp_dir().value();
     auto s = store::create(dir / "repo").value();
@@ -339,6 +391,7 @@ TEST_CASE("store: a repository opened to read is not written", "[store]") {
     write(dir / "file", "new");
     REQUIRE(s.put_file(dir / "file").error() == message);
     REQUIRE(s.record(index).error() == message);
+    REQUIRE(s.add({b}, index).error() == message);
     REQUIRE(s.remove(index).error() == message);
     REQUIRE_FALSE(s.has_blob(b.digest()));
     REQUIRE(s.records().images({}).value().size() == 1u);

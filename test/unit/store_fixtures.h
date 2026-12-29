@@ -48,12 +48,12 @@ inline uenv::layer put_layer(uenv::store& s, const std::filesystem::path& dir,
                              const char* name, const char* mount,
                              const std::string& squashfs) {
     write(dir / name, squashfs);
-    const auto d = s.put_file(dir / name).value();
-    const uenv::storage st{.size = squashfs.size(), .digest = d};
+    const auto st = s.put_file(dir / name).value();
     const auto cfg = layer_config(name, mount);
     const auto o = uenv::oci_format::make_layer_objects(cfg, st).value();
-    REQUIRE(s.put_bytes(o.config));
-    REQUIRE(s.put_bytes(o.manifest));
+    for (const auto& b : o.blobs()) {
+        REQUIRE(s.put_bytes(b));
+    }
     return uenv::layer::make(cfg, st,
                              uenv::oci_format::layer_descriptor(o.manifest))
         .value();
@@ -72,10 +72,9 @@ inline oci::digest put_image(uenv::store& s, const char* name,
                                   "", std::move(layers), {}, std::nullopt)
             .value();
     const auto o = uenv::oci_format::make_image_objects(img).value();
-    REQUIRE(s.put_bytes(o.config));
-    REQUIRE(s.put_bytes(o.wrapper));
-    REQUIRE(s.put_bytes(o.index));
-    REQUIRE(s.put_bytes(oci::blob::make(oci::empty_config_body)));
+    for (const auto& b : o.blobs()) {
+        REQUIRE(s.put_bytes(b));
+    }
     return o.index.digest();
 }
 

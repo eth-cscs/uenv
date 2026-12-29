@@ -13,6 +13,7 @@
 #include <oci/digest.h>
 #include <oci/types.h>
 #include <uenv/label_config.h>
+#include <uenv/layer.h>
 #include <uenv/oci_format.h>
 #include <uenv/record_db.h>
 #include <util/expected.h>
@@ -111,9 +112,10 @@ class store {
     // maintenance does not delete it before it is recorded.
     util::expected<void, std::string> put_bytes(const oci::blob& b);
 
-    // Copy the file src into the store, and give its digest. src is read once.
+    // Copy the squashfs file src into the store. Gives the file system image:
+    // its digest, its size, and its blob as the file. src is read once.
     // `progress` is called with the number of bytes copied.
-    util::expected<oci::digest, std::string>
+    util::expected<storage, std::string>
     put_file(const std::filesystem::path& src,
              std::function<void(std::uint64_t)> progress = {});
 
@@ -132,6 +134,12 @@ class store {
     // store, with the size of its descriptor. A record that is in the database
     // is not changed.
     util::expected<void, std::string> record(const oci::digest& d);
+
+    // Add an image or a layer on its own: store each blob of blobs, then
+    // record d. The other blobs that d refers to must be in the store, for
+    // example the file system images of put_file.
+    util::expected<void, std::string> add(const std::vector<oci::blob>& blobs,
+                                          const oci::digest& d);
 
     // Delete the record of an image or of a layer on its own, and then the
     // blobs that no other record uses. The blobs are a best effort: a blob
