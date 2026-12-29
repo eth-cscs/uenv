@@ -45,8 +45,9 @@ parse_registry_listing(std::string_view body, const std::string& nspace) {
 
         for (auto& j : raw["results"]) {
             const std::string sha = j["sha256"];
-            const auto date = uenv::parse_uenv_date(j["created"]);
-            auto rg = uenv::parse_registry_entry(j["path"]);
+            const auto date =
+                uenv::parse_uenv_date(j["created"].get<std::string>());
+            auto rg = uenv::parse_registry_entry(j["path"].get<std::string>());
             if (!rg) {
                 spdlog::warn("drop due to error: {}", rg.error().message());
             } else if (!date) {

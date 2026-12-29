@@ -43,23 +43,6 @@ using util::unexpected;
 namespace {
 
 // The state of a repository directory.
-enum class layout { none, v1_only, v2, invalid };
-
-// none: root does not exist, or is a directory with no repository in it
-layout layout_of(const fs::path& root) {
-    std::error_code ec;
-    if (fs::exists(root / "v2" / "index.db", ec)) {
-        return layout::v2;
-    }
-    if (fs::exists(root / "index.db", ec)) {
-        return layout::v1_only;
-    }
-    if (!fs::exists(root, ec) || fs::is_directory(root, ec)) {
-        return layout::none;
-    }
-    return layout::invalid;
-}
-
 // A short hash of <pid>.<hostname>, for the names of the files that a process
 // writes in tmp/: processes on different nodes never write the same file. A
 // hash has the same length and characters for any host name.
@@ -124,7 +107,29 @@ layer_record layer_record_of(const layer& l) {
                         .squashfs_size = l.store.size};
 }
 
+// the error of a repository that has only a v1 part
+std::string out_of_date(const fs::path& root) {
+    return fmt::format(
+        "the repository {0} is out of date: update it with `uenv repo update "
+        "{0}`",
+        root.string());
+}
+
 } // namespace
+
+repo_layout inspect_repo(const fs::path& root) {
+    std::error_code ec;
+    if (fs::exists(root / "v2" / "index.db", ec)) {
+        return repo_layout::v2;
+    }
+    if (fs::exists(root / "index.db", ec)) {
+        return repo_layout::v1_only;
+    }
+    if (!fs::exists(root, ec) || fs::is_directory(root, ec)) {
+        return repo_layout::none;
+    }
+    return repo_layout::invalid;
+}
 
 store::store(fs::path root, record_db db, bool writable)
     : root_(std::move(root)), db_(std::move(db)), writable_(writable) {
@@ -136,18 +141,15 @@ util::expected<store, std::string> store::open(const fs::path& root,
         return unexpected{fmt::format(
             "the repository {} can not be created by open", root.string())};
     }
-    switch (layout_of(root)) {
-    case layout::v1_only:
-        return unexpected{fmt::format(
-            "the repository {} has only a v1 part: run `uenv repo update` to "
-            "convert it",
-            root.string())};
-    case layout::none:
+    switch (inspect_repo(root)) {
+    case repo_layout::v1_only:
+        return unexpected{out_of_date(root)};
+    case repo_layout::none:
         return unexpected{
             fmt::format("there is no repository at {}", root.string())};
-    case layout::invalid:
+    case repo_layout::invalid:
         return unexpected{fmt::format("{} is not a repository", root.string())};
-    case layout::v2:
+    case repo_layout::v2:
         break;
     }
     auto db = record_db::open(root / "v2" / "index.db", mode);
@@ -159,17 +161,14 @@ util::expected<store, std::string> store::open(const fs::path& root,
 }
 
 util::expected<store, std::string> store::create(const fs::path& root) {
-    switch (layout_of(root)) {
-    case layout::v2:
+    switch (inspect_repo(root)) {
+    case repo_layout::v2:
         return open(root, util::sqlite::open_mode::readwrite);
-    case layout::v1_only:
-        return unexpected{fmt::format(
-            "the repository {} has only a v1 part: run `uenv repo update` to "
-            "convert it",
-            root.string())};
-    case layout::invalid:
+    case repo_layout::v1_only:
+        return unexpected{out_of_date(root)};
+    case repo_layout::invalid:
         return unexpected{fmt::format("{} is not a repository", root.string())};
-    case layout::none:
+    case repo_layout::none:
         break;
     }
 

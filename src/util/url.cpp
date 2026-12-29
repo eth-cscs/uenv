@@ -267,7 +267,7 @@ url url::query_param(std::string_view key, std::string_view value) const {
 }
 
 util::expected<url, parse_error> parse_url(std::string_view text) {
-    const auto s = util::strip(text);
+    const auto s = util::trim(text);
     lex::lexer L(s);
     url u;
 

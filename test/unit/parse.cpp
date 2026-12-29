@@ -24,9 +24,9 @@ parse_view_description(lex::lexer& L);
 util::expected<mount_description, parse_error> parse_mount_entry(lex::lexer& L);
 util::expected<repo_label, parse_error> parse_repo_label(lex::lexer& L);
 util::expected<std::vector<tmpfs_description>, parse_error>
-parse_tmpfs_list(const std::string& arg);
+parse_tmpfs_list(std::string_view arg);
 util::expected<std::vector<bindmount_description>, parse_error>
-parse_bindmount_list(const std::string& arg);
+parse_bindmount_list(std::string_view arg);
 } // namespace uenv
 
 TEST_CASE("parse names", "[parse]") {
@@ -305,6 +305,96 @@ TEST_CASE("parse env_view list", "[parse]") {
         REQUIRE((*result)[1].mount == "/images/store.squashfs");
         REQUIRE((*result)[1].name == "default");
         REQUIRE((*result)[1].uenv == "application");
+    }
+}
+
+TEST_CASE("parse a label with the layer marker", "[parse]") {
+    auto m = uenv::parse_marked_label("+netcdf/4.9:v1@daint");
+    REQUIRE(m);
+    REQUIRE(m->layer);
+    REQUIRE(m->label.name == "netcdf");
+    REQUIRE(m->label.version == "4.9");
+    REQUIRE(m->label.tag == "v1");
+    REQUIRE(m->label.system == "daint");
+    m = uenv::parse_marked_label("netcdf/4.9:v1");
+    REQUIRE(m);
+    REQUIRE_FALSE(m->layer);
+    REQUIRE(m->label.name == "netcdf");
+    // an empty label, with and without the marker
+    m = uenv::parse_marked_label("+");
+    REQUIRE(m);
+    REQUIRE(m->layer);
+    REQUIRE_FALSE(m->label.name);
+    m = uenv::parse_marked_label("");
+    REQUIRE(m);
+    REQUIRE_FALSE(m->layer);
+    REQUIRE_FALSE(m->label.name);
+    // only the first character is a marker, and the error is at the position
+    // in the whole input
+    for (auto [text, loc] : {std::pair{"app/1.0+cuda", 7u},
+                             {"++app", 1u},
+                             {"app+", 3u},
+                             {"+app/", 5u}}) {
+        CAPTURE(text);
+        m = uenv::parse_marked_label(text);
+        REQUIRE_FALSE(m);
+        REQUIRE(m.error().input == text);
+        REQUIRE(m.error().loc == loc);
+    }
+}
+
+TEST_CASE("parse the entries of a uenv list", "[parse]") {
+    {
+        auto r = uenv::parse_uenv_list_entries("prgenv-gnu/24.11:v1");
+        REQUIRE(r);
+        REQUIRE(r->size() == 1u);
+        const auto& e = r->front();
+        REQUIRE_FALSE(e.alias);
+        REQUIRE_FALSE(e.layer);
+        REQUIRE(e.what.label()->name == "prgenv-gnu");
+        REQUIRE(e.what.label()->tag == "v1");
+        REQUIRE_FALSE(e.what.mount());
+    }
+    {
+        auto r = uenv::parse_uenv_list_entries(
+            "gnu=prgenv-gnu/24.11:v1,tools=+tools/1.0:/user-environment/tools,"
+            "+netcdf");
+        REQUIRE(r);
+        REQUIRE(r->size() == 3u);
+        REQUIRE((*r)[0].alias == "gnu");
+        REQUIRE_FALSE((*r)[0].layer);
+        REQUIRE((*r)[0].what.label()->name == "prgenv-gnu");
+        REQUIRE((*r)[1].alias == "tools");
+        REQUIRE((*r)[1].layer);
+        REQUIRE((*r)[1].what.label()->name == "tools");
+        REQUIRE((*r)[1].what.label()->version == "1.0");
+        REQUIRE((*r)[1].what.mount() == "/user-environment/tools");
+        REQUIRE_FALSE((*r)[2].alias);
+        REQUIRE((*r)[2].layer);
+        REQUIRE((*r)[2].what.label()->name == "netcdf");
+    }
+    {
+        // files, and a comma at the end
+        auto r = uenv::parse_uenv_list_entries(
+            "./store.squashfs:/user-environment,app=/images/app.squashfs,");
+        REQUIRE(r);
+        REQUIRE(r->size() == 2u);
+        REQUIRE((*r)[0].what.filename() == "./store.squashfs");
+        REQUIRE((*r)[0].what.mount() == "/user-environment");
+        REQUIRE((*r)[1].alias == "app");
+        REQUIRE((*r)[1].what.filename() == "/images/app.squashfs");
+    }
+    // a name that is not followed by '=' is a label
+    {
+        auto r = uenv::parse_uenv_list_entries("gnu");
+        REQUIRE(r);
+        REQUIRE_FALSE(r->front().alias);
+        REQUIRE(r->front().what.label()->name == "gnu");
+    }
+    for (const auto* in :
+         {"", "gnu=", "+", "a,,b", "a b", "gnu=gnu=x", "++a"}) {
+        CAPTURE(in);
+        REQUIRE_FALSE(uenv::parse_uenv_list_entries(in));
     }
 }
 

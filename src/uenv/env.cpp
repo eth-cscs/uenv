@@ -24,6 +24,7 @@
 #include <uenv/print.h>
 #include <uenv/repo_config.h>
 #include <uenv/repository.h>
+#include <uenv/squashfs_layer.h>
 #include <uenv/telemetry.h>
 #include <util/color.h>
 #include <util/envvars.h>
@@ -97,48 +98,6 @@ bool in_uenv_session(const envvars::state& e) {
 
 namespace impl {
 
-struct meta_info {
-    std::optional<std::filesystem::path> path;
-    std::optional<std::filesystem::path> env;
-};
-
-meta_info find_meta_path(const std::filesystem::path& sqfs_path) {
-    // this test checks whether the meta path contains env.json.
-    // extend in the future to check for other required files, as needed.
-    auto is_valid_meta_path = [](const std::filesystem::path& path) -> bool {
-        return util::path_is_file(path / "env.json");
-    };
-
-    meta_info meta;
-
-    if (const auto p = sqfs_path.parent_path() / "meta";
-        is_valid_meta_path(p)) {
-        meta.path = p;
-    } else if (const auto p = util::unsquashfs_tmp(sqfs_path, "meta");
-               p && is_valid_meta_path(*p / "meta")) {
-        meta.path = *p / "meta";
-    }
-
-    if (meta.path) {
-        spdlog::debug("find_meta_path: {} found meta path {}",
-                      sqfs_path.string(), meta.path->string());
-    }
-
-    if (meta.path) {
-        auto env_meta = meta.path.value() / "env.json";
-
-        if (util::path_is_file(env_meta)) {
-            meta.env = env_meta;
-        }
-        if (meta.env) {
-            spdlog::debug("find_meta_path: {} found env meta {}",
-                          sqfs_path.string(), meta.env->string());
-        }
-    }
-
-    return meta;
-}
-
 // return the full uenv_info description of a record from an on-disk repository
 //
 // resolves the squashfs path, meta data and record
@@ -207,7 +166,7 @@ resolve_uenv_info(const std::filesystem::path& sqfs_path) {
     }
 
     // if meta/env.json exists, parse the json therein
-    auto meta = impl::find_meta_path(info.sqfs_path);
+    auto meta = find_meta_path(info.sqfs_path);
     info.meta_path = meta.path;
 
     if (meta.env) {

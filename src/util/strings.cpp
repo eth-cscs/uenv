@@ -25,10 +25,6 @@ std::string_view trim(std::string_view s) {
     return s;
 }
 
-std::string strip(std::string_view input) {
-    return std::string{trim(input)};
-}
-
 std::string to_lower(std::string_view s) {
     std::string out;
     out.reserve(s.size());

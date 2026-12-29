@@ -42,10 +42,6 @@ std::vector<std::string> split(std::string_view s, const char delim,
 // allocation). The returned view is only valid while `input` lives.
 std::string_view trim(std::string_view input);
 
-// strip whitespace from beginning and end of a string (the owning-string form
-// of trim()).
-std::string strip(std::string_view input);
-
 // lower-case each (ASCII) character.
 std::string to_lower(std::string_view input);
 

@@ -29,20 +29,19 @@
 #include <util/sqlite.h>
 
 #include "model_fixtures.h"
+#include "store_fixtures.h"
 
 using fixtures::mp;
 using fixtures::n;
+using fixtures::put_image;
+using fixtures::put_layer;
+using fixtures::write;
 using uenv::store;
 using mode = util::sqlite::open_mode;
 namespace fs = std::filesystem;
 namespace of = uenv::oci_format;
 
 namespace {
-
-void write(const fs::path& p, const std::string& text) {
-    std::ofstream f{p, std::ios::binary | std::ios::trunc};
-    f << text;
-}
 
 std::vector<std::string> files_in(const fs::path& dir) {
     std::vector<std::string> out;
@@ -51,50 +50,6 @@ std::vector<std::string> files_in(const fs::path& dir) {
     }
     std::sort(out.begin(), out.end());
     return out;
-}
-
-uenv::layer_config layer_config(const char* name, const char* mount) {
-    return uenv::layer_config::make({.name = n(name),
-                                     .version = n("1.0"),
-                                     .release = n("v1"),
-                                     .meta = {{n("uarch"), "zen2"}}},
-                                    "", mp(mount), false, false, {},
-                                    std::nullopt)
-        .value();
-}
-
-// A layer in the store: its file system image, a file of text, and its
-// objects. Returns the layer, as an image refers to it.
-uenv::layer put_layer(store& s, const fs::path& dir, const char* name,
-                      const char* mount, const std::string& squashfs) {
-    write(dir / name, squashfs);
-    const auto d = s.put_file(dir / name).value();
-    const uenv::storage st{.size = squashfs.size(), .digest = d};
-    const auto cfg = layer_config(name, mount);
-    const auto o = of::make_layer_objects(cfg, st).value();
-    REQUIRE(s.put_bytes(o.config));
-    REQUIRE(s.put_bytes(o.manifest));
-    return uenv::layer::make(cfg, st, of::layer_descriptor(o.manifest)).value();
-}
-
-// An image of the layers in the store, with its objects in the store.
-// Returns the digest of its index.
-oci::digest put_image(store& s, const char* name,
-                      std::vector<uenv::named_layer> layers) {
-    const auto img =
-        uenv::make_composed_image(std::nullopt,
-                                  {.name = n(name),
-                                   .version = n("2.0"),
-                                   .release = n("v1"),
-                                   .meta = {{n("system"), "daint"}}},
-                                  "", std::move(layers), {}, std::nullopt)
-            .value();
-    const auto o = of::make_image_objects(img).value();
-    REQUIRE(s.put_bytes(o.config));
-    REQUIRE(s.put_bytes(o.wrapper));
-    REQUIRE(s.put_bytes(o.index));
-    REQUIRE(s.put_bytes(oci::blob::make(oci::empty_config_body)));
-    return o.index.digest();
 }
 
 } // namespace
@@ -161,9 +116,10 @@ TEST_CASE("store: what is not a v2 repository", "[store]") {
     // a v1 repository: it is converted by the migration, not here
     fs::create_directories(dir / "v1");
     write(dir / "v1" / "index.db", "");
-    const auto v1 = fmt::format("the repository {} has only a v1 part: run "
-                                "`uenv repo update` to convert it",
-                                (dir / "v1").string());
+    const auto v1 = fmt::format(
+        "the repository {0} is out of date: update it with `uenv repo update "
+        "{0}`",
+        (dir / "v1").string());
     REQUIRE(error(store::open(dir / "v1", mode::readwrite)) == v1);
     REQUIRE(error(store::create(dir / "v1")) == v1);
     REQUIRE_FALSE(fs::exists(dir / "v1" / "v2"));

@@ -2,26 +2,30 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <catch2/catch_all.hpp>
 
 #include <util/strings.h>
 
-TEST_CASE("strip", "[strings]") {
-    REQUIRE(util::strip("wombat") == "wombat");
-    REQUIRE(util::strip("wombat soup") == "wombat soup");
-    REQUIRE(util::strip("wombat-soup") == "wombat-soup");
-    REQUIRE(util::strip("wombat \nsoup") == "wombat \nsoup");
-    REQUIRE(util::strip("") == "");
-    REQUIRE(util::strip(" ") == "");
-    REQUIRE(util::strip(" x") == "x");
-    REQUIRE(util::strip("x ") == "x");
-    REQUIRE(util::strip(" x ") == "x");
-    REQUIRE(util::strip(" \n\f  ") == "");
-    REQUIRE(util::strip(" wombat") == "wombat");
-    REQUIRE(util::strip("wombat \n") == "wombat");
-    REQUIRE(util::strip("\t\f\vwombat \n") == "wombat");
+TEST_CASE("trim", "[strings]") {
+    REQUIRE(util::trim("wombat") == "wombat");
+    REQUIRE(util::trim("wombat soup") == "wombat soup");
+    REQUIRE(util::trim("wombat-soup") == "wombat-soup");
+    REQUIRE(util::trim("wombat \nsoup") == "wombat \nsoup");
+    REQUIRE(util::trim("") == "");
+    REQUIRE(util::trim(" ") == "");
+    REQUIRE(util::trim(" x") == "x");
+    REQUIRE(util::trim("x ") == "x");
+    REQUIRE(util::trim(" x ") == "x");
+    REQUIRE(util::trim(" \n\f  ") == "");
+    REQUIRE(util::trim(" wombat") == "wombat");
+    REQUIRE(util::trim("wombat \n") == "wombat");
+    REQUIRE(util::trim("\t\f\vwombat \n") == "wombat");
+    // the result is a view into the input
+    const std::string_view in = "  wombat ";
+    REQUIRE(util::trim(in).data() == in.data() + 2);
 }
 
 TEST_CASE("split", "[strings]") {

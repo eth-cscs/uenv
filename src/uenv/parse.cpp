@@ -138,7 +138,7 @@ util::expected<std::string, parse_error> parse_path(lex::lexer& L) {
     return path;
 }
 
-util::expected<std::string, parse_error> parse_path(const std::string& in) {
+util::expected<std::string, parse_error> parse_path(std::string_view in) {
     auto L = lex::lexer(in);
     auto result = parse_path(L);
     if (!result) {
@@ -153,7 +153,7 @@ util::expected<std::string, parse_error> parse_path(const std::string& in) {
 }
 
 util::expected<layer_view_ref, parse_error>
-parse_layer_view_ref(const std::string& in) {
+parse_layer_view_ref(std::string_view in) {
     auto L = lex::lexer(in);
     std::string alias;
     PARSE(L, name, alias);
@@ -173,7 +173,7 @@ parse_layer_view_ref(const std::string& in) {
                           .view = uenv::name::parse(view).value()};
 }
 
-util::expected<std::string, parse_error> parse_name(const std::string& in) {
+util::expected<std::string, parse_error> parse_name(std::string_view in) {
     auto L = lex::lexer(in);
     auto result = parse_name(L);
     if (!result) {
@@ -283,8 +283,7 @@ util::expected<uenv_label, parse_error> parse_uenv_label(lex::lexer& L) {
     return result;
 }
 
-util::expected<uenv_label, parse_error>
-parse_uenv_label(const std::string& in) {
+util::expected<uenv_label, parse_error> parse_uenv_label(std::string_view in) {
     auto L = lex::lexer(in);
     auto result = parse_uenv_label(L);
     if (!result) {
@@ -299,7 +298,7 @@ parse_uenv_label(const std::string& in) {
 }
 
 util::expected<uenv_nslabel, parse_error>
-parse_uenv_nslabel(const std::string& in) {
+parse_uenv_nslabel(std::string_view in) {
     auto L = lex::lexer(in);
     std::optional<std::string> nspace;
 
@@ -438,10 +437,10 @@ parse_bindmount_description(lex::lexer& L) {
 // generate a list of view descriptions from a CLI argument,
 // e.g. prgenv-gnu:spack,modules
 util::expected<std::vector<view_description>, parse_error>
-parse_view_args(const std::string& arg) {
+parse_view_args(std::string_view arg) {
     spdlog::trace("parsing view args {}", arg);
 
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     std::vector<view_description> views;
 
@@ -475,10 +474,10 @@ parse_view_args(const std::string& arg) {
 // which has the form:
 // mount:uenv-name:view-name
 util::expected<std::vector<env_view_description>, parse_error>
-parse_env_view_description(const std::string& arg) {
+parse_env_view_description(std::string_view arg) {
     spdlog::trace("parsing env view description {}", arg);
 
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     std::vector<env_view_description> views;
 
     // an empty string is valid input: it is possible to have zero views loaded.
@@ -514,12 +513,75 @@ parse_env_view_description(const std::string& arg) {
     return views;
 }
 
+util::expected<marked_label, parse_error>
+parse_marked_label(std::string_view in) {
+    auto L = lex::lexer(in);
+    marked_label result;
+    // [+]: the layer marker
+    if (L.current_kind() == lex::tok::plus) {
+        L.next();
+        result.layer = true;
+    }
+    PARSE(L, uenv_label, result.label);
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    return result;
+}
+
+util::expected<std::vector<uenv_list_entry>, parse_error>
+parse_uenv_list_entries(std::string_view arg) {
+    const auto sanitised = util::trim(arg);
+    auto L = lex::lexer(sanitised);
+    std::vector<uenv_list_entry> entries;
+
+    while (true) {
+        uenv_list_entry entry;
+        // [alias=]: a name followed by '='. Else the name is the start of a
+        // label, and the lexer goes back to it.
+        if (is_name_start_tok(L.current_kind())) {
+            const auto start = L.peek().loc;
+            auto alias = parse_name(L);
+            if (alias && L.current_kind() == lex::tok::equals) {
+                L.next();
+                entry.alias = *alias;
+            } else {
+                L.seek(start);
+            }
+        }
+        // [+]: the layer marker
+        if (L.current_kind() == lex::tok::plus) {
+            L.next();
+            entry.layer = true;
+        }
+        PARSE(L, uenv_description, entry.what);
+        entries.push_back(std::move(entry));
+
+        if (L.peek() != lex::tok::comma) {
+            break;
+        }
+        // eat the comma
+        L.next();
+
+        // handle trailing comma elegantly
+        if (L.peek() == lex::tok::end) {
+            break;
+        }
+    }
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    return entries;
+}
+
 // parse a comma-separated list of uenv descriptions
 util::expected<std::vector<uenv_description>, parse_error>
-parse_uenv_args(const std::string& arg) {
+parse_uenv_args(std::string_view arg) {
     spdlog::trace("parsing uenv args {}", arg);
 
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     std::vector<uenv_description> uenvs;
 
@@ -549,10 +611,10 @@ parse_uenv_args(const std::string& arg) {
 }
 
 util::expected<uenv_description, parse_error>
-parse_uenv_description(const std::string& in) {
+parse_uenv_description(std::string_view in) {
     spdlog::trace("parsing uenv description {}", in);
 
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
 
     auto result = parse_uenv_description(L);
@@ -575,10 +637,10 @@ parse_uenv_description(const std::string& in) {
 // --bind-mount accept the same list syntax.
 template <typename T, typename ParseItem>
 util::expected<std::vector<T>, parse_error>
-parse_arg_list(std::string_view what, const std::string& arg,
+parse_arg_list(std::string_view what, std::string_view arg,
                ParseItem&& parse_item) {
     std::vector<T> result;
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     spdlog::trace("{} sanitized `{}`", what, sanitised);
     auto L = lex::lexer(sanitised);
     while (true) {
@@ -609,7 +671,7 @@ parse_arg_list(std::string_view what, const std::string& arg,
 }
 
 util::expected<std::vector<mount_description>, parse_error>
-parse_mount_list(const std::string& arg) {
+parse_mount_list(std::string_view arg) {
     return parse_arg_list<mount_description>("parse_mount_list", arg,
                                              parse_mount_description);
 }
@@ -620,14 +682,14 @@ parse_mount_list(const std::string& arg) {
 
 // <mount>[:<size>] items
 util::expected<std::vector<tmpfs_description>, parse_error>
-parse_tmpfs_list(const std::string& arg) {
+parse_tmpfs_list(std::string_view arg) {
     return parse_arg_list<tmpfs_description>("parse_tmpfs", arg,
                                              parse_tmpfs_description);
 }
 
 // <src>:<dst> items
 util::expected<std::vector<bindmount_description>, parse_error>
-parse_bindmount_list(const std::string& arg) {
+parse_bindmount_list(std::string_view arg) {
     return parse_arg_list<bindmount_description>("parse_bindmounts", arg,
                                                  parse_bindmount_description);
 }
@@ -668,8 +730,8 @@ parse_mount_request(const std::optional<std::string>& sqfs,
 }
 
 util::expected<uenv_registry_entry, parse_error>
-parse_registry_entry(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+parse_registry_entry(std::string_view in) {
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
 
     spdlog::trace("parsing uenv registry entry {}", in);
@@ -726,8 +788,8 @@ unexpected_symbol:
 // 2025.01.24
 // 2023.07.16 21:13:06
 // 2023.07.16T21:13:06
-util::expected<uenv_date, parse_error> parse_uenv_date(const std::string& arg) {
-    const std::string sanitised = util::strip(arg);
+util::expected<uenv_date, parse_error> parse_uenv_date(std::string_view arg) {
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     uenv_date date;
 
@@ -821,8 +883,8 @@ util::expected<std::string, parse_error> parse_xthostname(lex::lexer& L) {
 }
 
 util::expected<std::optional<std::string>, parse_error>
-parse_cluster_name(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+parse_cluster_name(std::string_view in) {
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     const auto result = parse_cluster_name(L);
     if (!result) {
@@ -836,9 +898,8 @@ parse_cluster_name(const std::string& in) {
     return result;
 }
 
-util::expected<std::string, parse_error>
-parse_xthostname(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+util::expected<std::string, parse_error> parse_xthostname(std::string_view in) {
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     const auto result = parse_xthostname(L);
     if (!result) {
@@ -871,9 +932,8 @@ util::expected<std::string, parse_error> parse_repo_name(lex::lexer& L) {
                        L.string().data() + L.peek().loc};
 }
 
-util::expected<std::string, parse_error>
-parse_repo_name(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+util::expected<std::string, parse_error> parse_repo_name(std::string_view in) {
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     const auto result = parse_repo_name(L);
     if (!result) {
@@ -921,9 +981,8 @@ util::expected<repo_label, parse_error> parse_repo_label(lex::lexer& L) {
 
 // Parse an individual repo description
 // For cli arguments that take one, and one only, descriptions.
-util::expected<repo_label, parse_error>
-parse_repo_label(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+util::expected<repo_label, parse_error> parse_repo_label(std::string_view in) {
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     auto label = parse_repo_label(L);
     if (!label) {
@@ -943,8 +1002,8 @@ parse_repo_label(const std::string& in) {
 // Parse a comma-separated repo list
 // /store/repo,scratch=/scratch/.uenv,
 util::expected<std::vector<repo_label>, parse_error>
-parse_repo_list(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+parse_repo_list(std::string_view in) {
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
 
     std::vector<repo_label> labels;
@@ -998,8 +1057,8 @@ util::expected<std::string, parse_error> parse_key(lex::lexer& L) {
 
 // TODO: deprecate as soon as the old config file format is dropped
 util::expected<config_line, parse_error>
-parse_config_line(const std::string& arg) {
-    const auto line = util::strip(arg);
+parse_config_line(std::string_view arg) {
+    const auto line = util::trim(arg);
     spdlog::trace("parsing config line '{}'", arg);
     auto L = lex::lexer(line);
 
@@ -1041,8 +1100,8 @@ parse_config_line(const std::string& arg) {
 // not super strict as per the semver standard.
 // however - valid semvers are parsed, though it might also parse invalid
 // semver.
-util::expected<util::semver, parse_error> parse_semver(const std::string& arg) {
-    const auto input = util::strip(arg);
+util::expected<util::semver, parse_error> parse_semver(std::string_view arg) {
+    const auto input = util::trim(arg);
     spdlog::trace("parsing semver '{}'", input);
     auto L = lex::lexer(input);
 

@@ -220,7 +220,7 @@ class sources {
 std::vector<std::pair<std::string, meta>> uenv_meta(std::string_view uenvs,
                                                     sources& src) {
     std::vector<std::pair<std::string, meta>> result;
-    auto descriptions = parse_uenv_args(std::string(uenvs));
+    auto descriptions = parse_uenv_args(uenvs);
     if (!descriptions) {
         return result;
     }
@@ -281,7 +281,7 @@ std::vector<uenv_record> copied_uenv(const argparse::completion_request& req,
     std::vector<uenv_record> result;
     if (auto source = positional_value(req, {"registry_nslabel"})) {
         // uenv image copy: the source is looked up as image_copy does
-        auto nslabel = parse_uenv_nslabel(std::string(*source));
+        auto nslabel = parse_uenv_nslabel(*source);
         if (!nslabel || !nslabel->nspace) {
             return result;
         }
@@ -297,7 +297,7 @@ std::vector<uenv_record> copied_uenv(const argparse::completion_request& req,
         }
     } else if (auto source = positional_value(req, {"uenv"})) {
         // uenv image push: only a label has a name and version to offer
-        auto desc = parse_uenv_description(std::string(*source));
+        auto desc = parse_uenv_description(*source);
         if (!desc || !desc->label()) {
             return result;
         }
