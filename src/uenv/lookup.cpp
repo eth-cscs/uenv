@@ -125,9 +125,10 @@ open_stores(const repo_list& repos) {
     for (const auto& r : repos) {
         if (inspect_repo(r.path) == repo_layout::v1_only &&
             util::file_access_level(r.path) != util::file_level::readwrite) {
-            spdlog::warn("the repository {} has only a v1 part, and is read "
-                         "only: it is skipped until it is converted",
-                         r.path.string());
+            spdlog::warn(
+                "the repository {} is compatible with an older version of "
+                "uenv, and is read only: it is skipped until it is updated",
+                r.path.string());
             continue;
         }
         auto s = store::open(r.path, util::sqlite::open_mode::readonly);
