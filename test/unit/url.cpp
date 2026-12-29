@@ -236,6 +236,23 @@ TEST_CASE("parse_url rejects invalid bytes", "[url]") {
     REQUIRE_FALSE(parse_url("http://h\0/x"s).has_value());
 }
 
+// A brace is not in the alphabet of RFC 3986, in any part of a url. The
+// lexer gives no token for a brace, and each part of the parser refuses the
+// error token. If the lexer gets a token for a brace, the parser must refuse
+// that token too.
+TEST_CASE("parse_url rejects braces", "[url]") {
+    for (const auto* text :
+         {"http://h{/x", "http://h}/x", "http://{h}/x", "http://u{ser@h/x",
+          "http://user:pa}ss@h/x", "http://h:80{/x", "http://h/{p}",
+          "http://h/p{", "http://h/p}", "http://h/p?q={v}", "http://h/p?{",
+          "http://h/p#{f}", "http://h/p#}"}) {
+        CAPTURE(text);
+        REQUIRE_FALSE(parse_url(text).has_value());
+    }
+    // the percent-encoded form is valid
+    REQUIRE(parse_url("http://h/%7Bp%7D?q=%7Bv%7D#%7D").has_value());
+}
+
 // userinfo is the RFC 3986 alphabet only: whitespace, invalid bytes and NUL
 // before an '@' do not make a userinfo, they make the url malformed.
 TEST_CASE("parse_url userinfo alphabet", "[url]") {
