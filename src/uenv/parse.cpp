@@ -514,13 +514,21 @@ parse_env_view_description(const std::string& arg) {
     return views;
 }
 
-layer_marker parse_layer_marker(std::string_view in) {
+util::expected<marked_label, parse_error>
+parse_marked_label(std::string_view in) {
     auto L = lex::lexer(in);
-    if (L.current_kind() != lex::tok::plus) {
-        return layer_marker{.rest = in};
+    marked_label result;
+    // [+]: the layer marker
+    if (L.current_kind() == lex::tok::plus) {
+        L.next();
+        result.layer = true;
     }
-    L.next();
-    return layer_marker{.layer = true, .rest = in.substr(L.peek().loc)};
+    PARSE(L, uenv_label, result.label);
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    return result;
 }
 
 util::expected<std::vector<uenv_list_entry>, parse_error>

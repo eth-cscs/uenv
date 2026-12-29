@@ -308,25 +308,39 @@ TEST_CASE("parse env_view list", "[parse]") {
     }
 }
 
-TEST_CASE("parse the layer marker", "[parse]") {
-    auto m = uenv::parse_layer_marker("+netcdf/4.9:v1");
-    REQUIRE(m.layer);
-    REQUIRE(m.rest == "netcdf/4.9:v1");
-    m = uenv::parse_layer_marker("netcdf/4.9:v1");
-    REQUIRE_FALSE(m.layer);
-    REQUIRE(m.rest == "netcdf/4.9:v1");
-    m = uenv::parse_layer_marker("+");
-    REQUIRE(m.layer);
-    REQUIRE(m.rest.empty());
-    m = uenv::parse_layer_marker("");
-    REQUIRE_FALSE(m.layer);
-    REQUIRE(m.rest.empty());
-    // only the first character is a marker
-    m = uenv::parse_layer_marker("app/1.0+cuda");
-    REQUIRE_FALSE(m.layer);
-    m = uenv::parse_layer_marker("++app");
-    REQUIRE(m.layer);
-    REQUIRE(m.rest == "+app");
+TEST_CASE("parse a label with the layer marker", "[parse]") {
+    auto m = uenv::parse_marked_label("+netcdf/4.9:v1@daint");
+    REQUIRE(m);
+    REQUIRE(m->layer);
+    REQUIRE(m->label.name == "netcdf");
+    REQUIRE(m->label.version == "4.9");
+    REQUIRE(m->label.tag == "v1");
+    REQUIRE(m->label.system == "daint");
+    m = uenv::parse_marked_label("netcdf/4.9:v1");
+    REQUIRE(m);
+    REQUIRE_FALSE(m->layer);
+    REQUIRE(m->label.name == "netcdf");
+    // an empty label, with and without the marker
+    m = uenv::parse_marked_label("+");
+    REQUIRE(m);
+    REQUIRE(m->layer);
+    REQUIRE_FALSE(m->label.name);
+    m = uenv::parse_marked_label("");
+    REQUIRE(m);
+    REQUIRE_FALSE(m->layer);
+    REQUIRE_FALSE(m->label.name);
+    // only the first character is a marker, and the error is at the position
+    // in the whole input
+    for (auto [text, loc] : {std::pair{"app/1.0+cuda", 7u},
+                             {"++app", 1u},
+                             {"app+", 3u},
+                             {"+app/", 5u}}) {
+        CAPTURE(text);
+        m = uenv::parse_marked_label(text);
+        REQUIRE_FALSE(m);
+        REQUIRE(m.error().input == text);
+        REQUIRE(m.error().loc == loc);
+    }
 }
 
 TEST_CASE("parse the entries of a uenv list", "[parse]") {
