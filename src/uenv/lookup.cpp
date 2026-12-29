@@ -36,7 +36,7 @@ using object_id = std::variant<oci::digest, util::uenv_id>;
 
 // the id of a label that has the form of one, else nothing
 std::optional<object_id> id_of_label(const uenv_label& label) {
-    if (!label.name || label.version || label.system || label.uarch) {
+    if (!label.name || label.version) {
         return std::nullopt;
     }
     // the label parser reads sha256:<hex> as the name sha256 and a tag
@@ -65,9 +65,6 @@ std::optional<object_id> id_of_label(const uenv_label& label) {
 util::expected<label_query, std::string>
 query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
                const std::optional<std::string>& default_system) {
-    if (auto id = id_of_label(label)) {
-        return label_query{.layer = layer, .query = {.id = *id}};
-    }
     // the label parser reads each field with the grammar of a name
     auto field = [](const std::optional<std::string>& text,
                     std::string_view what)
@@ -99,6 +96,9 @@ query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
     }
     if (label.uarch) {
         q.query.meta[keys.percent] = *label.uarch;
+    }
+    if (auto id = id_of_label(label)) {
+        q.by_id = record_query{.meta = q.query.meta, .id = *id};
     }
     return q;
 }
@@ -151,23 +151,29 @@ find_unique(std::vector<opened_store>& stores, const label_query& q,
             found.push_back({.store_index = i, .digest = d, .label = label});
         }
     };
+    std::vector<const record_query*> queries{&q.query};
+    if (q.by_id) {
+        queries.push_back(&*q.by_id);
+    }
     for (std::size_t i = 0; i < stores.size(); ++i) {
         auto& db = stores[i].s.records();
-        if (q.layer) {
-            auto r = db.layers(q.query);
-            if (!r) {
-                return unexpected{std::move(r.error())};
-            }
-            for (const auto& l : *r) {
-                add(i, l.digest, l.label);
-            }
-        } else {
-            auto r = db.images(q.query);
-            if (!r) {
-                return unexpected{std::move(r.error())};
-            }
-            for (const auto& img : *r) {
-                add(i, img.digest, img.label);
+        for (const auto* query : queries) {
+            if (q.layer) {
+                auto r = db.layers(*query);
+                if (!r) {
+                    return unexpected{std::move(r.error())};
+                }
+                for (const auto& l : *r) {
+                    add(i, l.digest, l.label);
+                }
+            } else {
+                auto r = db.images(*query);
+                if (!r) {
+                    return unexpected{std::move(r.error())};
+                }
+                for (const auto& img : *r) {
+                    add(i, img.digest, img.label);
+                }
             }
         }
     }

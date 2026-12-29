@@ -122,6 +122,7 @@ TEST_CASE("lookup: the query of a label", "[lookup]") {
                 std::map<uenv::name, std::string>{{n("system"), "daint"},
                                                   {n("uarch"), "gh200"}});
         REQUIRE_FALSE(q.query.id);
+        REQUIRE_FALSE(q.by_id);
         REQUIRE(query("netcdf", true).layer);
     }
     SECTION("the default system") {
@@ -146,22 +147,32 @@ TEST_CASE("lookup: the query of a label", "[lookup]") {
         const auto hex = std::string{d.hex()};
         using id_t = std::variant<oci::digest, util::uenv_id>;
         const id_t by_digest{d};
-        REQUIRE(query(hex).query.id == by_digest);
-        REQUIRE(query("sha256:" + hex).query.id == by_digest);
-        REQUIRE(query(hex.substr(0, 16), true).query.id ==
-                id_t{util::uenv_id::parse(hex.substr(0, 16)).value()});
+        REQUIRE(query(hex).by_id->id == by_digest);
+        REQUIRE(query("sha256:" + hex).by_id->id == by_digest);
         auto q = query(hex.substr(0, 16), true);
         REQUIRE(q.layer);
-        REQUIRE_FALSE(q.query.name);
-        // the label of an id has no other field
-        REQUIRE(query(hex.substr(0, 16) + "/1.0").query.name ==
-                n(hex.substr(0, 16).c_str()));
-        REQUIRE_FALSE(query(hex.substr(0, 16) + "@daint").query.id);
-        REQUIRE_FALSE(query("sha256:v1").query.id);
+        REQUIRE(q.by_id->id ==
+                id_t{util::uenv_id::parse(hex.substr(0, 16)).value()});
+        // the name is also a name
+        REQUIRE(q.query.name == n(hex.substr(0, 16).c_str()));
+        REQUIRE_FALSE(q.query.id);
+        REQUIRE(query("sha256:" + hex).query.name == n("sha256"));
+        REQUIRE(query("sha256:" + hex).query.release == n(hex.c_str()));
+        // the query of the id has the system and the uarch of the label
+        q = query(hex.substr(0, 16) + "%gh200", false, "daint");
+        REQUIRE(q.by_id->meta ==
+                std::map<uenv::name, std::string>{{n("system"), "daint"},
+                                                  {n("uarch"), "gh200"}});
+        REQUIRE(q.by_id->meta == q.query.meta);
+        REQUIRE_FALSE(q.by_id->name);
+        // a label with a version or a release is not an id
+        REQUIRE_FALSE(query(hex.substr(0, 16) + "/1.0").by_id);
+        REQUIRE_FALSE(query(hex.substr(0, 16) + ":v1").by_id);
+        REQUIRE_FALSE(query("sha256:v1").by_id);
         REQUIRE(query("sha256:v1").query.release == n("v1"));
         // not lowercase hex, or another length
-        REQUIRE_FALSE(query("ABCDEF0123456789").query.id);
-        REQUIRE_FALSE(query(hex.substr(0, 15)).query.id);
+        REQUIRE_FALSE(query("ABCDEF0123456789").by_id);
+        REQUIRE_FALSE(query(hex.substr(0, 15)).by_id);
     }
 }
 
@@ -186,10 +197,10 @@ TEST_CASE("lookup: parse_label_query", "[lookup]") {
     q = parse(("+" + hex.substr(0, 16)).c_str());
     REQUIRE(q);
     REQUIRE(q->layer);
-    REQUIRE(q->query.id);
+    REQUIRE(q->by_id);
     q = parse(("sha256:" + hex).c_str());
     REQUIRE(q);
-    REQUIRE(q->query.id ==
+    REQUIRE(q->by_id->id ==
             std::variant<oci::digest, util::uenv_id>{digest('a')});
     // each image, or each layer, of the system
     for (const auto* text : {"", "+"}) {
@@ -198,6 +209,7 @@ TEST_CASE("lookup: parse_label_query", "[lookup]") {
         REQUIRE(q->layer == (text[0] == '+'));
         REQUIRE_FALSE(q->query.name);
         REQUIRE_FALSE(q->query.id);
+        REQUIRE_FALSE(q->by_id);
         REQUIRE(q->query.meta ==
                 std::map<uenv::name, std::string>{{n("system"), "daint"}});
     }
@@ -267,6 +279,47 @@ TEST_CASE("lookup: find_unique", "[lookup]") {
                                    hex.substr(0, 16));
         REQUIRE(f);
         REQUIRE(f->digest == digest('d'));
+        f = uenv::find_unique(r.stores, query(hex), hex);
+        REQUIRE(f);
+        REQUIRE(f->digest == digest('d'));
+        f = uenv::find_unique(r.stores, query("sha256:" + hex),
+                              "sha256:" + hex);
+        REQUIRE(f);
+        REQUIRE(f->digest == digest('d'));
+        // the id of a layer, with the marker
+        const auto tools_id = std::string{digest('e').hex()}.substr(0, 16);
+        f = uenv::find_unique(r.stores, query(tools_id, true), "+" + tools_id);
+        REQUIRE(f);
+        REQUIRE(f->digest == digest('e'));
+        // the system of the label, or the default system, applies to the id
+        f = uenv::find_unique(r.stores,
+                              query(hex.substr(0, 16), false, "daint"),
+                              hex.substr(0, 16));
+        REQUIRE_FALSE(f);
+        f = uenv::find_unique(r.stores,
+                              query(hex.substr(0, 16) + "@*", false, "daint"),
+                              hex.substr(0, 16) + "@*");
+        REQUIRE(f);
+        REQUIRE(f->digest == digest('d'));
+    }
+    SECTION("a name that has the form of an id") {
+        // an image whose name is the id of another image: the label matches
+        // both, as in v1
+        const auto id = std::string{digest('d').hex()}.substr(0, 16);
+        add(r.first(), image('f', id.c_str(), "1.0", "daint", {base}));
+        auto f = uenv::find_unique(r.stores, query(id), id);
+        REQUIRE_FALSE(f);
+        REQUIRE(f.error() ==
+                fmt::format("'{0}' matches more than one image: give the id\n"
+                            "  {0}/1.0:v1 system=daint,uarch=gh200 id={1}\n"
+                            "  dev-env/1.0:v1 system=eiger,uarch=gh200 id={0}",
+                            id, uenv::oci_format::id_of(digest('f'))));
+        // with no object that has the id, the name is found
+        const auto no_id = std::string{digest('7').hex()}.substr(0, 16);
+        add(r.second(), image('8', no_id.c_str(), "1.0", "daint", {}));
+        f = uenv::find_unique(r.stores, query(no_id), no_id);
+        REQUIRE(f);
+        REQUIRE(f->digest == digest('8'));
     }
     SECTION("more than one match") {
         auto f = uenv::find_unique(r.stores, query("py-env"), "py-env");

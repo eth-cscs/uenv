@@ -94,7 +94,7 @@ TEST_CASE("uenv_list: parse", "[uenv_list]") {
     SECTION("an id") {
         const auto hex = std::string{fixtures::digest('a').hex()};
         auto r = parse(hex.substr(0, 16));
-        REQUIRE(query_of(r[0]).query.id);
+        REQUIRE(query_of(r[0]).by_id);
     }
     SECTION("a file, with an absolute path") {
         auto r = parse("app=./images/../app.squashfs:/ue");

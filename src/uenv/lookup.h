@@ -35,13 +35,19 @@ struct label_query {
     // own or a layer that is only inside an image. Else each image can match.
     bool layer = false;
     record_query query;
+    // A name that has the form of an id also matches the object with that id:
+    // this query has the id, and the meta of query. The objects that match
+    // either query are found.
+    std::optional<record_query> by_id;
 };
 
 // The query of a label.
 //
-// A label that is only a name is an id if the name has the form of one: 16
-// lowercase hex characters (the id), 64 (the hex of the digest), or
-// sha256:<64 hex> (the digest). The label of an id has no other field.
+// A label with a name, and no version and no release, can also be an id, if
+// the name has the form of one: 16 lowercase hex characters (the id), or 64
+// (the hex of the digest). The label sha256:<64 hex> (the digest) is the name
+// sha256 with a release, and can also be an id. The query of the id has the
+// system and the uarch of the label.
 //
 // The system of the label is the value of the key at. With no system in the
 // label, the default system is used. The system '*' matches each system.
