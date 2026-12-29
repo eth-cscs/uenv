@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>
@@ -21,6 +22,7 @@
 #include <uenv/name.h>
 #include <uenv/parse.h>
 #include <uenv/session.h>
+#include <uenv/telemetry.h>
 #include <uenv/view.h>
 #include <util/envvars.h>
 #include <util/expected.h>
@@ -216,6 +218,56 @@ parse_session_entries(std::string_view json) {
     } catch (const std::exception& e) {
         return unexpected{fmt::format("invalid session: {}", e.what())};
     }
+}
+
+std::vector<telemetry_data>
+session_telemetry(const std::vector<session_entry>& entries, const session& s,
+                  const concrete_image& c, const session_request& request) {
+    std::vector<telemetry_data> out;
+    const auto& in_session = s.uenvs();
+    for (const auto& l : s.layers()) {
+        telemetry_data T{.mount = l.mount.string(),
+                         .label = fmt::format("{}", l.layer.label),
+                         .name = l.alias.string(),
+                         .request_uenv = request.uenv,
+                         .request_view = request.view,
+                         .request_repo = request.repo};
+        if (const auto& f = l.layer.store.file) {
+            T.sqfs = f->string();
+        }
+        // v1 records the sha256 of the squashfs file, as hex
+        if (const auto& d = l.layer.store.digest;
+            d && d->algorithm() == "sha256") {
+            T.digest = d->hex();
+        }
+        // the layer views that the session loads, once each
+        for (const auto& v : c.views) {
+            for (const auto& lv : v.layer_views) {
+                if (lv.alias == l.alias &&
+                    std::find(T.views.begin(), T.views.end(),
+                              lv.view.string()) == T.views.end()) {
+                    T.views.push_back(lv.view.string());
+                }
+            }
+        }
+        for (std::size_t i = 0; i < in_session.size(); ++i) {
+            const auto& aliases = in_session[i].layers;
+            if (std::find(aliases.begin(), aliases.end(), l.alias) !=
+                aliases.end()) {
+                const auto& e = entries.at(i);
+                T.item = e.name.string();
+                T.item_kind = kind_string(e.kind);
+                T.item_label = e.label;
+                if (e.digest) {
+                    T.item_digest = e.digest->string();
+                }
+                T.item_repo = e.repo;
+                break;
+            }
+        }
+        out.push_back(std::move(T));
+    }
+    return out;
 }
 
 std::optional<session_request> request_from_env(const envvars::state& env) {

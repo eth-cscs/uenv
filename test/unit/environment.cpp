@@ -55,6 +55,19 @@ std::vector<std::string> names(const std::vector<uenv::view_request>& v) {
 
 using strings = std::vector<std::string>;
 
+// the telemetry of the session of the list, with the views and the default
+// views
+std::vector<uenv::telemetry_data>
+telemetry(std::vector<uenv::resolved_uenv> uenvs,
+          std::vector<uenv::view_request> views = {}) {
+    const auto s = uenv::make_session(uenvs, {}).value();
+    const auto c = uenv::concretise(s, views, true).value();
+    const session_request request{
+        .uenv = "the list", .view = "the views", .repo = std::nullopt};
+    return uenv::session_telemetry(uenv::session_entries(uenvs, s, c), s, c,
+                                   request);
+}
+
 session_entry::layer_t layer_of(const char* alias, const char* label,
                                 const char* mount) {
     return {.alias = n(alias), .label = label, .mount = mp(mount)};
@@ -216,5 +229,70 @@ TEST_CASE("environment: UENV_SESSION", "[uenv_environment]") {
             REQUIRE((r.error().starts_with("invalid session: ") ||
                      r.error() == "the session is not a JSON array"));
         }
+    }
+}
+
+TEST_CASE("environment: UENV_TELEMETRY", "[uenv_environment]") {
+    SECTION("one entry for each layer, with the first item that has it") {
+        const auto t = telemetry(
+            {uenv_of(py_env(), {}, {}, "default:/repo"), uenv_of(dbg_env())});
+        REQUIRE(t.size() == 3u);
+        const auto& base = t[0];
+        REQUIRE(base.name == "prgenv-gnu");
+        REQUIRE(base.label == "prgenv-gnu/1.0:v1");
+        REQUIRE(base.mount == "/user-environment");
+        REQUIRE(base.sqfs == "/images/prgenv-gnu.squashfs");
+        REQUIRE(base.digest == digest('a').hex());
+        // the view py loads prgenv-gnu:prgenv, and dbg only gdb:gdb
+        REQUIRE(base.views == strings{"prgenv"});
+        REQUIRE(base.item == "py-env");
+        REQUIRE(base.item_kind == "image");
+        REQUIRE(base.item_label == "py-env/1.0:v1");
+        REQUIRE_FALSE(base.item_digest);
+        REQUIRE(base.item_repo == "default:/repo");
+        REQUIRE(base.request_uenv == "the list");
+        REQUIRE(base.request_view == "the views");
+        REQUIRE_FALSE(base.request_repo);
+        strings names, items;
+        for (const auto& e : t) {
+            names.push_back(e.name);
+            items.push_back(*e.item);
+        }
+        REQUIRE(names == strings{"prgenv-gnu", "pyenv", "gdb"});
+        REQUIRE(items == strings{"py-env", "py-env", "dbg-env"});
+        REQUIRE(t[2].views == strings{"gdb"});
+        REQUIRE_FALSE(t[2].item_repo);
+        // the entries are valid UENV_TELEMETRY
+        const auto back = uenv::parse_telemetry(uenv::to_string(t));
+        REQUIRE(back);
+        REQUIRE(back->size() == 3u);
+        REQUIRE((*back)[0].item_repo == "default:/repo");
+    }
+    SECTION("a layer view that two views load is in the entry once") {
+        const auto t =
+            telemetry({uenv_of(my_env())},
+                      {{.name = n("dev")},
+                       {.name = n("modules")},
+                       {.prefix = n("prgenv-gnu"), .name = n("prgenv")}});
+        REQUIRE(t[0].name == "prgenv-gnu");
+        REQUIRE(t[0].views == strings{"prgenv", "modules"});
+        REQUIRE(t[1].views == strings{"tools"});
+    }
+    SECTION("a layer and a squashfs file") {
+        const auto file = make_layer({.name = "app",
+                                      .mount = "/user-environment",
+                                      .file = "/images/app.squashfs"});
+        const auto t =
+            telemetry({uenv_of(file), uenv_of(make_layer(tools), "t")});
+        REQUIRE(t.size() == 2u);
+        REQUIRE(t[0].item_kind == "file");
+        REQUIRE(t[0].item_label == "/images/app.squashfs");
+        REQUIRE_FALSE(t[0].digest);
+        REQUIRE_FALSE(t[0].item_digest);
+        REQUIRE(t[1].name == "t");
+        REQUIRE(t[1].item == "t");
+        REQUIRE(t[1].item_kind == "layer");
+        REQUIRE(t[1].item_digest == digest('d').string());
+        REQUIRE(t[1].views == strings{"tools"});
     }
 }

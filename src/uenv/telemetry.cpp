@@ -3,17 +3,37 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include <spdlog/spdlog.h>
 
+#include <oci/digest.h>
+#include <uenv/name.h>
 #include <uenv/parse.h>
 #include <uenv/telemetry.h>
 #include <uenv/uenv.h>
 #include <util/expected.h>
 
 namespace uenv {
+
+namespace {
+
+// the fields of the item and the request: absent in a session of v1
+using optional_field = std::optional<std::string> telemetry_data::*;
+constexpr std::pair<const char*, optional_field> item_fields[] = {
+    {"item", &telemetry_data::item},
+    {"item_kind", &telemetry_data::item_kind},
+    {"item_label", &telemetry_data::item_label},
+    {"item_digest", &telemetry_data::item_digest},
+    {"item_repo", &telemetry_data::item_repo},
+    {"request_uenv", &telemetry_data::request_uenv},
+    {"request_view", &telemetry_data::request_view},
+    {"request_repo", &telemetry_data::request_repo},
+};
+
+} // namespace
 
 std::string to_string(const std::vector<telemetry_data>& telemetry) {
     nlohmann::json result = nlohmann::json::array();
@@ -32,6 +52,11 @@ std::string to_string(const std::vector<telemetry_data>& telemetry) {
             data["label"] = *T.label;
         } else {
             data["label"] = nullptr;
+        }
+        for (const auto& [key, field] : item_fields) {
+            if (T.*field) {
+                data[key] = *(T.*field);
+            }
         }
 
         result.push_back(data);
@@ -106,6 +131,27 @@ parse_telemetry(const std::string& s) {
                 if (v.empty()) {
                     return util::unexpected{"view name is empty"};
                 }
+            }
+
+            for (const auto& [key, field] : item_fields) {
+                if (auto it = entry.find(key);
+                    it != entry.end() && !it->is_null()) {
+                    T.*field = it->get<std::string>();
+                }
+            }
+            if (T.item && !uenv::name::parse(*T.item)) {
+                return util::unexpected{
+                    fmt::format("invalid item '{}': not a name", *T.item)};
+            }
+            if (T.item_kind && *T.item_kind != "image" &&
+                *T.item_kind != "layer" && *T.item_kind != "file") {
+                return util::unexpected{fmt::format(
+                    "invalid item_kind '{}': not image, layer or file",
+                    *T.item_kind)};
+            }
+            if (T.item_digest && !oci::digest::parse(*T.item_digest)) {
+                return util::unexpected{
+                    fmt::format("invalid item_digest '{}'", *T.item_digest)};
             }
 
             result.push_back(std::move(T));

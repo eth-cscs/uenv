@@ -13,6 +13,7 @@
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
 #include <uenv/session.h>
+#include <uenv/telemetry.h>
 #include <uenv/view.h>
 #include <util/envvars.h>
 #include <util/expected.h>
@@ -87,5 +88,13 @@ std::string to_string(const std::vector<session_entry>&);
 
 util::expected<std::vector<session_entry>, std::string>
 parse_session_entries(std::string_view json);
+
+// The entries of UENV_TELEMETRY, one for each layer of the session s, in the
+// order of the layers. entries are the session entries of s, c is the
+// concretisation of s, and request is the request that made s. The item of a
+// layer is the first uenv of the list that has it.
+std::vector<telemetry_data>
+session_telemetry(const std::vector<session_entry>& entries, const session& s,
+                  const concrete_image& c, const session_request& request);
 
 } // namespace uenv
