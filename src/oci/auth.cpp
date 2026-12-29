@@ -230,7 +230,7 @@ creds_from_helper(const std::string& helper, const std::string& server) {
         }
         return util::unexpected{
             fmt::format("the credential helper {} failed (exit {}): {}",
-                        program, proc->rvalue(), util::strip(err))};
+                        program, proc->rvalue(), util::trim(err))};
     }
     spdlog::debug("oci::creds_from_helper {} answered for {}", program, server);
     return detail::parse_helper_output(out);

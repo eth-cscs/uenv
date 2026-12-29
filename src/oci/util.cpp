@@ -224,7 +224,7 @@ std::string normalise_host(std::string_view key) {
     if (auto u = util::parse_url(key)) {
         return u->host_port();
     }
-    return std::string{util::strip(key)};
+    return std::string{util::trim(key)};
 }
 
 std::optional<std::string> helper_for_host(const nlohmann::json& cfg,

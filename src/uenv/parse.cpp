@@ -441,7 +441,7 @@ util::expected<std::vector<view_description>, parse_error>
 parse_view_args(const std::string& arg) {
     spdlog::trace("parsing view args {}", arg);
 
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     std::vector<view_description> views;
 
@@ -478,7 +478,7 @@ util::expected<std::vector<env_view_description>, parse_error>
 parse_env_view_description(const std::string& arg) {
     spdlog::trace("parsing env view description {}", arg);
 
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     std::vector<env_view_description> views;
 
     // an empty string is valid input: it is possible to have zero views loaded.
@@ -533,7 +533,7 @@ parse_marked_label(std::string_view in) {
 
 util::expected<std::vector<uenv_list_entry>, parse_error>
 parse_uenv_list_entries(const std::string& arg) {
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     std::vector<uenv_list_entry> entries;
 
@@ -582,7 +582,7 @@ util::expected<std::vector<uenv_description>, parse_error>
 parse_uenv_args(const std::string& arg) {
     spdlog::trace("parsing uenv args {}", arg);
 
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     std::vector<uenv_description> uenvs;
 
@@ -615,7 +615,7 @@ util::expected<uenv_description, parse_error>
 parse_uenv_description(const std::string& in) {
     spdlog::trace("parsing uenv description {}", in);
 
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
 
     auto result = parse_uenv_description(L);
@@ -641,7 +641,7 @@ util::expected<std::vector<T>, parse_error>
 parse_arg_list(std::string_view what, const std::string& arg,
                ParseItem&& parse_item) {
     std::vector<T> result;
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     spdlog::trace("{} sanitized `{}`", what, sanitised);
     auto L = lex::lexer(sanitised);
     while (true) {
@@ -732,7 +732,7 @@ parse_mount_request(const std::optional<std::string>& sqfs,
 
 util::expected<uenv_registry_entry, parse_error>
 parse_registry_entry(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
 
     spdlog::trace("parsing uenv registry entry {}", in);
@@ -790,7 +790,7 @@ unexpected_symbol:
 // 2023.07.16 21:13:06
 // 2023.07.16T21:13:06
 util::expected<uenv_date, parse_error> parse_uenv_date(const std::string& arg) {
-    const std::string sanitised = util::strip(arg);
+    const auto sanitised = util::trim(arg);
     auto L = lex::lexer(sanitised);
     uenv_date date;
 
@@ -885,7 +885,7 @@ util::expected<std::string, parse_error> parse_xthostname(lex::lexer& L) {
 
 util::expected<std::optional<std::string>, parse_error>
 parse_cluster_name(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     const auto result = parse_cluster_name(L);
     if (!result) {
@@ -901,7 +901,7 @@ parse_cluster_name(const std::string& in) {
 
 util::expected<std::string, parse_error>
 parse_xthostname(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     const auto result = parse_xthostname(L);
     if (!result) {
@@ -936,7 +936,7 @@ util::expected<std::string, parse_error> parse_repo_name(lex::lexer& L) {
 
 util::expected<std::string, parse_error>
 parse_repo_name(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     const auto result = parse_repo_name(L);
     if (!result) {
@@ -986,7 +986,7 @@ util::expected<repo_label, parse_error> parse_repo_label(lex::lexer& L) {
 // For cli arguments that take one, and one only, descriptions.
 util::expected<repo_label, parse_error>
 parse_repo_label(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
     auto label = parse_repo_label(L);
     if (!label) {
@@ -1007,7 +1007,7 @@ parse_repo_label(const std::string& in) {
 // /store/repo,scratch=/scratch/.uenv,
 util::expected<std::vector<repo_label>, parse_error>
 parse_repo_list(const std::string& in) {
-    const std::string sanitised = util::strip(in);
+    const auto sanitised = util::trim(in);
     auto L = lex::lexer(sanitised);
 
     std::vector<repo_label> labels;
@@ -1062,7 +1062,7 @@ util::expected<std::string, parse_error> parse_key(lex::lexer& L) {
 // TODO: deprecate as soon as the old config file format is dropped
 util::expected<config_line, parse_error>
 parse_config_line(const std::string& arg) {
-    const auto line = util::strip(arg);
+    const auto line = util::trim(arg);
     spdlog::trace("parsing config line '{}'", arg);
     auto L = lex::lexer(line);
 
@@ -1105,7 +1105,7 @@ parse_config_line(const std::string& arg) {
 // however - valid semvers are parsed, though it might also parse invalid
 // semver.
 util::expected<util::semver, parse_error> parse_semver(const std::string& arg) {
-    const auto input = util::strip(arg);
+    const auto input = util::trim(arg);
     spdlog::trace("parsing semver '{}'", input);
     auto L = lex::lexer(input);
 

@@ -54,7 +54,7 @@ util::expected<void, parse_error> expect_end(lex::lexer& L,
 }
 
 util::expected<unsigned, parse_error> parse_unsigned(std::string_view text) {
-    const std::string sanitised = util::strip(text);
+    const auto sanitised = util::trim(text);
     lex::lexer L(sanitised);
 
     const auto t = L.peek();

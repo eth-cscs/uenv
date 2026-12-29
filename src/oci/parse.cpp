@@ -82,7 +82,7 @@ bool is_lower_hex(std::string_view s) {
 } // namespace
 
 util::expected<digest, util::parse_error> parse_digest(std::string_view text) {
-    const auto s = util::strip(text);
+    const auto s = util::trim(text);
     lex::lexer L(s);
 
     const auto algo_tok = L.peek();
@@ -131,7 +131,7 @@ util::expected<digest, util::parse_error> parse_digest(std::string_view text) {
 }
 
 util::expected<tag, util::parse_error> parse_tag(std::string_view text) {
-    const auto s = util::strip(text);
+    const auto s = util::trim(text);
     lex::lexer L(s);
 
     const auto start = L.peek();
