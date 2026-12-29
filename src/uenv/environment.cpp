@@ -80,8 +80,9 @@ T value_of(util::expected<T, E> r, std::string_view what) {
     return std::move(*r);
 }
 
-// the variables that the loader removes from the environment of a setuid
-// program
+// list of environment variables that are ignored in setuid applications
+// the full list is defined here:
+//      https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/generic/unsecvars.h
 std::set<std::string_view> unsecure_envvars__{
     "GCONV_PATH",
     "GETCONF_DIR",

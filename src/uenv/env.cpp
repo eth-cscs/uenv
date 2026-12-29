@@ -511,9 +511,6 @@ concretise_env(const std::vector<v1_resolved_uenv>& input_uenvs,
                .uenv_arg = uenv_description};
 }
 
-// list of environment variables that are ignored in setuid applications
-// the full list is defined here:
-//      https://sourceware.org/git/?p=glibc.git;a=blob;f=sysdeps/generic/unsecvars.h
 envvars::state generate_environment(const env& environment,
                                     envvars::state const& base,
                                     std::optional<std::string> secure_prefix) {
