@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -103,9 +104,9 @@ class store {
 
     // the root of the repository: the parent of v2/
     const std::filesystem::path& root() const;
-    // the path of the blob with the digest d, also if it is not in the store
-    std::filesystem::path blob_path(const oci::digest& d) const;
     bool has_blob(const oci::digest& d) const;
+    // the file of the blob with the digest d, if it is in the store
+    std::optional<std::filesystem::path> blob_file(const oci::digest& d) const;
 
     // Store a blob that uenv made or received. A blob that is in the store is
     // not written again: its modification time is set to now, so that the
@@ -114,6 +115,7 @@ class store {
 
     // Copy the squashfs file src into the store. Gives the file system image:
     // its digest, its size, and its blob as the file. src is read once.
+    // A blob with the digest that is in the store is replaced by the copy.
     // `progress` is called with the number of bytes copied.
     util::expected<storage, std::string>
     put_file(const std::filesystem::path& src,
@@ -129,15 +131,11 @@ class store {
     util::expected<oci_format::loaded_object, std::string>
     load(const oci::digest& d) const;
 
-    // Record the image whose index, or the layer on its own whose layer
-    // manifest, has the digest d. Each blob that it refers to must be in the
-    // store, with the size of its descriptor. A record that is in the database
-    // is not changed.
-    util::expected<void, std::string> record(const oci::digest& d);
-
-    // Add an image or a layer on its own: store each blob of blobs, then
-    // record d. The other blobs that d refers to must be in the store, for
-    // example the file system images of put_file.
+    // Add the image whose index, or the layer on its own whose layer
+    // manifest, has the digest d: store each blob of blobs, then record d.
+    // Each other blob that d refers to must be in the store, for example the
+    // file system images of put_file. Each blob must have the size of its
+    // descriptor. A record that is in the database is not changed.
     util::expected<void, std::string> add(const std::vector<oci::blob>& blobs,
                                           const oci::digest& d);
 
@@ -165,11 +163,26 @@ class store {
     util::expected<update_report, std::string>
     update(const update_options& options = {});
 
-    // the database, for queries
-    record_db& records();
+    // The records that match q, as record_db gives them.
+    util::expected<std::vector<image_record>, std::string>
+    images(const record_query& q);
+    // each layer: a layer on its own, or a layer of an image
+    util::expected<std::vector<layer_record>, std::string>
+    layers(const record_query& q);
+    util::expected<std::vector<standalone_layer>, std::string>
+    standalone_layers(const record_query& q);
+    // the blobs that an image or a layer on its own reaches
+    util::expected<std::vector<oci::digest>, std::string>
+    blobs_of(const oci::digest& d);
 
   private:
     store(std::filesystem::path root, record_db db, bool writable);
+
+    // the path of the blob with the digest d, also if it is not in the store
+    std::filesystem::path blob_path(const oci::digest& d) const;
+
+    // record d: each blob that it refers to must be in the store
+    util::expected<void, std::string> record(const oci::digest& d);
 
     // an error if the store was opened to read
     util::expected<void, std::string> check_writable() const;

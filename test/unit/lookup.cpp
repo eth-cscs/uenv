@@ -15,10 +15,12 @@
 #include <fmt/core.h>
 
 #include <oci/digest.h>
+#include <oci/types.h>
+#include <uenv/image.h>
+#include <uenv/layer.h>
 #include <uenv/lookup.h>
 #include <uenv/oci_format.h>
 #include <uenv/parse.h>
-#include <uenv/record_db.h>
 #include <uenv/repo_config.h>
 #include <uenv/store.h>
 #include <util/fs.h>
@@ -26,6 +28,7 @@
 #include <util/sqlite.h>
 
 #include "model_fixtures.h"
+#include "store_fixtures.h"
 
 namespace fs = std::filesystem;
 
@@ -55,39 +58,36 @@ uenv::label_config label(const char* name, const char* version,
             .meta = std::move(meta)};
 }
 
-uenv::layer_record layer(const char* name, char d, const char* mount) {
-    return {.digest = digest(d),
-            .label = label(name, "1.0", {{n("uarch"), "zen2"}}),
-            .mount = mp(mount),
-            .squashfs = digest(static_cast<char>(d + 1)),
-            .squashfs_size = 1000};
+// a layer whose blobs are in s, with no record. Its file system image is a
+// file of text in dir: the name of the layer.
+uenv::layer layer_in(store& s, const fs::path& dir, const char* name,
+                     const char* mount) {
+    return fixtures::put_layer(s, dir, name, mount, name);
 }
 
-const uenv::uenv_date added{2026, 12, 28, 10, 11, 12};
-
-uenv::image_record image(char d, const char* name, const char* version,
-                         const char* system,
-                         std::vector<uenv::layer_record> layers) {
-    uenv::image_record r{
-        .digest = digest(d),
-        .label = label(name, version,
-                       {{n("system"), system}, {n("uarch"), "gh200"}}),
-        .added = added,
-        .size = 1000};
-    for (auto& l : layers) {
-        r.layers.push_back({l.label.name, l.mount, l});
+// an image of layers, added to s: gives the digest of its index
+oci::digest add_image(store& s, const char* name, const char* version,
+                      const char* system,
+                      const std::vector<uenv::layer>& layers) {
+    std::vector<uenv::named_layer> named;
+    for (const auto& l : layers) {
+        named.push_back({l.label.name, l.mount, l});
     }
-    return r;
+    const auto img = uenv::make_composed_image(
+                         std::nullopt,
+                         label(name, version,
+                               {{n("system"), system}, {n("uarch"), "gh200"}}),
+                         "", std::move(named), {}, std::nullopt)
+                         .value();
+    const auto o = uenv::oci_format::make_image_objects(img).value();
+    REQUIRE(s.add(o.blobs(), o.index.digest()));
+    return o.index.digest();
 }
 
-void add(store& s, const uenv::image_record& r) {
-    REQUIRE(s.records().add(r, {r.digest}));
-}
-
-void add(store& s, const uenv::layer_record& l) {
-    REQUIRE(s.records().add(
-        uenv::standalone_layer{.layer = l, .added = added, .size = 1000},
-        {l.digest}));
+// a layer on its own, added to s: gives the digest of its layer manifest
+oci::digest add_layer(store& s, const uenv::layer& l) {
+    REQUIRE(s.add({}, *l.digest()));
+    return *l.digest();
 }
 
 // two repositories, in order of priority
@@ -225,24 +225,27 @@ TEST_CASE("lookup: parse_label_query", "[lookup]") {
 
 TEST_CASE("lookup: find_unique_object", "[lookup]") {
     two_repos r;
-    const auto base = layer("prgenv-gnu", 'c', "/user-environment");
-    const auto tools = layer("tools", 'e', "/opt/tools");
-    add(r.first(), image('a', "py-env", "1.0", "daint", {base}));
-    add(r.second(), image('b', "py-env", "2.0", "daint", {base}));
-    add(r.second(), image('d', "dev-env", "1.0", "eiger", {base}));
-    add(r.second(), tools);
+    const auto base1 =
+        layer_in(r.first(), r.dir, "prgenv-gnu", "/user-environment");
+    const auto base2 =
+        layer_in(r.second(), r.dir, "prgenv-gnu", "/user-environment");
+    const auto tools = layer_in(r.second(), r.dir, "tools", "/opt/tools");
+    const auto a = add_image(r.first(), "py-env", "1.0", "daint", {base1});
+    const auto b = add_image(r.second(), "py-env", "2.0", "daint", {base2});
+    const auto d = add_image(r.second(), "dev-env", "1.0", "eiger", {base2});
+    add_layer(r.second(), tools);
 
     SECTION("in the order of the stores") {
         auto f = uenv::find_unique_object(r.stores, query("py-env/2.0"),
                                           "py-env/2.0");
         REQUIRE(f);
         REQUIRE(f->store_index == 1u);
-        REQUIRE(f->digest == digest('b'));
+        REQUIRE(f->digest == b);
         REQUIRE(f->label ==
                 label("py-env", "2.0",
                       {{n("system"), "daint"}, {n("uarch"), "gh200"}}));
         // an object in two stores is found in the first
-        add(r.first(), image('b', "py-env", "2.0", "daint", {base}));
+        REQUIRE(add_image(r.first(), "py-env", "2.0", "daint", {base1}) == b);
         f = uenv::find_unique_object(r.stores, query("py-env/2.0"),
                                      "py-env/2.0");
         REQUIRE(f);
@@ -254,11 +257,11 @@ TEST_CASE("lookup: find_unique_object", "[lookup]") {
         auto f =
             uenv::find_unique_object(r.stores, query("tools", true), "+tools");
         REQUIRE(f);
-        REQUIRE(f->digest == digest('e'));
+        REQUIRE(f->digest == *tools.digest());
         f = uenv::find_unique_object(r.stores, query("prgenv-gnu", true),
                                      "+prgenv-gnu");
         REQUIRE(f);
-        REQUIRE(f->digest == digest('c'));
+        REQUIRE(f->digest == *base2.digest());
         // a lookup never falls back from images to layers
         auto e = uenv::find_unique_object(r.stores, query("tools"), "tools");
         REQUIRE_FALSE(e);
@@ -275,27 +278,27 @@ TEST_CASE("lookup: find_unique_object", "[lookup]") {
         f = uenv::find_unique_object(r.stores, query("dev-env", false, "eiger"),
                                      "dev-env");
         REQUIRE(f);
-        REQUIRE(f->digest == digest('d'));
+        REQUIRE(f->digest == d);
     }
     SECTION("an id") {
-        const auto hex = std::string{digest('d').hex()};
+        const auto hex = std::string{d.hex()};
         auto f = uenv::find_unique_object(r.stores, query(hex.substr(0, 16)),
                                           hex.substr(0, 16));
         REQUIRE(f);
-        REQUIRE(f->digest == digest('d'));
+        REQUIRE(f->digest == d);
         f = uenv::find_unique_object(r.stores, query(hex), hex);
         REQUIRE(f);
-        REQUIRE(f->digest == digest('d'));
+        REQUIRE(f->digest == d);
         f = uenv::find_unique_object(r.stores, query("sha256:" + hex),
                                      "sha256:" + hex);
         REQUIRE(f);
-        REQUIRE(f->digest == digest('d'));
+        REQUIRE(f->digest == d);
         // the id of a layer, with the marker
-        const auto tools_id = std::string{digest('e').hex()}.substr(0, 16);
+        const auto tools_id = std::string{tools.digest()->hex()}.substr(0, 16);
         f = uenv::find_unique_object(r.stores, query(tools_id, true),
                                      "+" + tools_id);
         REQUIRE(f);
-        REQUIRE(f->digest == digest('e'));
+        REQUIRE(f->digest == *tools.digest());
         // the system of the label, or the default system, applies to the id
         f = uenv::find_unique_object(r.stores,
                                      query(hex.substr(0, 16), false, "daint"),
@@ -305,26 +308,28 @@ TEST_CASE("lookup: find_unique_object", "[lookup]") {
             r.stores, query(hex.substr(0, 16) + "@*", false, "daint"),
             hex.substr(0, 16) + "@*");
         REQUIRE(f);
-        REQUIRE(f->digest == digest('d'));
+        REQUIRE(f->digest == d);
     }
     SECTION("a name that has the form of an id") {
         // an image whose name is the id of another image: the label matches
         // both, as in v1
-        const auto id = std::string{digest('d').hex()}.substr(0, 16);
-        add(r.first(), image('f', id.c_str(), "1.0", "daint", {base}));
+        const auto id = std::string{d.hex()}.substr(0, 16);
+        const auto f_id =
+            add_image(r.first(), id.c_str(), "1.0", "daint", {base1});
         auto f = uenv::find_unique_object(r.stores, query(id), id);
         REQUIRE_FALSE(f);
         REQUIRE(f.error() ==
                 fmt::format("'{0}' matches more than one image: give the id\n"
                             "  {0}/1.0:v1 system=daint,uarch=gh200 id={1}\n"
                             "  dev-env/1.0:v1 system=eiger,uarch=gh200 id={0}",
-                            id, uenv::oci_format::id_of(digest('f'))));
+                            id, uenv::oci_format::id_of(f_id)));
         // with no object that has the id, the name is found
         const auto no_id = std::string{digest('7').hex()}.substr(0, 16);
-        add(r.second(), image('8', no_id.c_str(), "1.0", "daint", {}));
+        const auto named =
+            add_image(r.second(), no_id.c_str(), "1.0", "daint", {base2});
         f = uenv::find_unique_object(r.stores, query(no_id), no_id);
         REQUIRE(f);
-        REQUIRE(f->digest == digest('8'));
+        REQUIRE(f->digest == named);
     }
     SECTION("more than one match") {
         auto f = uenv::find_unique_object(r.stores, query("py-env"), "py-env");
@@ -334,8 +339,8 @@ TEST_CASE("lookup: find_unique_object", "[lookup]") {
                             "id\n"
                             "  py-env/1.0:v1 system=daint,uarch=gh200 id={}\n"
                             "  py-env/2.0:v1 system=daint,uarch=gh200 id={}",
-                            uenv::oci_format::id_of(digest('a')),
-                            uenv::oci_format::id_of(digest('b'))));
+                            uenv::oci_format::id_of(a),
+                            uenv::oci_format::id_of(b)));
     }
     SECTION("no stores") {
         std::vector<opened_store> none;

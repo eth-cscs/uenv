@@ -238,6 +238,13 @@ bool store::has_blob(const oci::digest& d) const {
     return fs::is_regular_file(blob_path(d), ec);
 }
 
+std::optional<fs::path> store::blob_file(const oci::digest& d) const {
+    if (!has_blob(d)) {
+        return std::nullopt;
+    }
+    return blob_path(d);
+}
+
 util::expected<void, std::string> store::check_writable() const {
     if (!writable_) {
         return unexpected{fmt::format(
@@ -276,23 +283,23 @@ store::put_file(const fs::path& src,
     }
     const auto d = oci::digest::sha256(*sha);
     const auto path = blob_path(d);
+    // the size of the bytes that were hashed
     std::error_code ec;
-    if (has_blob(d)) {
-        fs::remove(part, ec);
-        util::touch(path);
-    } else {
-        fs::rename(part, path, ec);
-        if (ec) {
-            fs::remove(part, ec);
-            return unexpected{
-                fmt::format("unable to move {} into the store: {}",
-                            src.string(), ec.message())};
-        }
-    }
-    const auto size = fs::file_size(path, ec);
+    const auto size = fs::file_size(part, ec);
     if (ec) {
+        fs::remove(part, ec);
         return unexpected{
-            fmt::format("unable to read {}: {}", path.string(), ec.message())};
+            fmt::format("unable to read {}: {}", part.string(), ec.message())};
+    }
+    // The copy replaces a blob that is in the store: the blob is not read
+    // again after it is stored, and can be damaged, for example cut short when
+    // the disk was full. The rename is atomic, and a mount of the blob keeps
+    // the file that it opened.
+    fs::rename(part, path, ec);
+    if (ec) {
+        fs::remove(part, ec);
+        return unexpected{fmt::format("unable to move {} into the store: {}",
+                                      src.string(), ec.message())};
     }
     return storage{.size = size, .digest = d, .file = path};
 }
@@ -577,8 +584,24 @@ util::expected<void, std::string> store::write_index_json() {
                          v2 / "index.json", bytes->bytes());
 }
 
-record_db& store::records() {
-    return db_;
+util::expected<std::vector<image_record>, std::string>
+store::images(const record_query& q) {
+    return db_.images(q);
+}
+
+util::expected<std::vector<layer_record>, std::string>
+store::layers(const record_query& q) {
+    return db_.layers(q);
+}
+
+util::expected<std::vector<standalone_layer>, std::string>
+store::standalone_layers(const record_query& q) {
+    return db_.standalone_layers(q);
+}
+
+util::expected<std::vector<oci::digest>, std::string>
+store::blobs_of(const oci::digest& d) {
+    return db_.blobs_of(d);
 }
 
 } // namespace uenv
