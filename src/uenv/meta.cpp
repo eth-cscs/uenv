@@ -17,8 +17,9 @@
 #include <uenv/meta.h>
 #include <util/envvars.h>
 #include <util/expected.h>
+#include <util/fs.h>
 
-namespace uenv {
+namespace uenv::v1 {
 
 namespace {
 
@@ -193,4 +194,19 @@ util::expected<meta, std::string> load_meta(const std::filesystem::path& file) {
                 .default_view = default_view};
 }
 
-} // namespace uenv
+util::expected<meta, std::string>
+read_squashfs_meta(const std::filesystem::path& sqfs) {
+    auto dir = util::unsquashfs_tmp(sqfs, "meta/env.json");
+    if (!dir) {
+        return util::unexpected{std::move(dir.error())};
+    }
+    const auto env = *dir / "meta" / "env.json";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(env, ec)) {
+        return util::unexpected{
+            fmt::format("{} has no meta/env.json", sqfs.string())};
+    }
+    return load_meta(env);
+}
+
+} // namespace uenv::v1

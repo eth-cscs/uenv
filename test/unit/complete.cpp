@@ -334,15 +334,15 @@ TEST_CASE("complete_path", "[complete]") {
 TEST_CASE("complete_views", "[complete]") {
     using uenv::complete_views;
     auto meta = [](std::vector<std::string> views) {
-        uenv::meta m;
+        uenv::v1::meta m;
         for (auto& v : views) {
             m.views[v] = {v, v + " view", {}};
         }
         return m;
     };
-    std::vector<std::pair<std::string, uenv::meta>> one{
+    std::vector<std::pair<std::string, uenv::v1::meta>> one{
         {"prgenv-gnu", meta({"spack", "default", "modules"})}};
-    std::vector<std::pair<std::string, uenv::meta>> two{
+    std::vector<std::pair<std::string, uenv::v1::meta>> two{
         {"prgenv-gnu", meta({"spack", "default"})},
         {"netcdf", meta({"default"})}};
 

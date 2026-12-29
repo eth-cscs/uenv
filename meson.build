@@ -159,6 +159,7 @@ lib_uenv_src = [
         'src/uenv/record_db.cpp',
         'src/uenv/record_print.cpp',
         'src/uenv/repo_config.cpp',
+        'src/uenv/repo_update.cpp',
         'src/uenv/repository.cpp',
         'src/uenv/session.cpp',
         'src/uenv/squashfs_layer.cpp',

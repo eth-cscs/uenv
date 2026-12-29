@@ -26,7 +26,14 @@
 
 namespace fs = std::filesystem;
 
-namespace uenv {
+//
+// The repository of uenv v1: the database index.db at the root of a
+// repository, and the images in images/<sha>/. Only the update of a
+// repository to v2 (repo_update_v2) needs it after the commands move to the
+// store. Remove this file with the v1 support.
+//
+
+namespace uenv::v1 {
 
 template <typename T> using hopefully = util::expected<T, std::string>;
 
@@ -643,33 +650,6 @@ record_set::const_iterator record_set::cend() const {
     return records_.cend();
 }
 
-uenv_label apply_system(uenv_label label,
-                        std::optional<std::string> system_name) {
-    // convert the star wildcard into nullopt
-    if (system_name && system_name.value() == "*") {
-        system_name = std::nullopt;
-    }
-
-    if (!label.system) {
-        label.system = system_name;
-    } else if (label.system.value() == "*") {
-        label.system = std::nullopt;
-    }
-    return label;
-}
-
-uenv_description apply_system(uenv_description desc,
-                              std::optional<std::string> system_name) {
-    if (auto l = desc.label()) {
-        auto nl = apply_system(l.value(), system_name);
-        if (desc.mount()) {
-            return uenv_description{nl, desc.mount().value()};
-        }
-        return uenv_description{nl};
-    }
-    return desc;
-}
-
 // wrapping the pimpled implementation
 
 repository::~repository() = default;
@@ -711,6 +691,37 @@ repository::pathset repository::uenv_paths(sha256 sha) const {
 
 bool repository::contains(const uenv_record& r) const {
     return impl_->contains(r);
+}
+
+} // namespace uenv::v1
+
+namespace uenv {
+
+uenv_label apply_system(uenv_label label,
+                        std::optional<std::string> system_name) {
+    // convert the star wildcard into nullopt
+    if (system_name && system_name.value() == "*") {
+        system_name = std::nullopt;
+    }
+
+    if (!label.system) {
+        label.system = system_name;
+    } else if (label.system.value() == "*") {
+        label.system = std::nullopt;
+    }
+    return label;
+}
+
+uenv_description apply_system(uenv_description desc,
+                              std::optional<std::string> system_name) {
+    if (auto l = desc.label()) {
+        auto nl = apply_system(l.value(), system_name);
+        if (desc.mount()) {
+            return uenv_description{nl, desc.mount().value()};
+        }
+        return uenv_description{nl};
+    }
+    return desc;
 }
 
 } // namespace uenv

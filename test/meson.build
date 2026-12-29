@@ -146,6 +146,7 @@ unit_src = [
         'unit/record_db.cpp',
         'unit/record_print.cpp',
         'unit/repo_config.cpp',
+        'unit/repo_update.cpp',
         'unit/store.cpp',
         'unit/repository.cpp',
         'unit/session.cpp',

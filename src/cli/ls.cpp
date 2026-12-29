@@ -95,7 +95,7 @@ int image_ls(const image_ls_args& args, const global_settings& settings) {
     // query each repo in priority order
     std::vector<repo_record_set> results;
     for (const auto& repo : settings.config.repos) {
-        auto store = uenv::open_repository(repo.path);
+        auto store = uenv::v1::open_repository(repo.path);
         if (!store) {
             term::warn("unable to open repo {}: {}", repo.name, store.error());
             continue;

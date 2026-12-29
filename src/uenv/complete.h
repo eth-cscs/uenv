@@ -77,7 +77,7 @@ std::vector<candidate> complete_uenv_list(
 // has been typed.
 std::vector<candidate>
 complete_views(std::string_view prefix,
-               const std::vector<std::pair<std::string, meta>>& uenvs);
+               const std::vector<std::pair<std::string, v1::meta>>& uenvs);
 
 // The records of a namespace in a remote registry, by name: empty if none are
 // known.

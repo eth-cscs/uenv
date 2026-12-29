@@ -32,7 +32,8 @@ get_record_set_format(bool no_header, bool json, bool list) {
     return json ? record_set_format::json : record_set_format::list;
 }
 
-std::string format_record_set_table(const record_set& records, bool no_header) {
+std::string format_record_set_table(const v1::record_set& records,
+                                    bool no_header) {
     if (!no_header && records.empty()) {
         if (!no_header) {
             return "no matching uenv\n";
@@ -85,7 +86,7 @@ std::string format_record_set_table(const record_set& records, bool no_header) {
     return result;
 }
 
-std::string format_record_set_list(const record_set& records) {
+std::string format_record_set_list(const v1::record_set& records) {
     std::string result;
     for (auto& r : records) {
         result += fmt::format("{}/{}:{}@{}%{}\n", r.name, r.version, r.tag,
@@ -95,7 +96,7 @@ std::string format_record_set_list(const record_set& records) {
     return result;
 }
 
-std::string format_record_set_format(const record_set& records,
+std::string format_record_set_format(const v1::record_set& records,
                                      std::string_view fmtstring) {
     std::string result;
     for (auto& r : records) {
@@ -119,7 +120,7 @@ std::string format_record_set_format(const record_set& records,
     return result;
 }
 
-std::string format_record_set_json(const record_set& records) {
+std::string format_record_set_json(const v1::record_set& records) {
     using nlohmann::json;
     std::vector<json> jrecords;
     for (auto& r : records) {
@@ -138,7 +139,7 @@ std::string format_record_set_json(const record_set& records) {
     return json{{"records", jrecords}}.dump();
 }
 
-void print_record_set(const record_set& records, record_set_format f,
+void print_record_set(const v1::record_set& records, record_set_format f,
                       std::string_view fmtstring) {
     switch (f) {
     case record_set_format::json:

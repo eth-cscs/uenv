@@ -304,7 +304,7 @@ std::vector<candidate> complete_uenv_list(
 
 std::vector<candidate>
 complete_views(std::string_view prefix,
-               const std::vector<std::pair<std::string, meta>>& uenvs) {
+               const std::vector<std::pair<std::string, v1::meta>>& uenvs) {
     auto [head, last] = split_last(prefix, ',');
     const bool qualify =
         uenvs.size() > 1 || last.find(':') != std::string_view::npos;

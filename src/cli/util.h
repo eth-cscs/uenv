@@ -31,7 +31,7 @@ struct global_settings;
 // listing service. The listing is also saved in the user's cache, which is
 // what tab completion of registry labels reads. The error is a complete
 // message for the user.
-util::expected<repository, std::string>
+util::expected<v1::repository, std::string>
 fetch_registry_listing(const global_settings& settings,
                        const std::string& nspace);
 

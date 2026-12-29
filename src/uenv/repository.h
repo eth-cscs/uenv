@@ -16,7 +16,13 @@
 #include <util/envvars.h>
 #include <util/expected.h>
 
-namespace uenv {
+// The repository of uenv v1: the database index.db at the root of a
+// repository, and the images in images/<sha>/.
+//
+// This is v1 code. The update of a repository to v2 (repo_update_v2) reads
+// it, and so do the commands that do not use the store yet. Move each caller
+// to the store, and remove this file with the v1 support.
+namespace uenv::v1 {
 
 class record_set {
     std::vector<uenv_record> records_;
@@ -120,6 +126,10 @@ create_repository(const std::filesystem::path& repo_path,
 
 util::expected<repository, std::string> create_repository();
 
+} // namespace uenv::v1
+
+namespace uenv {
+
 /// Apply a default system name to a uenv_label.
 /// - label.system already set to a name: keep it (user's explicit @system)
 /// - label.system set to "@*" (wildcard): clear it (match any system)
@@ -134,7 +144,7 @@ uenv_description apply_system(uenv_description desc,
 
 } // namespace uenv
 
-template <> class fmt::formatter<uenv::repo_state> {
+template <> class fmt::formatter<uenv::v1::repo_state> {
   public:
     // parse format specification and store it:
     constexpr auto parse(format_parse_context& ctx) {
@@ -142,8 +152,9 @@ template <> class fmt::formatter<uenv::repo_state> {
     }
     // format a value using stored specification:
     template <typename FmtContext>
-    constexpr auto format(uenv::repo_state const& e, FmtContext& ctx) const {
-        using enum uenv::repo_state;
+    constexpr auto format(uenv::v1::repo_state const& e,
+                          FmtContext& ctx) const {
+        using enum uenv::v1::repo_state;
         switch (e) {
         case readonly:
             return format_to(ctx.out(), "readonly");

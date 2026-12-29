@@ -22,7 +22,7 @@ TEST_CASE("load_meta", "[env]") {
         SKIP("unable to find path of unit executable");
     }
     auto meta_path = exe->parent_path() / "data/env-files/cp2k-2024.2-v1.json";
-    REQUIRE(uenv::load_meta(meta_path));
+    REQUIRE(uenv::v1::load_meta(meta_path));
 }
 
 // an important test: end to end testing of view configuration
@@ -40,7 +40,7 @@ TEST_CASE("view e2e", "[env]") {
         SKIP("unable to find path of unit executable");
     }
     auto meta_root = exe->parent_path() / "data/env-files";
-    auto meta = uenv::load_meta(meta_root / "app.json");
+    auto meta = uenv::v1::load_meta(meta_root / "app.json");
     REQUIRE(meta);
 
     // the initial environment variables
@@ -104,19 +104,19 @@ TEST_CASE("load_meta malformed input", "[env]") {
          }) {
         INFO(name);
         auto path = write(name, body);
-        auto m = uenv::load_meta(path);
+        auto m = uenv::v1::load_meta(path);
         REQUIRE(!m);
         REQUIRE(!m.error().empty());
     }
 
     // a missing file is an error, not an exception
-    REQUIRE(!uenv::load_meta(dir / "does-not-exist"));
+    REQUIRE(!uenv::v1::load_meta(dir / "does-not-exist"));
 
     // inputs with a malformed or incomplete views section load, with the
     // offending views or variables ignored.
     {
         // env.values without "scalar" and without "list"
-        auto m = uenv::load_meta(write("no-scalar", R"({
+        auto m = uenv::v1::load_meta(write("no-scalar", R"({
             "mount": "/user-environment",
             "views": {"v": {"env": {"values": {"list": {"PATH": [{"op": "prepend", "value": ["/bin"]}]}}}},
                       "w": {"env": {"values": {}}},
@@ -130,7 +130,7 @@ TEST_CASE("load_meta malformed input", "[env]") {
     {
         // env without "values", env that is not an object, views that are not
         // objects, entries of the wrong type.
-        auto m = uenv::load_meta(write("odd-types", R"({
+        auto m = uenv::v1::load_meta(write("odd-types", R"({
             "mount": "/user-environment",
             "name": 12,
             "description": null,
@@ -150,7 +150,7 @@ TEST_CASE("load_meta malformed input", "[env]") {
     }
     {
         // "views" that is not an object is ignored
-        auto m = uenv::load_meta(
+        auto m = uenv::v1::load_meta(
             write("views-array", R"({"mount": "/x", "views": [1, 2]})"));
         REQUIRE(m);
         REQUIRE(m->views.empty());
