@@ -376,7 +376,10 @@ TEST_CASE("lookup: open_stores", "[lookup]") {
     SECTION("a v1 repository that the user can write") {
         auto s = uenv::open_stores(list({repo("v2"), repo("v1")}));
         REQUIRE_FALSE(s);
-        REQUIRE(s.error().find("run `uenv repo update`") != std::string::npos);
+        REQUIRE(s.error() ==
+                fmt::format("the repository {0} is out of date: update it "
+                            "with `uenv repo update {0}`",
+                            (dir / "v1").string()));
     }
     SECTION("a v1 repository that the user can not write is skipped") {
         fs::permissions(dir / "v1",
