@@ -262,22 +262,22 @@ TEST_CASE("repo_update_v2: filestats.json", "[repo_update]") {
     REQUIRE(fs::hard_link_count(v2_tag) == 1);
     REQUIRE(rerun() == 0);
 
-    // stats that can not be used: the file is hashed, and the stats are
-    // written again
-    const auto v2_stats = v2_tag.parent_path() / "filestats.json";
-    int hours = 2;
+    // stats that can not be used: the file is hashed, and becomes the blob.
+    // Each case breaks the stats of the file that is not the blob.
+    auto not_blob = [&]() {
+        return fs::hard_link_count(v1_tag) == 1 ? v1_tag : v2_tag;
+    };
     for (const auto* text :
          {"not json", "[]", "{}",
           R"({"size": "4096", "mtime_ns": 0, "inode": 0, "sha256": "ab"})"}) {
         INFO(text);
-        std::ofstream{v2_stats} << text;
+        const auto f = not_blob();
+        std::ofstream{f.parent_path() / "filestats.json"} << text;
         REQUIRE(rerun() == 1);
-        REQUIRE(rerun() == 0);
-        // the file that was hashed is the blob: make the other one the blob
-        // again
-        age(v1_tag, hours++);
-        REQUIRE(rerun() == 1);
+        REQUIRE(fs::hard_link_count(f) == 2);
     }
+    // the stats were written again: a run hashes nothing
+    REQUIRE(rerun() == 0);
 
     // a dry run finds the image of the file that is not the blob
     auto dry = uenv::repo_update_v2(root, {.dry_run = true});
@@ -288,12 +288,13 @@ TEST_CASE("repo_update_v2: filestats.json", "[repo_update]") {
 
     // stats that are not valid in a dry run: the image is pending, and
     // nothing is written
-    REQUIRE(fs::hard_link_count(v2_tag) == 1);
-    std::ofstream{v2_stats} << "not json";
+    const auto bad = not_blob().parent_path() / "filestats.json";
+    std::ofstream{bad} << "not json";
     dry = uenv::repo_update_v2(root, {.dry_run = true});
     REQUIRE(dry);
-    REQUIRE(dry->pending == 2);
-    REQUIRE(util::read_file(v2_stats).value() == "not json");
+    // one image for v1_tag, two for v2_tag
+    REQUIRE(dry->pending == (not_blob() == v1_tag ? 1u : 2u));
+    REQUIRE(util::read_file(bad).value() == "not json");
 }
 
 TEST_CASE("repo_update_v2: an image that fails", "[repo_update]") {
