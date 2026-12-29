@@ -140,8 +140,8 @@ open_stores(const repo_list& repos) {
 }
 
 util::expected<found_object, std::string>
-find_unique(std::vector<opened_store>& stores, const label_query& q,
-            std::string_view text) {
+find_unique_object(std::vector<opened_store>& stores, const label_query& q,
+                   std::string_view text) {
     std::vector<found_object> found;
     std::set<std::string> digests;
     auto add = [&](std::size_t i, const oci::digest& d,

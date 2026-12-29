@@ -103,7 +103,7 @@ resolve_uenvs(std::vector<opened_store>& stores,
             continue;
         }
         const auto& q = std::get<label_query>(r.what);
-        auto f = find_unique(stores, q, r.text);
+        auto f = find_unique_object(stores, q, r.text);
         if (!f) {
             return unexpected{std::move(f.error())};
         }

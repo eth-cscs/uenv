@@ -88,7 +88,7 @@ struct found_object {
 // one, is an error, which names text, what the user gave. The error of more
 // than one match lists each of them with its id.
 util::expected<found_object, std::string>
-find_unique(std::vector<opened_store>& stores, const label_query& q,
-            std::string_view text);
+find_unique_object(std::vector<opened_store>& stores, const label_query& q,
+                   std::string_view text);
 
 } // namespace uenv

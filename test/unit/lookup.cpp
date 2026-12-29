@@ -223,7 +223,7 @@ TEST_CASE("lookup: parse_label_query", "[lookup]") {
     }
 }
 
-TEST_CASE("lookup: find_unique", "[lookup]") {
+TEST_CASE("lookup: find_unique_object", "[lookup]") {
     two_repos r;
     const auto base = layer("prgenv-gnu", 'c', "/user-environment");
     const auto tools = layer("tools", 'e', "/opt/tools");
@@ -233,7 +233,8 @@ TEST_CASE("lookup: find_unique", "[lookup]") {
     add(r.second(), tools);
 
     SECTION("in the order of the stores") {
-        auto f = uenv::find_unique(r.stores, query("py-env/2.0"), "py-env/2.0");
+        auto f = uenv::find_unique_object(r.stores, query("py-env/2.0"),
+                                          "py-env/2.0");
         REQUIRE(f);
         REQUIRE(f->store_index == 1u);
         REQUIRE(f->digest == digest('b'));
@@ -242,63 +243,67 @@ TEST_CASE("lookup: find_unique", "[lookup]") {
                       {{n("system"), "daint"}, {n("uarch"), "gh200"}}));
         // an object in two stores is found in the first
         add(r.first(), image('b', "py-env", "2.0", "daint", {base}));
-        f = uenv::find_unique(r.stores, query("py-env/2.0"), "py-env/2.0");
+        f = uenv::find_unique_object(r.stores, query("py-env/2.0"),
+                                     "py-env/2.0");
         REQUIRE(f);
         REQUIRE(f->store_index == 0u);
     }
     SECTION("an image or a layer") {
         // the marker finds a layer on its own, and a layer that is only
         // inside an image
-        auto f = uenv::find_unique(r.stores, query("tools", true), "+tools");
+        auto f =
+            uenv::find_unique_object(r.stores, query("tools", true), "+tools");
         REQUIRE(f);
         REQUIRE(f->digest == digest('e'));
-        f = uenv::find_unique(r.stores, query("prgenv-gnu", true),
-                              "+prgenv-gnu");
+        f = uenv::find_unique_object(r.stores, query("prgenv-gnu", true),
+                                     "+prgenv-gnu");
         REQUIRE(f);
         REQUIRE(f->digest == digest('c'));
         // a lookup never falls back from images to layers
-        auto e = uenv::find_unique(r.stores, query("tools"), "tools");
+        auto e = uenv::find_unique_object(r.stores, query("tools"), "tools");
         REQUIRE_FALSE(e);
         REQUIRE(e.error() == "no image matches 'tools'");
-        e = uenv::find_unique(r.stores, query("py-env", true), "+py-env");
+        e = uenv::find_unique_object(r.stores, query("py-env", true),
+                                     "+py-env");
         REQUIRE_FALSE(e);
         REQUIRE(e.error() == "no layer matches '+py-env'");
     }
     SECTION("the system") {
-        auto f = uenv::find_unique(r.stores, query("py-env", false, "eiger"),
-                                   "py-env");
+        auto f = uenv::find_unique_object(
+            r.stores, query("py-env", false, "eiger"), "py-env");
         REQUIRE_FALSE(f);
-        f = uenv::find_unique(r.stores, query("dev-env", false, "eiger"),
-                              "dev-env");
+        f = uenv::find_unique_object(r.stores, query("dev-env", false, "eiger"),
+                                     "dev-env");
         REQUIRE(f);
         REQUIRE(f->digest == digest('d'));
     }
     SECTION("an id") {
         const auto hex = std::string{digest('d').hex()};
-        auto f = uenv::find_unique(r.stores, query(hex.substr(0, 16)),
-                                   hex.substr(0, 16));
+        auto f = uenv::find_unique_object(r.stores, query(hex.substr(0, 16)),
+                                          hex.substr(0, 16));
         REQUIRE(f);
         REQUIRE(f->digest == digest('d'));
-        f = uenv::find_unique(r.stores, query(hex), hex);
+        f = uenv::find_unique_object(r.stores, query(hex), hex);
         REQUIRE(f);
         REQUIRE(f->digest == digest('d'));
-        f = uenv::find_unique(r.stores, query("sha256:" + hex),
-                              "sha256:" + hex);
+        f = uenv::find_unique_object(r.stores, query("sha256:" + hex),
+                                     "sha256:" + hex);
         REQUIRE(f);
         REQUIRE(f->digest == digest('d'));
         // the id of a layer, with the marker
         const auto tools_id = std::string{digest('e').hex()}.substr(0, 16);
-        f = uenv::find_unique(r.stores, query(tools_id, true), "+" + tools_id);
+        f = uenv::find_unique_object(r.stores, query(tools_id, true),
+                                     "+" + tools_id);
         REQUIRE(f);
         REQUIRE(f->digest == digest('e'));
         // the system of the label, or the default system, applies to the id
-        f = uenv::find_unique(r.stores,
-                              query(hex.substr(0, 16), false, "daint"),
-                              hex.substr(0, 16));
+        f = uenv::find_unique_object(r.stores,
+                                     query(hex.substr(0, 16), false, "daint"),
+                                     hex.substr(0, 16));
         REQUIRE_FALSE(f);
-        f = uenv::find_unique(r.stores,
-                              query(hex.substr(0, 16) + "@*", false, "daint"),
-                              hex.substr(0, 16) + "@*");
+        f = uenv::find_unique_object(
+            r.stores, query(hex.substr(0, 16) + "@*", false, "daint"),
+            hex.substr(0, 16) + "@*");
         REQUIRE(f);
         REQUIRE(f->digest == digest('d'));
     }
@@ -307,7 +312,7 @@ TEST_CASE("lookup: find_unique", "[lookup]") {
         // both, as in v1
         const auto id = std::string{digest('d').hex()}.substr(0, 16);
         add(r.first(), image('f', id.c_str(), "1.0", "daint", {base}));
-        auto f = uenv::find_unique(r.stores, query(id), id);
+        auto f = uenv::find_unique_object(r.stores, query(id), id);
         REQUIRE_FALSE(f);
         REQUIRE(f.error() ==
                 fmt::format("'{0}' matches more than one image: give the id\n"
@@ -317,12 +322,12 @@ TEST_CASE("lookup: find_unique", "[lookup]") {
         // with no object that has the id, the name is found
         const auto no_id = std::string{digest('7').hex()}.substr(0, 16);
         add(r.second(), image('8', no_id.c_str(), "1.0", "daint", {}));
-        f = uenv::find_unique(r.stores, query(no_id), no_id);
+        f = uenv::find_unique_object(r.stores, query(no_id), no_id);
         REQUIRE(f);
         REQUIRE(f->digest == digest('8'));
     }
     SECTION("more than one match") {
-        auto f = uenv::find_unique(r.stores, query("py-env"), "py-env");
+        auto f = uenv::find_unique_object(r.stores, query("py-env"), "py-env");
         REQUIRE_FALSE(f);
         REQUIRE(f.error() ==
                 fmt::format("'py-env' matches more than one image: give the "
@@ -334,7 +339,7 @@ TEST_CASE("lookup: find_unique", "[lookup]") {
     }
     SECTION("no stores") {
         std::vector<opened_store> none;
-        auto f = uenv::find_unique(none, query("py-env"), "py-env");
+        auto f = uenv::find_unique_object(none, query("py-env"), "py-env");
         REQUIRE_FALSE(f);
         REQUIRE(f.error() == "no image matches 'py-env'");
     }
