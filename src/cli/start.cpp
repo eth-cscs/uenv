@@ -12,6 +12,7 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/env.h>
+#include <uenv/environment.h>
 #include <util/expected.h>
 #include <util/shell.h>
 

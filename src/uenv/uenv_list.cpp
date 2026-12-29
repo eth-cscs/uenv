@@ -111,8 +111,12 @@ resolve_uenv(std::vector<opened_store>& stores, const uenv_request& request) {
                                       stores[f->store_index].repo.path,
                                       obj.error())};
     }
+    const auto& repo = stores[f->store_index].repo;
     return resolved_uenv{
-        .alias = r.alias, .mount = r.mount, .source = std::move(obj->object)};
+        .alias = r.alias,
+        .mount = r.mount,
+        .source = std::move(obj->object),
+        .repo = fmt::format("{}:{}", repo.name, repo.path.string())};
 }
 
 util::expected<std::vector<resolved_uenv>, std::string>

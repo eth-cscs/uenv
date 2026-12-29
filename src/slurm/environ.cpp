@@ -12,6 +12,7 @@ extern "C" {
 }
 
 #include <uenv/env.h>
+#include <uenv/environment.h>
 #include <uenv/parse.h>
 #include <uenv/repo_config.h>
 #include <uenv/telemetry.h>

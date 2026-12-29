@@ -25,11 +25,9 @@ namespace {
 using layer_patches =
     std::map<uenv::name, std::map<uenv::name, envvars::patch>>;
 
-// A view of the session, with the patches that it loads. owner is the name of
-// the uenv of the session that has the view.
+// A view of the session, with the patches that it loads.
 struct found_view {
-    view_request name;
-    uenv::name owner;
+    loaded_view view;
     std::vector<envvars::patch> patches;
 };
 
@@ -89,8 +87,9 @@ find_view(const session& s, const layer_patches& lp, const view_request& v) {
     }
 
     if (it != views.end()) {
-        found_view out{.name = {it->first.uenv, it->first.name},
-                       .owner = owner_of_view(s, it->first)};
+        found_view out{.view = {.name = {it->first.uenv, it->first.name},
+                                .uenv = owner_of_view(s, it->first),
+                                .layer_views = it->second.include}};
         // the checks of the session make sure that each include is a view of
         // a layer of the session
         for (const auto& inc : it->second.include) {
@@ -104,9 +103,11 @@ find_view(const session& s, const layer_patches& lp, const view_request& v) {
     if (v.prefix) {
         if (auto l = lp.find(*v.prefix); l != lp.end()) {
             if (auto lv = l->second.find(v.name); lv != l->second.end()) {
-                return found_view{.name = v,
-                                  .owner = *owner_of_layer(s, *v.prefix),
-                                  .patches = {lv->second}};
+                return found_view{
+                    .view = {.name = v,
+                             .uenv = *owner_of_layer(s, *v.prefix),
+                             .layer_views = {{*v.prefix, v.name}}},
+                    .patches = {lv->second}};
             }
         }
     }
@@ -114,7 +115,7 @@ find_view(const session& s, const layer_patches& lp, const view_request& v) {
 }
 
 void add(concrete_image& c, found_view f) {
-    c.views.push_back(std::move(f.name));
+    c.views.push_back(std::move(f.view));
     for (auto& p : f.patches) {
         c.patches.push_back(std::move(p));
     }
@@ -154,7 +155,7 @@ concretise(const session& s, const std::vector<view_request>& views,
         if (!f) {
             return util::unexpected{std::move(f.error())};
         }
-        named.insert(f->owner);
+        named.insert(f->view.uenv);
         add(c, std::move(*f));
     }
 

@@ -16,6 +16,7 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/env.h>
+#include <uenv/environment.h>
 #include <uenv/parse.h>
 #include <uenv/telemetry.h>
 #include <util/strings.h>

@@ -15,6 +15,7 @@
 
 #include <uenv/config.h>
 #include <uenv/env.h>
+#include <uenv/environment.h>
 #include <uenv/log.h>
 #include <uenv/mount.h>
 #include <uenv/parse.h>

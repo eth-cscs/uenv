@@ -141,6 +141,7 @@ lib_uenv_src = [
         'src/uenv/concretise.cpp',
         'src/uenv/elastic.cpp',
         'src/uenv/env.cpp',
+        'src/uenv/environment.cpp',
         'src/uenv/image.cpp',
         'src/uenv/join_context.cpp',
         'src/uenv/label_config.cpp',

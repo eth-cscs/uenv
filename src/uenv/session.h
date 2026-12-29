@@ -26,6 +26,9 @@ struct resolved_uenv {
     // an image, a layer (+label), or a squashfs file (a layer with no layer
     // manifest). Only a layer can move.
     image_or_layer source;
+    // the repository where the lookup found it, as name:path, for uenv status:
+    // absent for a squashfs file. The session does not use it.
+    std::optional<std::string> repo = {};
 };
 
 // The checks of a session that a user can relax. Only uenv run and uenv start

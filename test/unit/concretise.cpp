@@ -64,7 +64,7 @@ strings patches(const uenv::concrete_image& c) {
 strings views(const uenv::concrete_image& c) {
     strings out;
     for (const auto& v : c.views) {
-        out.push_back(fmt::format("{}", v));
+        out.push_back(fmt::format("{}", v.name));
     }
     return out;
 }

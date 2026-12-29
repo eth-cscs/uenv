@@ -109,6 +109,7 @@ unit_src = [
         'unit/detach.cpp',
         'unit/env.cpp',
         'unit/concretise.cpp',
+        'unit/environment.cpp',
         'unit/envvars.cpp',
         'unit/fs.cpp',
         'unit/image.cpp',

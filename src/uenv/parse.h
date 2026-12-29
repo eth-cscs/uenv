@@ -45,6 +45,14 @@ struct marked_label {
 util::expected<marked_label, parse_error>
 parse_marked_label(std::string_view in);
 
+// A view of a session, [prefix:]view, as in UENV_VIEW and UENV_SESSION.
+util::expected<view_request, parse_error>
+parse_view_request(std::string_view in);
+
+// The list of --view, as parse_view_args reads it, as views of a session.
+util::expected<std::vector<view_request>, parse_error>
+parse_view_requests(std::string_view in);
+
 // One uenv of the list of uenv run, uenv start and srun --uenv, as it is
 // written: [alias=][+](label|path)[:mount]. The '+' is the layer marker.
 struct uenv_list_entry {

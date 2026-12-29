@@ -119,7 +119,4 @@ concretise_env(const std::vector<v1_resolved_uenv>& uenvs,
 envvars::state generate_environment(const env&, const envvars::state&,
                                     std::optional<std::string> = std::nullopt);
 
-// returns true iff in a running uenv session
-bool in_uenv_session(const envvars::state&);
-
 } // namespace uenv

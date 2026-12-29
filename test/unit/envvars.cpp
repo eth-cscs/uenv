@@ -2,9 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <unistd.h>
+
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_all.hpp>
+#include <fmt/core.h>
 
 #include <util/envvars.h>
 
@@ -430,6 +434,115 @@ TEST_CASE("state::expand-unterminated", "[environment]") {
     REQUIRE(env.expand("$", envvars::expand_delim::curly) == "$");
     REQUIRE(env.expand("}", envvars::expand_delim::curly) == "}");
     REQUIRE(env.expand("$}", envvars::expand_delim::curly) == "$}");
+}
+
+TEST_CASE("apply_patches", "[envvars]") {
+    using envvars::update_kind;
+    envvars::state env{};
+    env.set("ROOT", "/opt/app");
+    env.set("PATH", "/usr/bin");
+    auto scalar = [](const char* name, std::optional<std::string> value) {
+        envvars::patch p;
+        p.update_scalar(name, std::move(value));
+        return p;
+    };
+
+    SECTION("in order, each patch with the environment before it") {
+        auto first = scalar("A", "${@ROOT@}/a");
+        auto second = scalar("B", "${@A@}/b");
+        // a patch does not see the variables that it sets itself
+        second.update_scalar("ROOT", "/other");
+        second.update_scalar("C", "${@ROOT@}/c");
+        const auto r = envvars::apply_patches(env, {first, second});
+        REQUIRE(r.warnings.empty());
+        REQUIRE(r.errors.empty());
+        REQUIRE(env.get("A") == "/opt/app/a");
+        REQUIRE(env.get("B") == "/opt/app/a/b");
+        REQUIRE(env.get("ROOT") == "/other");
+        REQUIRE(env.get("C") == "/opt/app/c");
+    }
+    SECTION(
+        "the order of the variables of a patch does not change the result") {
+        // the variables of a patch are in a hash table: with many of them,
+        // some come after ROOT, and some before
+        envvars::patch p;
+        p.update_scalar("ROOT", "/other");
+        for (int i = 0; i < 20; ++i) {
+            p.update_scalar(fmt::format("C{}", i), "${@ROOT@}/c");
+        }
+        // the prefix paths come after the values
+        p.update_prefix_path("LIB", {update_kind::append, {"${@ROOT@}/lib"}});
+        REQUIRE(envvars::apply_patches(env, {p}).warnings.empty());
+        for (int i = 0; i < 20; ++i) {
+            REQUIRE(env.get(fmt::format("C{}", i)) == "/opt/app/c");
+        }
+        REQUIRE(env.get("LIB") == "/opt/app/lib");
+    }
+    SECTION("unset a value") {
+        REQUIRE(envvars::apply_patches(env, {scalar("ROOT", std::nullopt)})
+                    .warnings.empty());
+        REQUIRE_FALSE(env.get("ROOT"));
+    }
+    SECTION("prefix paths") {
+        envvars::patch p;
+        p.update_prefix_path("PATH",
+                             {update_kind::prepend, {"${@ROOT@}/bin", ""}});
+        p.update_prefix_path("PATH", {update_kind::append, {"/usr/bin"}});
+        p.update_prefix_path("NEW", {update_kind::append, {"${@ROOT@}/lib"}});
+        p.update_prefix_path("GONE", {update_kind::unset, {}});
+        env.set("GONE", "/x");
+        // the current value is not expanded: only what the patch adds
+        env.set("KEEP", "/k/${@ROOT@}");
+        p.update_prefix_path("KEEP", {update_kind::append, {"/l"}});
+        const auto r = envvars::apply_patches(env, {p});
+        REQUIRE(r.warnings.empty());
+        // empty and duplicate entries are removed, and the first is kept
+        REQUIRE(env.get("PATH") == "/opt/app/bin:/usr/bin");
+        REQUIRE(env.get("NEW") == "/opt/app/lib");
+        REQUIRE_FALSE(env.get("GONE"));
+        REQUIRE(env.get("KEEP") == "/k/${@ROOT@}:/l");
+    }
+    SECTION("a name that is not set") {
+        auto p = scalar("A", "${@NONE@}/a:${@NONE@}");
+        const auto r =
+            envvars::apply_patches(env, {p, scalar("B", "${@NONE@}")});
+        REQUIRE(env.get("A") == "/a:");
+        REQUIRE(env.get("B") == "");
+        // one warning for each name
+        REQUIRE(r.warnings ==
+                std::vector<std::string>{"the variable NONE is not set: it is "
+                                         "replaced with an empty string"});
+        REQUIRE(r.errors.empty());
+    }
+    SECTION("a name that is not valid") {
+        auto p = scalar("A", "${@MY-ROOT@}/bin:${@MY-ROOT@}");
+        p.update_prefix_path("PATH", {update_kind::prepend, {"${@@}/x"}});
+        const auto r = envvars::apply_patches(env, {p});
+        // the text is kept as it is
+        REQUIRE(env.get("A") == "${@MY-ROOT@}/bin:${@MY-ROOT@}");
+        REQUIRE(env.get("PATH") == "${@@}/x:/usr/bin");
+        REQUIRE(r.warnings ==
+                std::vector<std::string>{
+                    "'MY-ROOT' in '${@MY-ROOT@}' is not a valid variable "
+                    "name: the text is kept as it is",
+                    "'' in '${@@}' is not a valid variable name: the text is "
+                    "kept as it is"});
+        REQUIRE(r.errors.empty());
+    }
+    SECTION("no closing @}") {
+        auto p = scalar("A", "/a/${@ROOT@}/${@ROOT/b");
+        const auto r = envvars::apply_patches(env, {p, scalar("B", "${@")});
+        // the text from ${@ is dropped, and the patches are still applied
+        REQUIRE(env.get("A") == "/a//opt/app/");
+        REQUIRE(env.get("B") == "");
+        REQUIRE(r.errors ==
+                std::vector<std::string>{
+                    "the value '/a/${@ROOT@}/${@ROOT/b' has '${@' with no "
+                    "closing '@}': the text from '${@' to the end is dropped",
+                    "the value '${@' has '${@' with no closing '@}': the text "
+                    "from '${@' to the end is dropped"});
+        REQUIRE(r.warnings.empty());
+    }
 }
 
 TEST_CASE("xdg_dir", "[envvars]") {
