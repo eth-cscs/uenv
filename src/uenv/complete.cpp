@@ -175,6 +175,24 @@ std::string unquote(std::string_view word, const envvars::state* env) {
     return result;
 }
 
+// the value of the meta key of a label, if it has the key
+const std::string* meta_value(const label_config& label, const name& key) {
+    auto it = label.meta.find(key);
+    return it == label.meta.end() ? nullptr : &it->second;
+}
+
+// "@system%uarch" of a label, with only the keys that it has
+std::string system_suffix(const label_config& label, const label_keys& keys) {
+    std::string s;
+    if (auto system = meta_value(label, keys.at)) {
+        s += fmt::format("@{}", *system);
+    }
+    if (auto uarch = meta_value(label, keys.percent)) {
+        s += fmt::format("%{}", *uarch);
+    }
+    return s;
+}
+
 const path_filter squashfs_files{.files = true, .glob = "*.squashfs"};
 const path_filter directories{.files = false};
 
@@ -228,41 +246,72 @@ std::vector<candidate> complete_path(std::string_view prefix,
     return result;
 }
 
-std::vector<candidate>
-complete_label(std::string_view prefix, const std::vector<uenv_record>& records,
-               const std::optional<std::string>& system) {
+std::vector<candidate> complete_label(std::string_view prefix,
+                                      const std::vector<object_record>& records,
+                                      const std::optional<std::string>& system,
+                                      const label_keys& keys) {
+    const bool layer = prefix.starts_with('+');
+    const std::string_view marker = layer ? "+" : "";
+    prefix.remove_prefix(marker.size());
     const auto at = prefix.find('@');
     const auto pct = prefix.find('%');
     const bool has_system = at != std::string_view::npos;
     const bool has_uarch = pct != std::string_view::npos;
+    const auto kind =
+        layer ? object_record::kind_t::layer : object_record::kind_t::image;
 
     std::vector<candidate> result;
     for (auto& r : records) {
-        if (!has_system && system && r.system != *system) {
+        if (r.kind != kind) {
             continue;
         }
-        auto value = fmt::format("{}/{}:{}", r.name, r.version, r.tag);
-        if (has_system && has_uarch) {
-            value += at < pct ? fmt::format("@{}%{}", r.system, r.uarch)
-                              : fmt::format("%{}@{}", r.uarch, r.system);
-        } else if (has_system) {
-            value += fmt::format("@{}", r.system);
-        } else if (has_uarch) {
-            value += fmt::format("%{}", r.uarch);
+        const auto* r_system = meta_value(r.label, keys.at);
+        const auto* r_uarch = meta_value(r.label, keys.percent);
+        if (!has_system && system && r_system && *r_system != *system) {
+            continue;
+        }
+        auto value = format_as(r.label);
+        const auto with_system = [&] {
+            if (r_system) {
+                value += fmt::format("@{}", *r_system);
+            }
+        };
+        const auto with_uarch = [&] {
+            if (r_uarch) {
+                value += fmt::format("%{}", *r_uarch);
+            }
+        };
+        if (has_system && has_uarch && pct < at) {
+            with_uarch();
+            with_system();
+        } else {
+            if (has_system) {
+                with_system();
+            }
+            if (has_uarch) {
+                with_uarch();
+            }
         }
         if (value.starts_with(prefix)) {
-            result.push_back(
-                {std::move(value), fmt::format("@{}%{}", r.system, r.uarch)});
+            result.push_back({std::move(value), system_suffix(r.label, keys)});
         }
     }
     sort_unique(result);
-    return result;
+    return prefixed(marker, std::move(result));
 }
 
 std::vector<candidate> complete_uenv(std::string_view prefix,
-                                     const std::vector<uenv_record>& records,
+                                     const std::vector<object_record>& records,
                                      const std::optional<std::string>& system,
+                                     const label_keys& keys,
                                      const envvars::state& env) {
+    // an alias is a name followed by '=', which no path or label starts with
+    if (auto eq = prefix.find('=');
+        eq != std::string_view::npos && name::parse(prefix.substr(0, eq))) {
+        return prefixed(
+            prefix.substr(0, eq + 1),
+            complete_uenv(prefix.substr(eq + 1), records, system, keys, env));
+    }
     // the mount point follows a ':' after a path, and a ':' that is followed
     // by the start of a path, or a second ':', after a label
     std::size_t mount = std::string_view::npos;
@@ -286,7 +335,7 @@ std::vector<candidate> complete_uenv(std::string_view prefix,
     if (is_path_like(prefix)) {
         return complete_path(prefix, squashfs_files, env);
     }
-    auto labels = complete_label(prefix, records, system);
+    auto labels = complete_label(prefix, records, system, keys);
     if (labels.empty() && prefix.empty()) {
         // there are no labels to offer: offer the files in the current
         // directory, which are only paths when they start with ./
@@ -295,28 +344,30 @@ std::vector<candidate> complete_uenv(std::string_view prefix,
     return labels;
 }
 
-std::vector<candidate> complete_uenv_list(
-    std::string_view prefix, const std::vector<uenv_record>& records,
-    const std::optional<std::string>& system, const envvars::state& env) {
+std::vector<candidate>
+complete_uenv_list(std::string_view prefix,
+                   const std::vector<object_record>& records,
+                   const std::optional<std::string>& system,
+                   const label_keys& keys, const envvars::state& env) {
     auto [head, last] = split_last(prefix, ',');
-    return prefixed(head, complete_uenv(last, records, system, env));
+    return prefixed(head, complete_uenv(last, records, system, keys, env));
 }
 
-std::vector<candidate>
-complete_views(std::string_view prefix,
-               const std::vector<std::pair<std::string, v1::meta>>& uenvs) {
+std::vector<candidate> complete_views(std::string_view prefix,
+                                      const session& s) {
     auto [head, last] = split_last(prefix, ',');
-    const bool qualify =
-        uenvs.size() > 1 || last.find(':') != std::string_view::npos;
-
     std::vector<candidate> result;
-    for (auto& [name, m] : uenvs) {
-        for (auto& [view_name, view] : m.views) {
-            auto value =
-                qualify ? fmt::format("{}:{}", name, view_name) : view_name;
-            if (value.starts_with(last)) {
-                result.push_back({std::move(value), view.description});
-            }
+    const auto offer = [&](std::string value, const std::string& description) {
+        if (value.starts_with(last)) {
+            result.push_back({std::move(value), description});
+        }
+    };
+    for (auto& [view_name, view] : s.views()) {
+        offer(format_as(view_name), view.description);
+    }
+    for (auto& l : s.layers()) {
+        for (auto& [view_name, view] : l.layer.views) {
+            offer(fmt::format("{}:{}", l.alias, view_name), view.description);
         }
     }
     sort_unique(result);
@@ -324,62 +375,64 @@ complete_views(std::string_view prefix,
 }
 
 std::vector<candidate>
-complete_namespace(std::string_view prefix,
-                   const std::vector<std::string>& names) {
+complete_registry(std::string_view prefix,
+                  const std::vector<std::string>& registries) {
     std::vector<candidate> result;
-    for (auto& name : names) {
-        auto value = fmt::format("{}::", name);
+    for (auto& r : registries) {
+        auto value = fmt::format("{}::", r);
         if (value.starts_with(prefix)) {
-            result.push_back({std::move(value), "namespace"});
+            result.push_back({std::move(value), "registry"});
         }
     }
     sort_unique(result);
     return result;
 }
 
-std::vector<candidate>
-complete_registry_label(std::string_view prefix,
-                        const std::vector<std::string>& namespaces,
-                        const std::optional<std::string>& default_namespace,
-                        const namespace_records& records,
-                        const std::optional<std::string>& system) {
+std::vector<candidate> complete_registry_label(
+    std::string_view prefix, const std::vector<std::string>& registries,
+    const std::optional<std::string>& default_registry,
+    const registry_records& records, const std::optional<std::string>& system,
+    const label_keys& keys) {
     if (auto sep = prefix.find("::"); sep != std::string_view::npos) {
         return prefixed(
             prefix.substr(0, sep + 2),
             complete_label(prefix.substr(sep + 2),
-                           records(std::string(prefix.substr(0, sep))),
-                           system));
+                           records(std::string(prefix.substr(0, sep))), system,
+                           keys));
     }
     std::vector<candidate> result;
-    if (default_namespace) {
-        result = complete_label(prefix, records(*default_namespace), system);
+    if (default_registry) {
+        result =
+            complete_label(prefix, records(*default_registry), system, keys);
     }
-    if (!default_namespace || !prefix.empty()) {
-        auto names = complete_namespace(prefix, namespaces);
+    if (!default_registry || !prefix.empty()) {
+        auto names = complete_registry(prefix, registries);
         result.insert(result.end(), names.begin(), names.end());
     }
     sort_unique(result);
     return result;
 }
 
-std::vector<candidate>
-complete_registry_destination(std::string_view prefix,
-                              const std::vector<std::string>& namespaces,
-                              const std::vector<uenv_record>& sources) {
+std::vector<candidate> complete_registry_destination(
+    std::string_view prefix, const std::vector<std::string>& registries,
+    const std::vector<object_record>& sources, const label_keys& keys) {
     const auto sep = prefix.find("::");
     if (sep == std::string_view::npos) {
-        return complete_namespace(prefix, namespaces);
+        return complete_registry(prefix, registries);
     }
     const auto rest = prefix.substr(sep + 2);
     std::vector<candidate> result;
     for (auto& r : sources) {
-        auto stem = fmt::format("{}/{}:", r.name, r.version);
+        if (r.kind != object_record::kind_t::image || !r.label.version) {
+            continue;
+        }
+        auto stem = fmt::format("{}/{}:", r.label.name, *r.label.version);
         const auto at = rest.find('@', stem.size());
         if (stem.starts_with(rest)) {
             result.push_back({std::move(stem), {}});
         } else if (rest.starts_with(stem) && at != std::string_view::npos) {
-            auto value =
-                fmt::format("{}@{}%{}", rest.substr(0, at), r.system, r.uarch);
+            auto value = fmt::format("{}{}", rest.substr(0, at),
+                                     system_suffix(r.label, keys));
             if (value.starts_with(rest)) {
                 result.push_back({std::move(value), {}});
             }
@@ -391,11 +444,13 @@ complete_registry_destination(std::string_view prefix,
 
 std::vector<candidate>
 complete_system(std::string_view prefix,
-                const std::vector<uenv_record>& records) {
+                const std::vector<object_record>& records,
+                const label_keys& keys) {
     std::vector<candidate> result;
     for (auto& r : records) {
-        if (r.system.starts_with(prefix)) {
-            result.push_back({r.system, {}});
+        auto system = meta_value(r.label, keys.at);
+        if (system && system->starts_with(prefix)) {
+            result.push_back({*system, {}});
         }
     }
     sort_unique(result);
