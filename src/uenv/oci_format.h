@@ -285,6 +285,12 @@ struct loaded_object {
     // the digest and the size, not the content. The file system images are in
     // the list, but they are not read.
     std::vector<oci::descriptor> descriptors;
+    // the blobs of the layers, each once, in the order of descriptors: the
+    // layer manifests, the layer configs and the file system images. For a
+    // layer, these are all of its blobs. For an image, its index, wrapper
+    // manifest, image config and empty blob are not in the list: an image
+    // with the same layers and a different label shares only these.
+    std::vector<oci::descriptor> layer_descriptors;
 };
 
 // Load the image whose index, or the layer whose layer manifest, has the

@@ -10,13 +10,13 @@
 #include <memory>
 #include <set>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <fmt/core.h>
 
 #include <oci/digest.h>
 #include <uenv/listing.h>
+#include <uenv/lookup.h>
 #include <uenv/name.h>
 #include <uenv/record_db.h>
 #include <uenv/record_print.h>
@@ -36,33 +36,6 @@ struct mock_listing_state {
     bool refresh_fails = false;
 };
 
-inline bool matches(const uenv::object_record& r, const uenv::record_query& q) {
-    if (q.name && r.label.name != *q.name) {
-        return false;
-    }
-    if (q.version && r.label.version != q.version) {
-        return false;
-    }
-    if (q.release && r.label.release != q.release) {
-        return false;
-    }
-    for (const auto& [key, value] : q.meta) {
-        // a record that does not have a key matches each value of the key
-        if (auto it = r.label.meta.find(key);
-            it != r.label.meta.end() && it->second != value) {
-            return false;
-        }
-    }
-    if (q.id) {
-        if (const auto* d = std::get_if<oci::digest>(&*q.id)) {
-            return r.digest == *d;
-        }
-        return r.digest.hex().substr(0, 16) ==
-               std::get<util::uenv_id>(*q.id).string();
-    }
-    return true;
-}
-
 struct mock_listing {
     std::shared_ptr<mock_listing_state> state =
         std::make_shared<mock_listing_state>();
@@ -72,7 +45,7 @@ struct mock_listing {
         state->calls.push_back("find");
         std::vector<uenv::object_record> result;
         for (const auto& r : state->records) {
-            if (matches(r, q)) {
+            if (uenv::matches(q, r.label, r.digest)) {
                 result.push_back(r);
             }
         }

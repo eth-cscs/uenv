@@ -75,16 +75,11 @@ label_field(const std::optional<std::string>& text, std::string_view what) {
     return *n;
 }
 
-// an object that a lookup found, for the error of more than one match
-struct candidate {
-    oci::digest digest;
-    label_config label;
-};
-
-// the one candidate, or the error of no match or of more than one
-util::expected<std::size_t, std::string>
-unique_candidate(const std::vector<candidate>& found, bool layer,
-                 std::string_view text) {
+// The one object of found, or the error of no match or of more than one,
+// which names text. Each object has a digest and a label.
+template <typename T>
+util::expected<T, std::string> the_one(std::vector<T> found, bool layer,
+                                       std::string_view text) {
     const auto* kind = layer ? "layer" : "image";
     if (found.empty()) {
         return unexpected{fmt::format("no {} matches '{}'", kind, text)};
@@ -104,11 +99,13 @@ unique_candidate(const std::vector<candidate>& found, bool layer,
             fmt::format("'{}' matches more than one {}: give the id\n{}", text,
                         kind, fmt::join(lines, "\n"))};
     }
-    return 0u;
+    return std::move(found.front());
 }
 
-bool fields_match(const label_config& label, const record_query& q,
-                  const oci::digest& d) {
+} // namespace
+
+bool matches(const record_query& q, const label_config& label,
+             const oci::digest& d) {
     if (q.name && label.name != *q.name) {
         return false;
     }
@@ -134,12 +131,11 @@ bool fields_match(const label_config& label, const record_query& q,
     return true;
 }
 
-} // namespace
-
 util::expected<label_query, std::string>
 query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
-               const std::optional<std::string>& default_system) {
-    label_query q{.layer = layer};
+               const std::optional<std::string>& default_system,
+               std::string text) {
+    label_query q{.layer = layer, .text = std::move(text)};
     for (auto [text, value, what] :
          {std::tuple{&label.name, &q.query.name, "name"},
           std::tuple{&label.version, &q.query.version, "version"},
@@ -171,12 +167,12 @@ parse_label_query(std::string_view text, const label_keys& keys,
         return unexpected{fmt::format("invalid label '{}': {}", text,
                                       marked.error().message())};
     }
-    auto q = query_of_label(marked->layer, marked->label, keys, default_system);
+    auto q = query_of_label(marked->layer, marked->label, keys, default_system,
+                            std::string{text});
     if (!q) {
         return unexpected{
             fmt::format("invalid label '{}': {}", text, q.error())};
     }
-    q->text = std::string{text};
     return q;
 }
 
@@ -211,16 +207,16 @@ bool matches(const label_query& q, bool layer, const label_config& label,
     if (layer != q.layer) {
         return false;
     }
-    return fields_match(label, q.query, d) ||
-           (q.by_id && fields_match(label, *q.by_id, d));
+    return matches(q.query, label, d) ||
+           (q.by_id && matches(*q.by_id, label, d));
 }
 
 util::expected<object_record, std::string>
 find_unique_record(listing& l, const label_query& q) {
     const auto kind =
         q.layer ? object_record::kind_t::layer : object_record::kind_t::image;
-    std::vector<object_record> records;
-    std::vector<candidate> found;
+    std::vector<object_record> found;
+    std::set<oci::digest> digests;
     std::vector<const record_query*> queries{&q.query};
     if (q.by_id) {
         queries.push_back(&*q.by_id);
@@ -231,21 +227,12 @@ find_unique_record(listing& l, const label_query& q) {
             return unexpected{std::move(r.error())};
         }
         for (auto& rec : *r) {
-            if (rec.kind != kind ||
-                std::ranges::any_of(found, [&](const candidate& c) {
-                    return c.digest == rec.digest;
-                })) {
-                continue;
+            if (rec.kind == kind && digests.insert(rec.digest).second) {
+                found.push_back(std::move(rec));
             }
-            found.push_back({.digest = rec.digest, .label = rec.label});
-            records.push_back(std::move(rec));
         }
     }
-    auto i = unique_candidate(found, q.layer, q.text);
-    if (!i) {
-        return unexpected{std::move(i.error())};
-    }
-    return std::move(records[*i]);
+    return the_one(std::move(found), q.layer, q.text);
 }
 
 util::expected<std::vector<opened_store>, std::string>
@@ -271,16 +258,13 @@ open_stores(const repo_list& repos) {
 }
 
 util::expected<found_object, std::string>
-find_unique_object(std::vector<opened_store>& stores, const label_query& q,
-                   std::string_view text) {
+find_unique_object(std::vector<opened_store>& stores, const label_query& q) {
     std::vector<found_object> found;
-    std::vector<candidate> candidates;
-    std::set<std::string> digests;
+    std::set<oci::digest> digests;
     auto add = [&](std::size_t i, const oci::digest& d,
                    const label_config& label) {
-        if (digests.insert(d.string()).second) {
+        if (digests.insert(d).second) {
             found.push_back({.store_index = i, .digest = d, .label = label});
-            candidates.push_back({.digest = d, .label = label});
         }
     };
     std::vector<const record_query*> queries{&q.query};
@@ -309,11 +293,7 @@ find_unique_object(std::vector<opened_store>& stores, const label_query& q,
             }
         }
     }
-    auto i = unique_candidate(candidates, q.layer, text);
-    if (!i) {
-        return unexpected{std::move(i.error())};
-    }
-    return found[*i];
+    return the_one(std::move(found), q.layer, q.text);
 }
 
 } // namespace uenv

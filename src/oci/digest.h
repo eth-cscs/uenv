@@ -39,6 +39,8 @@ class digest {
     std::string string() const;
 
     friend bool operator==(const digest&, const digest&) = default;
+    // an order, so that a digest can be the key of a map
+    friend auto operator<=>(const digest&, const digest&) = default;
     friend util::expected<digest, util::parse_error>
         parse_digest(std::string_view);
 

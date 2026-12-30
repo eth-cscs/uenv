@@ -227,7 +227,7 @@ percent = 'gpu')"sv;
                  {"[[registries]]\nname='a'\nurl='a.b'\nnamespace='Deploy'\n",
                   "lowercase"},
                  {"[[registries]]\nname='a'\nurl='ghcr.io/Lab'\n",
-                  "the path 'Lab'"},
+                  "the path of the url"},
                  {"[[registries]]\nname='a b'\nurl='a.b'\n", "registries.name"},
                  {"[[registries]]\nname='a'\nurl='a.b'\ncatalogue='c'\n",
                   "registries.catalogue"},

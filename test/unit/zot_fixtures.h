@@ -79,7 +79,10 @@ struct zot_instance {
         const auto cfg = state / "config.json";
         {
             std::ofstream f{cfg};
-            f << fmt::format(R"({{"storage":{{"rootDirectory":"{}"}},)"
+            // no dedupe: else zot finds a blob of any repository in each
+            // repository, and the tests can not see whether uenv wrote it
+            f << fmt::format(R"({{"storage":{{"rootDirectory":"{}",)"
+                             R"("dedupe":false}},)"
                              R"("http":{{"address":"127.0.0.1","port":"{}"}},)"
                              R"("log":{{"level":"error","output":"{}"}}}})",
                              (state / "registry").string(), port,

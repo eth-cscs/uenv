@@ -270,10 +270,13 @@ TEST_CASE("registry: the repository of an image", "[address]") {
     REQUIRE(local);
     REQUIRE(!local->prefix);
     REQUIRE(local->repository(*uenv::name::parse("foo"))->string() == "foo");
-    // --registry with a path that is not a repository name
-    auto upper = uenv::registry::resolve_target(cfg, selector("ghcr.io/Lab"));
+    // --registry with a path that is not a repository name: an error of the
+    // parser, before a target is made
+    auto upper = uenv::parse_registry_selector("ghcr.io/Lab");
     REQUIRE(!upper);
-    REQUIRE(upper.error().find("ghcr.io/Lab") != std::string::npos);
+    REQUIRE(upper.error().detail.find("the path of the url") !=
+            std::string::npos);
+    REQUIRE(upper.error().loc == 8u);
 }
 
 TEST_CASE("registry: the destination of a copy", "[address]") {

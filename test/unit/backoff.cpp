@@ -15,9 +15,9 @@ namespace {
 // the waits of a policy, until it has no tries left
 std::vector<ms> waits_of(util::backoff_options o) {
     std::vector<ms> waits;
-    util::backoff policy{o, [&](ms d) { waits.push_back(d); }};
+    util::backoff policy{o};
     while (policy) {
-        policy.wait();
+        waits.push_back(policy.next());
     }
     return waits;
 }

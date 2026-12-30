@@ -167,6 +167,26 @@ TEST_CASE("oci registry push/pull round-trip", "[registry]") {
     REQUIRE(read_file(store / "store.squashfs") == payload);
 }
 
+TEST_CASE("oci registry get_blob reads a blob into memory", "[registry]") {
+    const auto base = registry_base();
+    if (base.empty()) {
+        SKIP("no zot binary available for the registry tests");
+    }
+    auto c = oci::client::create(registry_url(), repo("test/getblob/1.0"));
+    REQUIRE(c.has_value());
+
+    const std::string content = R"({"name":"tools"})";
+    const auto b = oci::blob::make(content);
+    REQUIRE(c->put_blob_bytes(b.digest(), content));
+    auto got = c->get_blob(b.digest());
+    REQUIRE(got.has_value());
+    REQUIRE(*got == content);
+
+    auto missing = c->get_blob(oci::blob::make("not pushed").digest());
+    REQUIRE_FALSE(missing.has_value());
+    REQUIRE(missing.error().http_status == 404);
+}
+
 TEST_CASE("oci registry failed blob download leaves no file", "[registry]") {
     const auto base = registry_base();
     if (base.empty()) {
@@ -353,6 +373,20 @@ TEST_CASE("oci registry a manifest is rejected unless it hashes to the "
     REQUIRE(!unsupported.has_value());
     REQUIRE(unsupported.error().message.find("unsupported digest algorithm") !=
             std::string::npos);
+
+    // the same for a blob that is read into memory
+    const auto blobs =
+        reg.root / "v2" / std::filesystem::path{lying.string()} / "blobs";
+    REQUIRE(util::ensure_directory(blobs).has_value());
+    write_file(blobs / pinned.string(), body);
+    auto swapped_blob = c->get_blob(pinned);
+    REQUIRE(!swapped_blob.has_value());
+    REQUIRE(swapped_blob.error().message.find("digest mismatch") !=
+            std::string::npos);
+    write_file(blobs / honest.string(), body);
+    auto blob = c->get_blob(honest);
+    REQUIRE(blob.has_value());
+    REQUIRE(*blob == body);
 }
 
 // uenv deletes a *label*, which is a tag, and several tags can point at one
@@ -418,9 +452,9 @@ TEST_CASE("oci registry put_tag writes a tag that the list shows",
     REQUIRE(pushed.has_value());
     const auto body = c->get_manifest(oci::reference::tag(v1)).value().body;
 
-    // a policy that fails the test if put_tag waits: zot lists a tag at once
-    util::backoff no_wait{{}, [](auto) { FAIL("put_tag waited"); }};
-    auto r = c->put_tag(v2, body, oci::media_type_manifest, no_wait);
+    // zot lists a tag at once: put_tag needs no second try
+    auto r = c->put_tag(v2, body, oci::media_type_manifest,
+                        util::backoff{{.tries = 0}});
     REQUIRE(r.has_value());
     REQUIRE(*r == oci::tag_state::listed);
     REQUIRE(c->get_manifest(oci::reference::tag(v2)).value().digest == *pushed);

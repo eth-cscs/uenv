@@ -60,6 +60,8 @@ class blob {
     static blob make(std::string_view content);
 
     std::span<const std::byte> bytes() const;
+    // the bytes as text, for content that is text, for example JSON
+    std::string_view text() const;
     const oci::digest& digest() const;
     std::size_t size() const;
     // the descriptor of the blob, with the media type media_type

@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <algorithm>
-#include <ctime>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -44,22 +43,11 @@ target::repository(const uenv::name& image) const {
 
 namespace {
 
-// The target of a url, with a namespace after its path.
+// The target of the url of a registry, with a namespace after its path.
 util::expected<target, std::string>
-make_target(std::string name, const util::url& url,
+make_target(std::string name, const registry_url& url,
             const std::optional<oci::repository>& ns) {
-    auto loc = oci::split_registry(url);
-    std::optional<oci::repository> prefix;
-    if (!loc.prefix.empty()) {
-        auto p = oci::repository::parse(loc.prefix);
-        if (!p) {
-            return unexpected{
-                fmt::format("the path of the registry '{}' is not a valid "
-                            "repository name: {}",
-                            name, p.error().message())};
-        }
-        prefix = std::move(*p);
-    }
+    auto prefix = url.path;
     if (ns) {
         if (prefix) {
             // two valid names joined with '/' are a valid name, unless the
@@ -76,7 +64,7 @@ make_target(std::string name, const util::url& url,
         }
     }
     return target{.name = std::move(name),
-                  .origin = std::move(loc.base),
+                  .origin = url.origin,
                   .prefix = std::move(prefix)};
 }
 
@@ -114,7 +102,7 @@ resolve_target(const configuration& cfg,
         }
         return named_target(cfg, *cfg.default_registry, std::nullopt);
     }
-    if (auto* url = std::get_if<util::url>(&*selector)) {
+    if (auto* url = std::get_if<registry_url>(&*selector)) {
         return make_target(url->string(), *url, std::nullopt);
     }
     return named_target(cfg, std::get<uenv::name>(*selector), std::nullopt);
@@ -149,11 +137,8 @@ parse_address(std::string_view text, const configuration& cfg,
     }
     auto& e = std::get<address_text::exact>(parsed->form);
     // the url is only a host, so the target has no prefix
-    auto where = make_target(e.host.host_port(), e.host, std::nullopt);
-    if (!where) {
-        return unexpected{std::move(where.error())};
-    }
-    return address{.where = std::move(*where),
+    target where{.name = e.host.host_port(), .origin = e.host, .prefix = {}};
+    return address{.where = std::move(where),
                    .what = exact_object{.repository = std::move(e.repository),
                                         .reference = std::move(e.reference)}};
 }
@@ -213,9 +198,8 @@ bool travels(const std::vector<referrer_rule>& rules,
 
 namespace {
 
-// a repository of an endpoint, with a client
+// A repository, and a client of it.
 struct repo {
-    const endpoint* at;
     oci::repository name;
     oci::client client;
 };
@@ -235,163 +219,12 @@ open_repo(const endpoint& e, oci::repository r,
     if (pull_scope) {
         c->add_pull_scope(*pull_scope);
     }
-    return repo{.at = &e, .name = std::move(r), .client = std::move(*c)};
-}
-
-bool aborted(const transfer& t) {
-    return t.should_abort && t.should_abort();
-}
-
-const std::string stopped = "the copy was stopped";
-
-// a function for the progress of a transfer of the blob d, or none
-std::function<void(std::uint64_t, std::uint64_t)>
-progress_of(const transfer& t, transfer_progress::step what,
-            const oci::digest& d) {
-    if (!t.progress) {
-        return {};
-    }
-    return [&t, what, d](std::uint64_t done, std::uint64_t total) {
-        t.progress({.what = what, .blob = d, .done = done, .total = total});
-    };
-}
-
-// The bytes of the blob d of src, through a file in dir: the client checks
-// them against d.
-util::expected<std::string, std::string>
-read_blob(repo& src, const oci::digest& d, const std::filesystem::path& dir,
-          const transfer& t) {
-    const auto file = dir / d.hex();
-    if (auto r = src.client.get_blob_to_file(d, file, {}, t.should_abort); !r) {
-        if (aborted(t)) {
-            return unexpected{stopped};
-        }
-        return unexpected{fmt::format("unable to read the blob {} of {}: {}", d,
-                                      src.name, r.error())};
-    }
-    auto bytes = util::read_file(file);
-    std::error_code ec;
-    std::filesystem::remove(file, ec);
-    return bytes;
-}
-
-// Make sure that dst has the blob of the descriptor d. In order: dst has it; a
-// mount from src, if the two are in the same registry; an upload of bytes, if
-// they are given; a download from src and an upload.
-util::expected<void, std::string>
-ensure_blob(repo& dst, repo& src, bool same_registry, const oci::descriptor& d,
-            const std::string* bytes, const std::filesystem::path& dir,
-            const transfer& t) {
-    if (aborted(t)) {
-        return unexpected{stopped};
-    }
-    auto exists = dst.client.blob_exists(d.digest);
-    if (!exists) {
-        return unexpected{fmt::format("unable to find the blob {} in {}: {}",
-                                      d.digest, dst.name, exists.error())};
-    }
-    if (*exists) {
-        return {};
-    }
-    if (same_registry) {
-        auto mounted = dst.client.mount_blob(d.digest, src.name);
-        if (mounted && *mounted) {
-            return {};
-        }
-        if (!mounted) {
-            spdlog::debug("the mount of {} from {} to {} failed: {}", d.digest,
-                          src.name, dst.name, mounted.error());
-        }
-    }
-    if (bytes) {
-        if (auto r = dst.client.put_blob_bytes(d.digest, *bytes); !r) {
-            return unexpected{
-                fmt::format("unable to write the blob {} to {}: {}", d.digest,
-                            dst.name, r.error())};
-        }
-        return {};
-    }
-    const auto file = dir / d.digest.hex();
-    auto down = src.client.get_blob_to_file(
-        d.digest, file,
-        progress_of(t, transfer_progress::step::download, d.digest),
-        t.should_abort);
-    if (!down) {
-        if (aborted(t)) {
-            return unexpected{stopped};
-        }
-        return unexpected{fmt::format("unable to read the blob {} of {}: {}",
-                                      d.digest, src.name, down.error())};
-    }
-    auto up = dst.client.put_blob(
-        d.digest, file,
-        progress_of(t, transfer_progress::step::upload, d.digest));
-    std::error_code ec;
-    std::filesystem::remove(file, ec);
-    if (!up) {
-        return unexpected{fmt::format("unable to write the blob {} to {}: {}",
-                                      d.digest, dst.name, up.error())};
-    }
-    return {};
+    return repo{.name = std::move(r), .client = std::move(*c)};
 }
 
 bool is_manifest(const oci::descriptor& d) {
     return d.media_type == oci::media_type_manifest ||
            d.media_type == oci::media_type_index;
-}
-
-// Copy the referrers of the subject from src to dst that travel with op. A
-// referrer is a manifest: its blobs are written first.
-util::expected<void, std::string>
-copy_referrers(repo& src, repo& dst, bool same_registry,
-               const oci::digest& subject, referrer_op op,
-               const std::vector<referrer_rule>& rules,
-               const std::filesystem::path& dir, const transfer& t) {
-    auto list = src.client.referrers(subject);
-    if (!list) {
-        return unexpected{fmt::format("unable to list the referrers of {} in "
-                                      "{}: {}",
-                                      subject, src.name, list.error())};
-    }
-    for (const auto& r : *list) {
-        if (!travels(rules, r.artifact_type, op)) {
-            continue;
-        }
-        if (r.media_type != oci::media_type_manifest) {
-            spdlog::warn("the referrer {} of {} is not an image manifest, and "
-                         "is not copied",
-                         r.digest, subject);
-            continue;
-        }
-        auto m = src.client.get_manifest(oci::reference::digest(r.digest));
-        if (!m) {
-            return unexpected{fmt::format("unable to read the referrer {} of "
-                                          "{}: {}",
-                                          r.digest, subject, m.error())};
-        }
-        auto parsed = oci::parse_manifest(m->body);
-        if (!parsed) {
-            return unexpected{fmt::format("the referrer {} of {}: {}", r.digest,
-                                          subject, parsed.error())};
-        }
-        std::vector<oci::descriptor> blobs{parsed->config};
-        blobs.insert(blobs.end(), parsed->layers.begin(), parsed->layers.end());
-        for (const auto& b : blobs) {
-            if (auto e =
-                    ensure_blob(dst, src, same_registry, b, nullptr, dir, t);
-                !e) {
-                return e;
-            }
-        }
-        if (auto e = dst.client.put_manifest(oci::reference::digest(r.digest),
-                                             m->body, oci::media_type_manifest);
-            !e) {
-            return unexpected{fmt::format("unable to write the referrer {} to "
-                                          "{}: {}",
-                                          r.digest, dst.name, e.error())};
-        }
-    }
-    return {};
 }
 
 // the repository of an object, and the tag or the digest that gives it
@@ -421,24 +254,12 @@ locate(const endpoint& from,
                    .reference = oci::reference::digest(rec->digest)};
 }
 
-std::string text_of(const oci::blob& b) {
-    const auto bytes = b.bytes();
-    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-}
-
-uenv_date now_utc() {
-    const std::time_t now = std::time(nullptr);
-    std::tm tm{};
-    gmtime_r(&now, &tm);
-    return uenv_date{tm};
-}
-
 // The object of a copy, as it was read from the source.
 struct source_object {
-    repo client;
+    repo from;
     oci::digest digest;
-    // the manifests, and each blob that the copy has in memory, by digest
-    std::map<std::string, std::string> known;
+    // the bytes of each manifest and config that was read, by digest
+    std::map<oci::digest, std::string> known;
     oci_format::loaded_object loaded;
 };
 
@@ -446,8 +267,7 @@ struct source_object {
 // and the object against the label that found it.
 util::expected<source_object, std::string>
 read_source(const endpoint& from,
-            const std::variant<label_query, exact_object>& what,
-            const std::filesystem::path& dir, const transfer& t) {
+            const std::variant<label_query, exact_object>& what) {
     auto loc = locate(from, what);
     if (!loc) {
         return unexpected{std::move(loc.error())};
@@ -466,16 +286,14 @@ read_source(const endpoint& from,
 
     // the manifests, read first: load_object reads each object by its digest,
     // and a registry gives a manifest and a blob with different requests
-    std::map<std::string, std::string> known{
-        {digest.string(), std::move(top->body)}};
-    if (auto entries =
-            oci_format::parse_image_index(known.at(digest.string()))) {
+    std::map<oci::digest, std::string> known{{digest, std::move(top->body)}};
+    if (auto entries = oci_format::parse_image_index(known.at(digest))) {
         std::vector<oci::digest> manifests{entries->wrapper.digest};
         for (const auto& e : entries->layers) {
             manifests.push_back(e.manifest.digest);
         }
         for (const auto& d : manifests) {
-            if (known.contains(d.string())) {
+            if (known.contains(d)) {
                 continue;
             }
             auto m = src->client.get_manifest(oci::reference::digest(d));
@@ -484,16 +302,21 @@ read_source(const endpoint& from,
                     fmt::format("unable to read the manifest {} of {}: {}", d,
                                 digest, m.error())};
             }
-            known.emplace(d.string(), std::move(m->body));
+            known.emplace(d, std::move(m->body));
         }
     }
     auto loaded = oci_format::load_object(
         digest,
         [&](const oci::digest& d) -> util::expected<std::string, std::string> {
-            if (auto it = known.find(d.string()); it != known.end()) {
+            if (auto it = known.find(d); it != known.end()) {
                 return it->second;
             }
-            return read_blob(*src, d, dir, t);
+            auto bytes = src->client.get_blob(d);
+            if (!bytes) {
+                return unexpected{fmt::format("{}", bytes.error())};
+            }
+            known.emplace(d, *bytes);
+            return std::move(*bytes);
         },
         [](const oci::digest&) { return std::nullopt; });
     if (!loaded) {
@@ -508,33 +331,40 @@ read_source(const endpoint& from,
             "listing is not correct",
             from.where.name, digest, q->text, object.label())};
     }
-    return source_object{.client = std::move(*src),
+    return source_object{.from = std::move(*src),
                          .digest = digest,
                          .known = std::move(known),
                          .loaded = std::move(*loaded)};
 }
 
-// What a copy writes: the object, its digest, and the descriptor of each of
-// its objects, the index or the layer manifest first. changed: it is a new
-// image.
+// What a copy writes.
 struct copy_plan {
     image_or_layer object;
-    oci::digest digest;
+    // the index of the image, or the manifest of the layer: what the tag
+    // points at
+    oci::descriptor top;
+    // each blob and manifest of the object
     std::vector<oci::descriptor> objects;
+    // the bytes of each manifest and config of objects, by digest. The file
+    // system images are not in it.
+    std::map<oci::digest, std::string> known;
+    // the object is a new image
     bool changed = false;
 };
 
-// The plan of a copy of src with the fields of relabel. The bytes of the new
-// objects are added to src.known.
-util::expected<copy_plan, std::string> plan_copy(source_object& src,
+// The plan of a copy of src with the fields of relabel: the same objects, or
+// a new image of the same layers.
+util::expected<copy_plan, std::string> plan_copy(const source_object& src,
                                                  const label_fields& relabel) {
     const auto& object = src.loaded.object;
-    const auto empty = oci::empty_config_descriptor();
-    src.known.emplace(empty.digest.string(),
-                      std::string{oci::empty_config_body});
     copy_plan same{.object = object,
-                   .digest = src.digest,
-                   .objects = src.loaded.descriptors};
+                   .top = src.loaded.descriptors.front(),
+                   .objects = src.loaded.descriptors,
+                   .known = src.known};
+    if (!object.is_layer()) {
+        same.known.emplace(oci::empty_config_descriptor().digest,
+                           std::string{oci::empty_config_body});
+    }
     if (relabel.empty()) {
         return same;
     }
@@ -555,83 +385,255 @@ util::expected<copy_plan, std::string> plan_copy(source_object& src,
     if (!made) {
         return unexpected{std::move(made.error())};
     }
-    // the old image has objects that are not objects of a layer: the index,
-    // the wrapper manifest and the image config. The new image has its own.
-    const auto& index = src.known.at(src.digest.string());
-    const auto entries = oci_format::parse_image_index(index).value();
-    const auto wrapper = oci_format::parse_wrapper_manifest(
-                             src.known.at(entries.wrapper.digest.string()))
-                             .value();
-    copy_plan plan{.object = *relabeled,
-                   .digest = made->index.digest(),
-                   .objects = src.loaded.descriptors,
-                   .changed = true};
-    std::erase_if(plan.objects, [&](const oci::descriptor& d) {
-        return d.digest == src.digest || d.digest == entries.wrapper.digest ||
-               d.digest == wrapper.config.digest;
-    });
-    plan.objects.insert(
-        plan.objects.begin(),
-        made->index.descriptor_of(std::string{oci::media_type_index}));
+    // the new index, wrapper manifest, image config and empty blob, and the
+    // blobs of the layers, which do not change
+    copy_plan plan{
+        .object = *relabeled,
+        .top = made->index.descriptor_of(std::string{oci::media_type_index}),
+        .objects = {},
+        .known = src.known,
+        .changed = true};
+    plan.objects.push_back(plan.top);
     plan.objects.push_back(
         made->wrapper.descriptor_of(std::string{oci::media_type_manifest}));
     plan.objects.push_back(made->config.descriptor_of(
         std::string{oci_format::media_type_image_config}));
-    for (const auto* b : {&made->index, &made->wrapper, &made->config}) {
-        src.known.insert_or_assign(b->digest().string(), text_of(*b));
+    plan.objects.push_back(oci::empty_config_descriptor());
+    plan.objects.insert(plan.objects.end(),
+                        src.loaded.layer_descriptors.begin(),
+                        src.loaded.layer_descriptors.end());
+    for (const auto* b :
+         {&made->index, &made->wrapper, &made->config, &made->empty}) {
+        plan.known.insert_or_assign(b->digest(), std::string{b->text()});
     }
     return plan;
 }
 
-// Write the objects of the plan to dst: the blobs, then the manifests, then
-// the tag of the object, which put_tag writes and checks.
-util::expected<void, std::string>
-write_plan(repo& dst, source_object& src, bool same_registry,
-           const copy_plan& plan, const oci::tag& tag,
-           const std::filesystem::path& dir, const transfer& t) {
-    for (const auto& d : plan.objects) {
-        if (is_manifest(d)) {
-            continue;
-        }
-        const auto it = src.known.find(d.digest.string());
-        if (auto r = ensure_blob(dst, src.client, same_registry, d,
-                                 it == src.known.end() ? nullptr : &it->second,
-                                 dir, t);
-            !r) {
-            return r;
-        }
+// Writes the objects of a copy from the repository from to the repository to.
+// A blob that to has is not written. A blob of the same registry is linked
+// with a cross-repository mount; else it is downloaded to a file in dir, and
+// uploaded.
+class copier {
+  public:
+    copier(repo from, repo to, bool same_registry, std::filesystem::path dir,
+           transfer t)
+        : from_(std::move(from)), to_(std::move(to)),
+          same_registry_(same_registry), dir_(std::move(dir)),
+          t_(std::move(t)) {
     }
-    for (const auto& d : plan.objects) {
-        if (!is_manifest(d) || d.digest == plan.digest) {
-            continue;
+
+    // The objects of the plan: the blobs, then the manifests, then the tag,
+    // which put_tag writes and checks.
+    util::expected<void, std::string> write(const copy_plan& plan,
+                                            const oci::tag& tag) {
+        for (const auto& d : plan.objects) {
+            if (is_manifest(d)) {
+                continue;
+            }
+            const auto it = plan.known.find(d.digest);
+            auto r =
+                it == plan.known.end() ? copy_blob(d) : put_blob(d, it->second);
+            if (!r) {
+                return r;
+            }
         }
-        if (auto r = dst.client.put_manifest(oci::reference::digest(d.digest),
-                                             src.known.at(d.digest.string()),
-                                             d.media_type);
+        for (const auto& d : plan.objects) {
+            if (!is_manifest(d) || d.digest == plan.top.digest) {
+                continue;
+            }
+            if (auto r = put_manifest(d, plan.known.at(d.digest)); !r) {
+                return r;
+            }
+        }
+        auto state = to_.client.put_tag(tag, plan.known.at(plan.top.digest),
+                                        plan.top.media_type);
+        if (!state) {
+            return unexpected{
+                fmt::format("unable to write the tag {} to {}: {}", tag,
+                            to_.name, state.error())};
+        }
+        if (*state == oci::tag_state::gone) {
+            return unexpected{fmt::format("the tag {} in {} was deleted by a "
+                                          "different client during the copy",
+                                          tag, to_.name)};
+        }
+        if (*state == oci::tag_state::unlisted) {
+            spdlog::warn("the registry has the tag {} in {}, but does not list "
+                         "it",
+                         tag, to_.name);
+        }
+        return {};
+    }
+
+    // Copy each referrer of the subject that travels with op. A referrer is a
+    // manifest: its blobs are written first.
+    util::expected<void, std::string>
+    copy_referrers(const oci::digest& subject, referrer_op op,
+                   const std::vector<referrer_rule>& rules) {
+        auto list = from_.client.referrers(subject);
+        if (!list) {
+            return unexpected{fmt::format("unable to list the referrers of {} "
+                                          "in {}: {}",
+                                          subject, from_.name, list.error())};
+        }
+        for (const auto& r : *list) {
+            if (!travels(rules, r.artifact_type, op)) {
+                continue;
+            }
+            if (r.media_type != oci::media_type_manifest) {
+                spdlog::warn("the referrer {} of {} is not an image manifest, "
+                             "and is not copied",
+                             r.digest, subject);
+                continue;
+            }
+            auto m =
+                from_.client.get_manifest(oci::reference::digest(r.digest));
+            if (!m) {
+                return unexpected{fmt::format("unable to read the referrer {} "
+                                              "of {}: {}",
+                                              r.digest, subject, m.error())};
+            }
+            auto parsed = oci::parse_manifest(m->body);
+            if (!parsed) {
+                return unexpected{fmt::format("the referrer {} of {}: {}",
+                                              r.digest, subject,
+                                              parsed.error())};
+            }
+            std::vector<oci::descriptor> blobs{parsed->config};
+            blobs.insert(blobs.end(), parsed->layers.begin(),
+                         parsed->layers.end());
+            for (const auto& b : blobs) {
+                if (auto e = copy_blob(b); !e) {
+                    return e;
+                }
+            }
+            if (auto e = put_manifest(r, m->body); !e) {
+                return e;
+            }
+        }
+        return {};
+    }
+
+  private:
+    bool aborted() const {
+        return t_.should_abort && t_.should_abort();
+    }
+
+    util::expected<void, std::string> stopped() const {
+        return unexpected{std::string{"the copy was stopped"}};
+    }
+
+    // to has the blob d, or not
+    util::expected<bool, std::string> has(const oci::descriptor& d) {
+        auto exists = to_.client.blob_exists(d.digest);
+        if (!exists) {
+            return unexpected{
+                fmt::format("unable to find the blob {} in {}: {}", d.digest,
+                            to_.name, exists.error())};
+        }
+        return *exists;
+    }
+
+    // Write the blob d of from to to: a mount, if the two are in the same
+    // registry, else a download and an upload.
+    util::expected<void, std::string> copy_blob(const oci::descriptor& d) {
+        if (aborted()) {
+            return stopped();
+        }
+        auto exists = has(d);
+        if (!exists) {
+            return unexpected{std::move(exists.error())};
+        }
+        if (*exists) {
+            return {};
+        }
+        if (same_registry_) {
+            auto mounted = to_.client.mount_blob(d.digest, from_.name);
+            if (mounted && *mounted) {
+                return {};
+            }
+            if (!mounted) {
+                spdlog::debug("the mount of {} from {} to {} failed: {}",
+                              d.digest, from_.name, to_.name, mounted.error());
+            }
+        }
+        const auto file = dir_ / d.digest.hex();
+        auto down = from_.client.get_blob_to_file(
+            d.digest, file, progress(transfer_progress::step::download, d),
+            t_.should_abort);
+        if (!down) {
+            if (aborted()) {
+                return stopped();
+            }
+            return unexpected{
+                fmt::format("unable to read the blob {} of {}: {}", d.digest,
+                            from_.name, down.error())};
+        }
+        auto up = to_.client.put_blob(
+            d.digest, file, progress(transfer_progress::step::upload, d));
+        std::error_code ec;
+        std::filesystem::remove(file, ec);
+        if (!up) {
+            return unexpected{
+                fmt::format("unable to write the blob {} to {}: {}", d.digest,
+                            to_.name, up.error())};
+        }
+        return {};
+    }
+
+    // Write the bytes of the blob d to to.
+    util::expected<void, std::string> put_blob(const oci::descriptor& d,
+                                               const std::string& bytes) {
+        if (aborted()) {
+            return stopped();
+        }
+        auto exists = has(d);
+        if (!exists) {
+            return unexpected{std::move(exists.error())};
+        }
+        if (*exists) {
+            return {};
+        }
+        if (auto r = to_.client.put_blob_bytes(d.digest, bytes); !r) {
+            return unexpected{
+                fmt::format("unable to write the blob {} to {}: {}", d.digest,
+                            to_.name, r.error())};
+        }
+        return {};
+    }
+
+    // Write the manifest d, with the bytes body, to to, by its digest.
+    util::expected<void, std::string> put_manifest(const oci::descriptor& d,
+                                                   const std::string& body) {
+        if (auto r = to_.client.put_manifest(oci::reference::digest(d.digest),
+                                             body, d.media_type);
             !r) {
             return unexpected{fmt::format("unable to write the manifest {} to "
                                           "{}: {}",
-                                          d.digest, dst.name, r.error())};
+                                          d.digest, to_.name, r.error())};
         }
+        return {};
     }
-    auto state = dst.client.put_tag(tag, src.known.at(plan.digest.string()),
-                                    plan.objects.front().media_type);
-    if (!state) {
-        return unexpected{fmt::format("unable to write the tag {} to {}: {}",
-                                      tag, dst.name, state.error())};
+
+    // a function for the progress of the transfer of the blob d, or none
+    std::function<void(std::uint64_t, std::uint64_t)>
+    progress(transfer_progress::step what, const oci::descriptor& d) const {
+        if (!t_.progress) {
+            return {};
+        }
+        return [this, what, digest = d.digest](std::uint64_t done,
+                                               std::uint64_t total) {
+            t_.progress(
+                {.what = what, .blob = digest, .done = done, .total = total});
+        };
     }
-    if (*state == oci::tag_state::gone) {
-        return unexpected{fmt::format("the tag {} in {} was deleted by a "
-                                      "different client during the copy",
-                                      tag, dst.name)};
-    }
-    if (*state == oci::tag_state::unlisted) {
-        spdlog::warn("the registry {} has the tag {} in {}, but does not list "
-                     "it",
-                     dst.at->where.name, tag, dst.name);
-    }
-    return {};
-}
+
+    repo from_;
+    repo to_;
+    bool same_registry_;
+    std::filesystem::path dir_;
+    transfer t_;
+};
 
 } // namespace
 
@@ -639,11 +641,7 @@ util::expected<copied, std::string>
 copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
      const endpoint& to, const label_fields& relabel,
      const std::vector<referrer_rule>& rules, const transfer& t) {
-    auto dir = util::make_temp_dir();
-    if (!dir) {
-        return unexpected{std::move(dir.error())};
-    }
-    auto src = read_source(from, what, *dir, t);
+    auto src = read_source(from, what);
     if (!src) {
         return unexpected{std::move(src.error())};
     }
@@ -660,19 +658,19 @@ copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
                                       "name: {}",
                                       label.name, dst_name.error().message())};
     }
-    auto tag = oci_format::make_tag(label, plan->digest);
+    auto tag = oci_format::make_tag(label, plan->top.digest);
     if (!tag) {
         return unexpected{std::move(tag.error())};
     }
     const bool same_registry = from.where.origin == to.where.origin;
-    auto dst = open_repo(to, *dst_name,
-                         same_registry ? std::optional{src->client.name}
-                                       : std::nullopt);
+    auto dst =
+        open_repo(to, *dst_name,
+                  same_registry ? std::optional{src->from.name} : std::nullopt);
     if (!dst) {
         return unexpected{std::move(dst.error())};
     }
     if (auto current = dst->client.get_manifest(oci::reference::tag(*tag))) {
-        if (current->digest != plan->digest) {
+        if (current->digest != plan->top.digest) {
             return unexpected{fmt::format(
                 "the tag {} in {} points at {}: uenv does not change a tag",
                 *tag, *dst_name, current->digest)};
@@ -684,8 +682,13 @@ copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
     if (auto r = to.objects.prepare(label.name); !r) {
         return unexpected{std::move(r.error())};
     }
-    if (auto r = write_plan(*dst, *src, same_registry, *plan, *tag, *dir, t);
-        !r) {
+    auto dir = util::make_temp_dir();
+    if (!dir) {
+        return unexpected{std::move(dir.error())};
+    }
+    copier c{std::move(src->from), std::move(*dst), same_registry,
+             std::move(*dir), t};
+    if (auto r = c.write(*plan, *tag); !r) {
         return unexpected{std::move(r.error())};
     }
 
@@ -707,19 +710,17 @@ copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
         }
     }
     for (const auto& [subject, op] : subjects) {
-        if (auto r = copy_referrers(src->client, *dst, same_registry, subject,
-                                    op, rules, *dir, t);
-            !r) {
+        if (auto r = c.copy_referrers(subject, op, rules); !r) {
             return unexpected{std::move(r.error())};
         }
     }
 
     // the listing
-    auto record = object_record_of(plan->object, plan->digest);
+    auto record = object_record_of(plan->object, plan->top.digest);
     for (const auto& d : plan->objects) {
         record.size += d.size;
     }
-    record.time = now_utc();
+    record.time = uenv_date::now();
     record.repository = dst_name->string();
     record.tag = tag->string();
     if (auto r = to.objects.added(record); !r) {
@@ -728,7 +729,7 @@ copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
     }
     return copied{.repository = std::move(*dst_name),
                   .tag = std::move(*tag),
-                  .digest = plan->digest};
+                  .digest = plan->top.digest};
 }
 
 } // namespace uenv::registry

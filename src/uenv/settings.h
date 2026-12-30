@@ -14,6 +14,7 @@
 #include <oci/repository.h>
 #include <uenv/label_config.h>
 #include <uenv/name.h>
+#include <uenv/registry_url.h>
 #include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <util/envvars.h>
@@ -30,11 +31,11 @@ namespace uenv {
 //
 // The url and the namespace are parsed when the configuration is read, so
 // that a bad value is an error at start-up, with the name of the key. The url
-// has an http or an https scheme (see parse_registry_url), and its
-// path and the namespace are valid OCI repository names.
+// has an http or an https scheme, and a path that is a valid OCI repository
+// name (see parse_registry_url). The namespace is a repository name too.
 struct named_registry {
     uenv::name name;
-    util::url url;
+    registry_url url;
     // the path between the url and the name of an image, for example
     // "production/deploy"
     std::optional<oci::repository> namespace_path;

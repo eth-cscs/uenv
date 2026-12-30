@@ -1247,9 +1247,25 @@ parse_error error_in(std::string_view in, const parse_error& e,
         static_cast<unsigned>(e.loc + offset), e.width};
 }
 
+// The rule of Docker: the text starts with a host if its first part, before
+// the first '/', contains a '.' or a ':', or is localhost. A scheme ("https:")
+// contains a ':'.
+bool starts_with_host(std::string_view text) {
+    auto L = lex::lexer(text);
+    const auto first = L.peek();
+    while (L != lex::tok::end && L != lex::tok::slash) {
+        if (L == lex::tok::dot || L == lex::tok::colon) {
+            return true;
+        }
+        L.next();
+    }
+    return first.kind == lex::tok::symbol && first.spelling == "localhost" &&
+           L.peek().loc == first.spelling.size();
+}
+
 } // namespace
 
-util::expected<util::url, parse_error>
+util::expected<registry_url, parse_error>
 parse_registry_url(std::string_view text) {
     auto u = util::parse_url(text);
     if (!u) {
@@ -1268,22 +1284,42 @@ parse_registry_url(std::string_view text) {
                         u->scheme_text()),
             0, static_cast<unsigned>(u->scheme_text().size())}};
     }
-    return std::move(*u);
+    if (!u->query().empty() || !u->fragment().empty()) {
+        return util::unexpected{
+            parse_error{text, "a registry url has no query or fragment", 0,
+                        static_cast<unsigned>(text.size())}};
+    }
+    // the path is the end of the text: remove the '/' before it, and the '/'
+    // after it
+    std::string_view path = u->path();
+    auto offset = text.size() - path.size();
+    if (path.starts_with('/')) {
+        path.remove_prefix(1);
+        ++offset;
+    }
+    while (path.ends_with('/')) {
+        path.remove_suffix(1);
+    }
+    registry_url out{.origin = u->origin(), .path = std::nullopt};
+    if (!path.empty()) {
+        auto r = oci::repository::parse(path);
+        if (!r) {
+            return util::unexpected{
+                error_in(text, r.error(), offset, "the path of the url")};
+        }
+        out.path = std::move(*r);
+    }
+    return out;
 }
 
 util::expected<registry_selector, parse_error>
 parse_registry_selector(std::string_view text) {
-    if (auto u = util::parse_url(text)) {
-        const bool is_url = u->scheme() != util::url_scheme::none ||
-                            u->port() || u->host() == "localhost" ||
-                            u->host().find('.') != std::string::npos;
-        if (is_url) {
-            auto url = parse_registry_url(text);
-            if (!url) {
-                return util::unexpected{std::move(url.error())};
-            }
-            return std::move(*url);
+    if (starts_with_host(text)) {
+        auto url = parse_registry_url(text);
+        if (!url) {
+            return util::unexpected{std::move(url.error())};
         }
+        return std::move(*url);
     }
     auto n = uenv::name::parse(text);
     if (!n) {
@@ -1318,9 +1354,12 @@ parse_address_text(std::string_view in) {
         if (toks[i].kind == lex::tok::colon &&
             toks[i + 1].kind == lex::tok::colon) {
             const auto colons = loc_of(i);
-            const auto slash = in.substr(0, colons).find('/');
-            const auto reg_end =
-                slash == std::string_view::npos ? colons : unsigned(slash);
+            // the registry ends at the first '/', if it is before the colons
+            std::size_t slash = 0;
+            while (slash < i && toks[slash].kind != lex::tok::slash) {
+                ++slash;
+            }
+            const auto reg_end = loc_of(slash);
             auto reg = uenv::name::parse(text_of(0, reg_end));
             if (!reg) {
                 return util::unexpected{
@@ -1357,12 +1396,7 @@ parse_address_text(std::string_view in) {
         return as_label();
     }
     const auto host_text = text_of(0, toks[slash].loc);
-    bool is_host = host_text == "localhost";
-    for (std::size_t i = 0; i < slash; ++i) {
-        is_host = is_host || toks[i].kind == lex::tok::dot ||
-                  toks[i].kind == lex::tok::colon;
-    }
-    if (!is_host) {
+    if (!starts_with_host(in)) {
         return as_label();
     }
     if (slash == 0) {
@@ -1399,6 +1433,7 @@ parse_address_text(std::string_view in) {
                     toks.size());
     }
 
+    // the text of the host has no '/', so the url has no path
     auto host = parse_registry_url(host_text);
     if (!host) {
         return util::unexpected{error_in(in, host.error(), 0, "the host")};
@@ -1428,7 +1463,7 @@ parse_address_text(std::string_view in) {
         reference = oci::reference::tag(std::move(*t));
     }
     return address_text{
-        .form = address_text::exact{.host = std::move(*host),
+        .form = address_text::exact{.host = std::move(host->origin),
                                     .repository = std::move(*repository),
                                     .reference = std::move(*reference)}};
 }

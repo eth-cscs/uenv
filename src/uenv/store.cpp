@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -90,13 +89,6 @@ write_renamed(const fs::path& part, const fs::path& path,
 
 std::span<const std::byte> bytes_of(std::string_view text) {
     return {reinterpret_cast<const std::byte*>(text.data()), text.size()};
-}
-
-uenv_date now_utc() {
-    const std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    gmtime_r(&t, &tm);
-    return uenv_date{tm};
 }
 
 layer_record layer_record_of(const layer& l) {
@@ -494,7 +486,7 @@ util::expected<void, std::string> store::record(const oci::digest& d) {
         blobs.push_back(b.digest);
     }
 
-    const auto added = now_utc();
+    const auto added = uenv_date::now();
     const auto& object = loaded->object;
     if (object.is_layer()) {
         return db_.add(

@@ -3,24 +3,21 @@
 
 #include <chrono>
 #include <cmath>
-#include <functional>
 #include <random>
 #include <thread>
-#include <utility>
 
 #include <util/backoff.h>
 
 namespace util {
 
-backoff::backoff(backoff_options o, std::function<void(duration)> sleep)
-    : options_(o), sleep_(std::move(sleep)) {
+backoff::backoff(backoff_options o) : options_(o) {
 }
 
 backoff::operator bool() const {
     return waits_ < options_.tries;
 }
 
-void backoff::wait() {
+backoff::duration backoff::next() {
     thread_local std::mt19937_64 gen{std::random_device{}()};
     const double r = std::uniform_real_distribution<double>{0, 1}(gen);
     const double base = static_cast<double>(options_.first_wait.count()) *
@@ -29,11 +26,11 @@ void backoff::wait() {
     const double scale = 1 - options_.jitter + 2 * options_.jitter * r;
     const duration d{std::llround(base * scale)};
     ++waits_;
-    if (sleep_) {
-        sleep_(d);
-    } else {
-        std::this_thread::sleep_for(d);
-    }
+    return d;
+}
+
+void backoff::wait() {
+    std::this_thread::sleep_for(next());
 }
 
 } // namespace util
