@@ -32,7 +32,7 @@ struct label_query {
     // this query has the id, and the meta of query. The objects that match
     // either query are found.
     std::optional<record_query> by_id;
-    // the label as the user gave it, for messages: parse_label_query sets it
+    // the label as the user gave it, for messages
     std::string text;
 };
 
@@ -46,9 +46,11 @@ struct label_query {
 //
 // The system of the label is the value of the key at. With no system in the
 // label, the default system is used. The system '*' matches each system.
+// text is what the user gave, for the messages of a lookup.
 util::expected<label_query, std::string>
 query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
-               const std::optional<std::string>& default_system);
+               const std::optional<std::string>& default_system,
+               std::string text);
 
 // Parse a label as a query: [+]label, where '+' is the layer marker, for
 // example +netcdf/4.9:v1@daint, or [+]id. An empty label matches each image,
@@ -108,10 +110,9 @@ struct found_object {
 
 // Find the one image, or the one layer, that matches q in the stores. An
 // object in more than one store is found in the first. No match, or more than
-// one, is an error, which names text, what the user gave. The error of more
+// one, is an error, which names q.text, what the user gave. The error of more
 // than one match lists each of them with its id.
 util::expected<found_object, std::string>
-find_unique_object(std::vector<opened_store>& stores, const label_query& q,
-                   std::string_view text);
+find_unique_object(std::vector<opened_store>& stores, const label_query& q);
 
 } // namespace uenv

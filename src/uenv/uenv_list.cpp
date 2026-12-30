@@ -77,7 +77,8 @@ parse_uenv_list(std::string_view text, const label_keys& keys,
                                 .mount = mount});
             continue;
         }
-        auto q = query_of_label(e.layer, *label, keys, default_system);
+        auto q =
+            query_of_label(e.layer, *label, keys, default_system, request_text);
         if (!q) {
             return invalid(q.error());
         }
@@ -101,7 +102,7 @@ resolve_uenv(std::vector<opened_store>& stores, const uenv_request& request) {
         return resolved_uenv{.alias = r.alias, .source = std::move(*l)};
     }
     const auto& q = std::get<label_query>(r.what);
-    auto f = find_unique_object(stores, q, r.text);
+    auto f = find_unique_object(stores, q);
     if (!f) {
         return unexpected{std::move(f.error())};
     }
