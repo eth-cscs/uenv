@@ -19,6 +19,9 @@
 #include <nlohmann/json.hpp>
 
 #include <oci/auth.h>
+#include <oci/digest.h>
+#include <oci/reference.h>
+#include <oci/repository.h>
 #include <oci/types.h>
 #include <util/url.h>
 
@@ -29,17 +32,15 @@ namespace detail {
 // registry URL/path builders
 //
 
-std::string blob_path(std::string_view repository, std::string_view digest);
+std::string blob_path(const repository& r, const digest& d);
 
-std::string manifest_path(std::string_view repository,
-                          std::string_view reference);
+std::string manifest_path(const repository& r, const reference& ref);
 
-std::string uploads_path(std::string_view repository);
+std::string uploads_path(const repository& r);
 
-std::string tags_path(std::string_view repository);
+std::string tags_path(const repository& r);
 
-std::string referrers_path(std::string_view repository,
-                           std::string_view digest);
+std::string referrers_path(const repository& r, const digest& d);
 
 // resolve the Location header of an upload session into the url for the
 // monolithic PUT, appending the ?digest= query parameter. The Location may be

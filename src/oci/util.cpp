@@ -22,26 +22,24 @@
 namespace oci {
 namespace detail {
 
-std::string blob_path(std::string_view repository, std::string_view digest) {
-    return fmt::format("/v2/{}/blobs/{}", repository, digest);
+std::string blob_path(const repository& r, const digest& d) {
+    return fmt::format("/v2/{}/blobs/{}", r.string(), d.string());
 }
 
-std::string manifest_path(std::string_view repository,
-                          std::string_view reference) {
-    return fmt::format("/v2/{}/manifests/{}", repository, reference);
+std::string manifest_path(const repository& r, const reference& ref) {
+    return fmt::format("/v2/{}/manifests/{}", r.string(), ref.string());
 }
 
-std::string uploads_path(std::string_view repository) {
-    return fmt::format("/v2/{}/blobs/uploads/", repository);
+std::string uploads_path(const repository& r) {
+    return fmt::format("/v2/{}/blobs/uploads/", r.string());
 }
 
-std::string tags_path(std::string_view repository) {
-    return fmt::format("/v2/{}/tags/list", repository);
+std::string tags_path(const repository& r) {
+    return fmt::format("/v2/{}/tags/list", r.string());
 }
 
-std::string referrers_path(std::string_view repository,
-                           std::string_view digest) {
-    return fmt::format("/v2/{}/referrers/{}", repository, digest);
+std::string referrers_path(const repository& r, const digest& d) {
+    return fmt::format("/v2/{}/referrers/{}", r.string(), d.string());
 }
 
 util::expected<util::url, std::string>

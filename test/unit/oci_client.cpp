@@ -18,16 +18,19 @@ using namespace oci;
 using namespace oci::detail;
 
 TEST_CASE("oci path builders", "[oci][client]") {
-    const std::string repo = "deploy/todi/gh200/app/1.0";
-    REQUIRE(blob_path(repo, "sha256:abc") ==
-            "/v2/deploy/todi/gh200/app/1.0/blobs/sha256:abc");
-    REQUIRE(manifest_path(repo, "v1") ==
+    const auto repo = repository::parse("deploy/todi/gh200/app/1.0").value();
+    const auto d = digest::parse("sha256:" + std::string(64, 'a')).value();
+    REQUIRE(blob_path(repo, d) ==
+            "/v2/deploy/todi/gh200/app/1.0/blobs/" + d.string());
+    REQUIRE(manifest_path(repo, reference::tag(tag::parse("v1").value())) ==
             "/v2/deploy/todi/gh200/app/1.0/manifests/v1");
+    REQUIRE(manifest_path(repo, reference::digest(d)) ==
+            "/v2/deploy/todi/gh200/app/1.0/manifests/" + d.string());
     REQUIRE(uploads_path(repo) ==
             "/v2/deploy/todi/gh200/app/1.0/blobs/uploads/");
     REQUIRE(tags_path(repo) == "/v2/deploy/todi/gh200/app/1.0/tags/list");
-    REQUIRE(referrers_path(repo, "sha256:abc") ==
-            "/v2/deploy/todi/gh200/app/1.0/referrers/sha256:abc");
+    REQUIRE(referrers_path(repo, d) ==
+            "/v2/deploy/todi/gh200/app/1.0/referrers/" + d.string());
 }
 
 TEST_CASE("oci resolve_upload_url", "[oci][client]") {

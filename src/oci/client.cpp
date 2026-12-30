@@ -241,9 +241,7 @@ void client_impl::add_pull_scope(oci::repository repository) {
 
 util::expected<bool, client_error> client_impl::blob_exists(const digest& d) {
     util::curl::request req;
-    req.url = registry_url_
-                  .resolve(detail::blob_path(repository_.string(), d.string()))
-                  .string();
+    req.url = registry_url_.resolve(detail::blob_path(repository_, d)).string();
     req.method = util::curl::http_method::head;
 
     auto resp = authed_perform(req, false);
@@ -271,9 +269,7 @@ client_impl::get_blob(const digest& d) {
             d.string(), d.algorithm())}};
     }
     util::curl::request req;
-    req.url = registry_url_
-                  .resolve(detail::blob_path(repository_.string(), d.string()))
-                  .string();
+    req.url = registry_url_.resolve(detail::blob_path(repository_, d)).string();
     req.follow_redirects = true;
 
     auto resp = authed_perform(req, false);
@@ -316,9 +312,7 @@ util::expected<void, client_error> client_impl::get_blob_to_file(
     const std::filesystem::path partial{file.string() + ".partial"};
 
     util::curl::request req;
-    req.url = registry_url_
-                  .resolve(detail::blob_path(repository_.string(), d.string()))
-                  .string();
+    req.url = registry_url_.resolve(detail::blob_path(repository_, d)).string();
     req.follow_redirects = true;
     req.download_file = partial;
     req.on_download_progress = std::move(progress);
@@ -405,9 +399,7 @@ client_impl::get_manifest(const reference& ref) {
 
     util::curl::request req;
     req.url =
-        registry_url_
-            .resolve(detail::manifest_path(repository_.string(), ref.string()))
-            .string();
+        registry_url_.resolve(detail::manifest_path(repository_, ref)).string();
     req.header_lines = {fmt::format("Accept: {}", media_type_manifest),
                         fmt::format("Accept: {}", media_type_index)};
 
@@ -459,8 +451,7 @@ client_impl::get_manifest(const reference& ref) {
 util::expected<std::vector<std::string>, client_error>
 client_impl::list_tags() {
     util::curl::request req;
-    req.url =
-        registry_url_.resolve(detail::tags_path(repository_.string())).string();
+    req.url = registry_url_.resolve(detail::tags_path(repository_)).string();
 
     auto resp = authed_perform(req, false);
     if (!resp) {
@@ -483,9 +474,7 @@ util::expected<std::vector<descriptor>, client_error>
 client_impl::referrers(const digest& d) {
     util::curl::request req;
     req.url =
-        registry_url_
-            .resolve(detail::referrers_path(repository_.string(), d.string()))
-            .string();
+        registry_url_.resolve(detail::referrers_path(repository_, d)).string();
 
     auto resp = authed_perform(req, false);
     if (!resp) {
@@ -521,10 +510,17 @@ client_impl::referrers_from_tag(const digest& d) {
     // the tag schema names an OCI image index <algo>-<hex> in the same
     // repository as the subject (see maintain_referrers_tag in push.cpp).
     const auto tag = d.algorithm() + "-" + d.hex();
+    auto parsed = oci::tag::parse(tag);
+    if (!parsed) {
+        return util::unexpected{client_error{
+            fmt::format("the referrers tag {} is not a valid tag: {}", tag,
+                        parsed.error().message())}};
+    }
     util::curl::request req;
-    req.url =
-        registry_url_.resolve(detail::manifest_path(repository_.string(), tag))
-            .string();
+    req.url = registry_url_
+                  .resolve(detail::manifest_path(repository_,
+                                                 reference::tag(*parsed)))
+                  .string();
     req.header_lines = {fmt::format("Accept: {}", media_type_index),
                         fmt::format("Accept: {}", media_type_manifest)};
 
@@ -562,8 +558,8 @@ util::expected<void, client_error> client_impl::put_blob_impl(
     const std::function<void(util::curl::request&)>& body_setup) {
     // 1. open an upload session
     util::curl::request post;
-    post.url = registry_url_.resolve(detail::uploads_path(repository_.string()))
-                   .string();
+    post.url =
+        registry_url_.resolve(detail::uploads_path(repository_)).string();
     post.method = util::curl::http_method::post;
     auto opened = authed_perform(post, true);
     if (!opened) {
@@ -615,7 +611,7 @@ client_impl::mount_blob(const digest& d,
         return true;
     }
     util::curl::request post;
-    post.url = registry_url_.resolve(detail::uploads_path(repository_.string()))
+    post.url = registry_url_.resolve(detail::uploads_path(repository_))
                    .query_param("mount", d.string())
                    .query_param("from", from_repository.string())
                    .string();
@@ -673,9 +669,7 @@ client_impl::put_manifest(const reference& ref, const std::string& body,
                           std::string_view media_type) {
     util::curl::request req;
     req.url =
-        registry_url_
-            .resolve(detail::manifest_path(repository_.string(), ref.string()))
-            .string();
+        registry_url_.resolve(detail::manifest_path(repository_, ref)).string();
     req.method = util::curl::http_method::put;
     req.body = body;
     req.header_lines = {fmt::format("Content-Type: {}", media_type)};
@@ -698,9 +692,7 @@ util::expected<void, client_error>
 client_impl::delete_manifest(const reference& ref) {
     util::curl::request req;
     req.url =
-        registry_url_
-            .resolve(detail::manifest_path(repository_.string(), ref.string()))
-            .string();
+        registry_url_.resolve(detail::manifest_path(repository_, ref)).string();
     req.method = util::curl::http_method::del;
 
     // the write path: deletion needs the pull,push token, and inherits the
