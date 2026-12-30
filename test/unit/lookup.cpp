@@ -401,6 +401,14 @@ TEST_CASE("lookup: matches a record query", "[lookup]") {
     REQUIRE(uenv::matches(uenv::record_query{}, label, d));
     REQUIRE(uenv::matches({.name = n("app"), .version = n("2.0")}, label, d));
     REQUIRE_FALSE(uenv::matches({.name = n("other")}, label, d));
+    // a partial name: each name that starts with it
+    REQUIRE(uenv::matches({.name = n("ap"), .partial_name = true}, label, d));
+    REQUIRE(uenv::matches({.name = n("app"), .partial_name = true}, label, d));
+    REQUIRE_FALSE(uenv::matches({.name = n("ap")}, label, d));
+    REQUIRE_FALSE(
+        uenv::matches({.name = n("pp"), .partial_name = true}, label, d));
+    REQUIRE_FALSE(
+        uenv::matches({.name = n("app2"), .partial_name = true}, label, d));
     REQUIRE_FALSE(uenv::matches({.version = n("3.0")}, label, d));
     REQUIRE_FALSE(uenv::matches({.release = n("v2")}, label, d));
     REQUIRE(uenv::matches({.meta = {{n("system"), "daint"}}}, label, d));

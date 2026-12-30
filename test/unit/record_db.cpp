@@ -160,6 +160,15 @@ TEST_CASE("record_db: queries", "[record_db]") {
     REQUIRE(images({.id = uenv::oci_format::id_of(digest('a'))}) ==
             v{"py-env"});
     REQUIRE(images({.id = uenv::oci_format::id_of(digest('f'))}).empty());
+    // a partial name: each name that starts with it
+    REQUIRE(images({.name = n("py"), .partial_name = true}) == v{"py-env"});
+    REQUIRE(images({.name = n("py-env"), .partial_name = true}) == v{"py-env"});
+    REQUIRE(images({.name = n("py"), .partial_name = false}).empty());
+    REQUIRE(images({.name = n("env"), .partial_name = true}).empty());
+    REQUIRE(names(db.layers({.name = n("p"), .partial_name = true}).value()) ==
+            v{"prgenv-gnu", "pyenv"});
+    // '_' is a character of a name, not a wildcard
+    REQUIRE(images({.name = n("py_"), .partial_name = true}).empty());
 
     // the layers: each layer is recorded once, also when it is in two images
     REQUIRE(names(db.layers({}).value()) == v{"prgenv-gnu", "pyenv", "tools"});

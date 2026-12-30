@@ -486,7 +486,14 @@ matching_digests(database& db, const std::string& from,
             params.push_back(v->string());
         }
     };
-    match("name", q.name);
+    if (q.name && q.partial_name) {
+        // not LIKE: '_' is a character of a name, and a wildcard of LIKE
+        sql += " AND substr(o.name, 1, length(?)) = ?";
+        params.push_back(q.name->string());
+        params.push_back(q.name->string());
+    } else {
+        match("name", q.name);
+    }
     match("version", q.version);
     match("release", q.release);
     for (const auto& [key, v] : q.meta) {

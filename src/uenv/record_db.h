@@ -99,6 +99,9 @@ struct record_query {
     // the digest of the record, or its id: the first 16 hex characters of
     // the digest
     std::optional<std::variant<oci::digest, util::uenv_id>> id;
+    // the name matches each name that starts with it, for example app matches
+    // app and app-tools
+    bool partial_name = false;
 };
 
 // The database of images and layers. The database records only images and

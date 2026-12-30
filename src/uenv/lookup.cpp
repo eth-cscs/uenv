@@ -106,7 +106,9 @@ util::expected<T, std::string> the_one(std::vector<T> found, bool layer,
 
 bool matches(const record_query& q, const label_config& label,
              const oci::digest& d) {
-    if (q.name && label.name != *q.name) {
+    if (q.name &&
+        !(q.partial_name ? label.name.string().starts_with(q.name->string())
+                         : label.name == *q.name)) {
         return false;
     }
     if (q.version && label.version != q.version) {
