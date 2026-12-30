@@ -64,6 +64,13 @@ parse_label_query(std::string_view text, const label_keys& keys,
 util::expected<label_fields, std::string>
 label_fields_of(const uenv_label& label, const label_keys& keys);
 
+// Does the object with the label and the digest d match q? A field of q that
+// is set must be equal, a key of meta that the label does not have matches
+// each value, and the id of q is the digest d or its id. Each implementation
+// of a listing that finds records in memory uses this.
+bool matches(const record_query& q, const label_config& label,
+             const oci::digest& d);
+
 // Does the object with the label and the digest d match q? It matches if it
 // is of the kind of q (a layer, if q.layer), and its label matches q.query, or
 // q.by_id is set and d has the id of q.by_id. A field of a query that is set

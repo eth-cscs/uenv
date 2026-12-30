@@ -107,8 +107,10 @@ unique_candidate(const std::vector<candidate>& found, bool layer,
     return 0u;
 }
 
-bool fields_match(const label_config& label, const record_query& q,
-                  const oci::digest& d) {
+} // namespace
+
+bool matches(const record_query& q, const label_config& label,
+             const oci::digest& d) {
     if (q.name && label.name != *q.name) {
         return false;
     }
@@ -133,8 +135,6 @@ bool fields_match(const label_config& label, const record_query& q,
     }
     return true;
 }
-
-} // namespace
 
 util::expected<label_query, std::string>
 query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
@@ -211,8 +211,8 @@ bool matches(const label_query& q, bool layer, const label_config& label,
     if (layer != q.layer) {
         return false;
     }
-    return fields_match(label, q.query, d) ||
-           (q.by_id && fields_match(label, *q.by_id, d));
+    return matches(q.query, label, d) ||
+           (q.by_id && matches(*q.by_id, label, d));
 }
 
 util::expected<object_record, std::string>

@@ -402,6 +402,29 @@ TEST_CASE("lookup: matches", "[lookup]") {
     REQUIRE_FALSE(uenv::matches(q((id + "@santis").c_str()), false, label, d));
 }
 
+TEST_CASE("lookup: matches a record query", "[lookup]") {
+    const uenv::label_config label{.name = n("app"),
+                                   .version = n("2.0"),
+                                   .release = n("v1"),
+                                   .meta = {{n("system"), "daint"}}};
+    const auto d = digest('a');
+    REQUIRE(uenv::matches(uenv::record_query{}, label, d));
+    REQUIRE(uenv::matches({.name = n("app"), .version = n("2.0")}, label, d));
+    REQUIRE_FALSE(uenv::matches({.name = n("other")}, label, d));
+    REQUIRE_FALSE(uenv::matches({.version = n("3.0")}, label, d));
+    REQUIRE_FALSE(uenv::matches({.release = n("v2")}, label, d));
+    REQUIRE(uenv::matches({.meta = {{n("system"), "daint"}}}, label, d));
+    REQUIRE_FALSE(uenv::matches({.meta = {{n("system"), "eiger"}}}, label, d));
+    // a key that the label does not have matches each value
+    REQUIRE(uenv::matches({.meta = {{n("uarch"), "gh200"}}}, label, d));
+    // the id: the digest, or its first 16 hex characters
+    REQUIRE(uenv::matches({.id = d}, label, d));
+    REQUIRE_FALSE(uenv::matches({.id = digest('b')}, label, d));
+    REQUIRE(uenv::matches({.id = uenv::oci_format::id_of(d)}, label, d));
+    REQUIRE_FALSE(
+        uenv::matches({.id = uenv::oci_format::id_of(digest('b'))}, label, d));
+}
+
 TEST_CASE("lookup: find_unique_record", "[lookup]") {
     fixtures::mock_listing state;
     auto record = [](char c, const char* release, bool layer) {
