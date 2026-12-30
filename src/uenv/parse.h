@@ -148,9 +148,11 @@ parse_registry_url(std::string_view text);
 // How the user selects a registry, for example with --registry: the name of
 // a registry of the configuration, or the url of a registry.
 //
-// The text is a url if it has a scheme, or a host that contains a '.' or a
-// port, or is localhost: "ghcr.io/lab", "localhost:5000",
-// "https://jfrog/uenv". Else it must be a name: "deploy".
+// The text is a url if it starts with a host, by the same rule as a full
+// reference of parse_address_text: its first part, before the first '/',
+// contains a '.' or a ':', or is localhost. For example "ghcr.io/lab",
+// "localhost:5000", "myhost:5000" and "https://jfrog/uenv". Else it must be a
+// name: "deploy".
 using registry_selector = std::variant<uenv::name, util::url>;
 util::expected<registry_selector, parse_error>
 parse_registry_selector(std::string_view text);

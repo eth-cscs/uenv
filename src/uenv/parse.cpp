@@ -1247,6 +1247,22 @@ parse_error error_in(std::string_view in, const parse_error& e,
         static_cast<unsigned>(e.loc + offset), e.width};
 }
 
+// The rule of Docker: the text starts with a host if its first part, before
+// the first '/', contains a '.' or a ':', or is localhost. A scheme ("https:")
+// contains a ':'.
+bool starts_with_host(std::string_view text) {
+    auto L = lex::lexer(text);
+    const auto first = L.peek();
+    while (L != lex::tok::end && L != lex::tok::slash) {
+        if (L == lex::tok::dot || L == lex::tok::colon) {
+            return true;
+        }
+        L.next();
+    }
+    return first.kind == lex::tok::symbol && first.spelling == "localhost" &&
+           L.peek().loc == first.spelling.size();
+}
+
 } // namespace
 
 util::expected<util::url, parse_error>
@@ -1273,17 +1289,12 @@ parse_registry_url(std::string_view text) {
 
 util::expected<registry_selector, parse_error>
 parse_registry_selector(std::string_view text) {
-    if (auto u = util::parse_url(text)) {
-        const bool is_url = u->scheme() != util::url_scheme::none ||
-                            u->port() || u->host() == "localhost" ||
-                            u->host().find('.') != std::string::npos;
-        if (is_url) {
-            auto url = parse_registry_url(text);
-            if (!url) {
-                return util::unexpected{std::move(url.error())};
-            }
-            return std::move(*url);
+    if (starts_with_host(text)) {
+        auto url = parse_registry_url(text);
+        if (!url) {
+            return util::unexpected{std::move(url.error())};
         }
+        return std::move(*url);
     }
     auto n = uenv::name::parse(text);
     if (!n) {
@@ -1357,12 +1368,7 @@ parse_address_text(std::string_view in) {
         return as_label();
     }
     const auto host_text = text_of(0, toks[slash].loc);
-    bool is_host = host_text == "localhost";
-    for (std::size_t i = 0; i < slash; ++i) {
-        is_host = is_host || toks[i].kind == lex::tok::dot ||
-                  toks[i].kind == lex::tok::colon;
-    }
-    if (!is_host) {
+    if (!starts_with_host(in)) {
         return as_label();
     }
     if (slash == 0) {

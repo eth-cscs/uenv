@@ -1279,6 +1279,26 @@ TEST_CASE("parse_registry_selector", "[parse]") {
     REQUIRE(url("https://jfrog/uenv") == "https://jfrog/uenv");
     REQUIRE(url("http://ghcr.io") == "http://ghcr.io");
 
+    // the rule of a host is the rule of a full reference
+    REQUIRE(url("[::1]:5000") == "http://[::1]:5000");
+    for (auto [selector, address] :
+         std::vector<std::pair<const char*, const char*>>{
+             {"my.reg", "my.reg/foo:v1"},
+             {"myhost:5000", "myhost:5000/foo:v1"},
+             {"localhost", "localhost/foo:v1"},
+             {"localhostx", "localhostx/foo:v1"},
+             {"deploy", "deploy/foo:v1"}}) {
+        INFO(selector);
+        auto r = uenv::parse_registry_selector(selector);
+        REQUIRE(r);
+        auto a = uenv::parse_address_text(address);
+        REQUIRE(a);
+        REQUIRE(std::holds_alternative<util::url>(*r) ==
+                std::holds_alternative<uenv::address_text::exact>(a->form));
+    }
+    REQUIRE(std::holds_alternative<uenv::name>(
+        *uenv::parse_registry_selector("localhostx")));
+
     for (auto in : {"deploy", "build", "my-registry_2"}) {
         auto r = uenv::parse_registry_selector(in);
         INFO(in);
