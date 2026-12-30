@@ -381,6 +381,31 @@ Two consequences worth knowing:
   the push side maintains, and the squashfs layer itself are all left for the
   registry's garbage collector. uenv does not chase them, and never has.
 
+#### Writing a tag
+
+```cpp
+util::expected<tag_state, client_error>
+put_tag(const tag&, const std::string& body,
+        std::string_view media_type = media_type_manifest,
+        util::backoff policy = util::backoff{});
+```
+
+`put_tag` is the one way that uenv writes a tag. It puts a manifest under the
+tag, and then checks that `tags/list` shows the tag. If the list does not show
+it, `put_tag` waits with the policy, gets the tag, and puts the same bytes
+again. JFrog can store a tag and not list it, and a second put of the same
+bytes makes the list complete.
+
+- `tag_state::listed`: a list shows the tag.
+- `tag_state::unlisted`: the registry has the tag, but no list showed it when
+  the policy had no tries left.
+- `tag_state::gone`: the tag is not in the registry, because a different client
+  deleted it. `put_tag` does not put it again.
+
+A tag that points at a different manifest before a new put is an error. The
+caller decides what each state means. `util::backoff` owns the count of tries
+and the waits, with jitter.
+
 ### `manifest.h` — the image document
 
 `manifest` models an OCI image manifest, and `image_index` an OCI image
@@ -507,11 +532,6 @@ push_squashfs(client&, const std::filesystem::path& squashfs, const reference&,
 util::expected<descriptor, std::string>
 attach(client&, const reference& subject, std::string_view artifact_type,
        const std::filesystem::path& payload);
-
-util::expected<void, std::string>
-copy_image(const util::url& registry_base, const repository& src_repo,
-           const repository& dst_repo, const digest& src_manifest,
-           const std::string& dst_tag, std::optional<credentials> creds);
 ```
 
 `push_squashfs` replaces `oras push --artifact-type application/x-squashfs`: it
@@ -531,12 +551,8 @@ rather than churning blobs. It also maintains the
 referrers tag index, best-effort, so attachments stay discoverable on registries
 without the Referrers API.
 
-`copy_image` replaces `oras cp --recursive`. It moves blobs by cross-repo mount
-where the registry allows it and streams them through local disk where it does
-not, and it copies referrers along with the image. Manifests are copied
-byte-for-byte, so the image digest — its identity — survives the copy. It is the
-one entry point that creates its own clients (two of them, source and
-destination), because it inherently spans two repositories.
+A copy between repositories, `uenv::registry::copy`, is not in `src/oci`: it
+needs the uenv format, and the site rules of which referrers travel.
 
 ### `parse.h` — string parsers
 
@@ -550,6 +566,9 @@ idiom as `src/uenv/parse.*` and sharing the `util::parse_error` / `PARSE` /
   tokens: the lexer joins `.`, `_` and `-` with the letters around them.
 - `parse_url` → `struct url` with the RFC-3986 components. Accepts a bare
   `host/prefix` with no scheme, as registry configs are written.
+- `parse_media_type` — a media type, `type/subtype`, each a restricted name of
+  RFC 6838, as an `artifactType` holds it. A `^` is an error: the lexer has no
+  token for it, and no artifact type uses it.
 - `parse_bearer_challenge` — parses a `WWW-Authenticate: Bearer …` header.
 - `parse_scopes` — splits a space-separated scope list; never fails.
 
@@ -604,7 +623,7 @@ of this.
 
 Note that credentials are resolved against the **registry**, while a client is
 bound to a **repository**. One set of credentials typically outlives several
-clients, as `copy_image` shows.
+clients, as a copy between two repositories of one registry shows.
 
 ### Pulling an image
 
@@ -722,33 +741,16 @@ See `src/cli/push.cpp`.
 
 ### Copying between repositories
 
-`copy_image` is the one workflow that does steps 1–3 for you, because it spans
-two repositories and therefore needs two clients:
+A copy needs two clients, one for each repository. The client has two features
+for this case. `add_pull_scope` tells the destination client to request pull
+scope on the *source* repository as well, so that its tokens are acceptable for
+a cross-repo mount: call it before the first operation that fetches a token.
+`mount_blob` then asks the registry to link the blob rather than move bytes,
+returning `false` when the registry declines, at which point the copy falls back
+to streaming through local disk. A multi-GB image copy usually transfers nothing
+at all.
 
-```cpp
-const auto loc = oci::split_registry(registry_cfg.url);
-const auto src_repo = oci::repository_path(loc.prefix, src_ns, /* … */);
-const auto dst_repo = oci::repository_path(loc.prefix, dst_ns, /* … */);
-const auto src_manifest = oci::digest::sha256(src_record.sha);
-
-auto ok = oci::copy_image(loc.base, src_repo, dst_repo, src_manifest,
-                          dst_tag, credentials);
-```
-
-Internally it shows the two client features that exist for exactly this case.
-`add_pull_scope` tells the destination client to request pull scope on the
-*source* repository as well, so its tokens are acceptable for a cross-repo
-mount — which is why it must be called before the first operation that fetches a
-token. `mount_blob` then asks the registry to link the blob rather than move
-bytes, returning `false` when the registry declines, at which point the copy
-falls back to streaming through local disk. A multi-GB image copy usually
-transfers nothing at all.
-
-Because manifests are copied byte-for-byte, the destination image has the same
-digest as the source. That is what makes referrers copyable verbatim: a
-referrer's `subject` names the image digest, which the copy did not change.
-
-See `src/cli/copy.cpp`.
+See `uenv::registry::copy` in `src/uenv/registry.cpp`.
 
 ### Discovering what is attached to an image
 

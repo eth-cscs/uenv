@@ -612,3 +612,127 @@ url = 'localhost:5000')");
     REQUIRE(plain.registries.empty());
     REQUIRE(!plain.default_registry);
 }
+
+TEST_CASE("referrers", "[settings]") {
+    using uenv::referrer_op;
+    using uenv::referrer_subject;
+    auto parse = [](std::string_view text) {
+        return uenv::impl::v2::parse_config_toml(toml::parse(text), {});
+    };
+    const auto site = parse(R"(
+[[referrers]]
+name          = 'uenv/sbom'
+artifact_type = 'application/spdx+json'
+subjects      = ['layer']
+travel        = ['copy', 'compose']
+fan_out       = true
+
+[[referrers]]
+name          = 'uenv/status'
+artifact_type = 'application/vnd.uenv.status.v1+json'
+subjects      = ['image', 'layer']
+travel        = []
+fan_out       = false)");
+    REQUIRE(site);
+    REQUIRE(site->referrers.size() == 2u);
+    const auto& sbom = site->referrers[0];
+    REQUIRE(sbom.name == "uenv/sbom");
+    REQUIRE(sbom.artifact_type == "application/spdx+json");
+    REQUIRE(sbom.subjects == std::set{referrer_subject::layer});
+    REQUIRE(sbom.travel == std::set{referrer_op::copy, referrer_op::compose});
+    REQUIRE(sbom.fan_out);
+    const auto& status = site->referrers[1];
+    REQUIRE(status.subjects ==
+            std::set{referrer_subject::image, referrer_subject::layer});
+    REQUIRE(status.travel.empty());
+    REQUIRE(!status.fan_out);
+
+    // the rules reach the configuration
+    auto cfg = uenv::generate_configuration(*site);
+    REQUIRE(cfg.referrers == site->referrers);
+    // a layer with no rules does not remove the rules of a layer below it
+    REQUIRE(uenv::merge(uenv::config_base{}, *site).referrers ==
+            site->referrers);
+
+    // a rule, with one key changed or removed
+    auto rule = [](std::string_view name, std::string_view type,
+                   std::string_view subjects, std::string_view travel,
+                   std::string_view fan_out) {
+        std::string out = "[[referrers]]\n";
+        for (auto [key, value] :
+             {std::pair{"name", name}, std::pair{"artifact_type", type},
+              std::pair{"subjects", subjects}, std::pair{"travel", travel},
+              std::pair{"fan_out", fan_out}}) {
+            if (!value.empty()) {
+                out += fmt::format("{} = {}\n", key, value);
+            }
+        }
+        return out;
+    };
+    const std::string_view n = "'a/b'";
+    const std::string_view t = "'a/b'";
+    const std::string_view s = "['image']";
+    const std::string_view tr = "['copy']";
+    const std::string_view f = "false";
+    REQUIRE(parse(rule(n, t, s, tr, f)));
+    for (auto [text, error] :
+         std::initializer_list<std::pair<std::string, std::string_view>>{
+             {rule("", t, s, tr, f), "referrers.name is not defined"},
+             {rule(n, "", s, tr, f), "referrers.artifact_type is not defined"},
+             {rule(n, t, "", tr, f), "referrers.subjects is not defined"},
+             {rule(n, t, s, "", f), "referrers.travel is not defined"},
+             {rule(n, t, s, tr, ""), "referrers.fan_out is not defined"},
+             {rule("'a//b'", t, s, tr, f), "referrers.name 'a//b'"},
+             {rule("'a b'", t, s, tr, f), "referrers.name 'a b'"},
+             {rule("3", t, s, tr, f), "referrers.name must be a string"},
+             {rule(n, "'json'", s, tr, f), "not a valid media type"},
+             {rule(n, t, "[]", tr, f), "referrers.subjects of 'a/b' is empty"},
+             {rule(n, t, "['index']", tr, f),
+              "'index' is not one of image, layer"},
+             {rule(n, t, s, "['pull']", f),
+              "'pull' is not one of copy, compose"},
+             {rule(n, t, s, "'copy'", f), "must be an array of strings"},
+             {rule(n, t, s, "[1]", f), "must be an array of strings"},
+             {rule(n, t, s, tr, "'no'"), "fan_out must be boolean"},
+             {rule(n, t, s, tr, f) + "colour = 'red'\n",
+              "unexpected key 'referrers.colour'"},
+             {rule(n, t, s, tr, f) + rule(n, "'c/d'", s, tr, f),
+              "the referrer 'a/b' is defined two times"},
+             {rule(n, t, s, tr, f) + rule("'c'", t, s, tr, f),
+              "the referrers 'a/b' and 'c' have the same artifact_type"},
+             {"referrers = 'x'\n", "referrers must be an array of tables"},
+             {"referrers = [1]\n", "each entry of referrers must be a table"},
+         }) {
+        CAPTURE(text);
+        auto c = parse(text);
+        REQUIRE(!c);
+        REQUIRE_THAT(c.error().message,
+                     Catch::Matchers::ContainsSubstring(std::string{error}));
+    }
+}
+
+TEST_CASE("referrers in the configuration of a user are ignored",
+          "[settings]") {
+    auto dir = util::make_temp_dir().value();
+    std::filesystem::create_directories(dir / "uenv");
+    {
+        std::ofstream f(dir / "uenv" / "config.toml");
+        f << R"([[referrers]]
+name          = 'uenv/sbom'
+artifact_type = 'application/spdx+json'
+subjects      = ['layer']
+travel        = ['copy']
+fan_out       = false
+)";
+    }
+    envvars::state env;
+    env.set("XDG_CONFIG_HOME", dir.string());
+    auto cfg = uenv::load_config({}, std::nullopt, env,
+                                 uenv::user_config_mode::read_only);
+    REQUIRE(cfg);
+    REQUIRE(std::ranges::none_of(
+        cfg->referrers, [](const auto& r) { return r.name == "uenv/sbom"; }));
+    REQUIRE(std::ranges::any_of(cfg->warnings, [](const auto& w) {
+        return w.find("[[referrers]]") != std::string::npos;
+    }));
+}

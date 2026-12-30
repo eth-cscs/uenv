@@ -3,13 +3,21 @@
 
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
+#include <oci/auth.h>
+#include <oci/digest.h>
 #include <oci/reference.h>
 #include <oci/repository.h>
+#include <oci/tag.h>
+#include <uenv/label_config.h>
+#include <uenv/listing.h>
 #include <uenv/lookup.h>
 #include <uenv/name.h>
 #include <uenv/parse.h>
@@ -101,5 +109,86 @@ resolve_target(const configuration& cfg,
 util::expected<address, std::string>
 parse_address(std::string_view text, const configuration& cfg,
               const std::optional<registry_selector>& selector);
+
+// Where a copy writes, and the fields of the label that it changes. For
+// example deploy:: gives the registry deploy and no change, and
+// deploy:::v2@santis gives the release v2 and the system santis.
+struct destination {
+    target where;
+    label_fields relabel;
+};
+
+// Parse the destination of a copy: a label, or reg[/ns]::label (see
+// parse_address), where each field that the label gives replaces the field of
+// the source. The system and the uarch are the values of the label keys of the
+// configuration. A full reference is an error: a copy makes the tag from the
+// label and the digest.
+util::expected<destination, std::string>
+parse_destination(std::string_view text, const configuration& cfg,
+                  const std::optional<registry_selector>& selector);
+
+// A registry that an operation uses: the target, the listing of its images,
+// and its credentials. With no credentials the operation is anonymous.
+struct endpoint {
+    target where;
+    listing& objects;
+    std::optional<oci::credentials> credentials;
+};
+
+// The progress of the transfer of one blob: the bytes done, of total.
+struct transfer_progress {
+    enum class step { download, upload };
+    step what;
+    oci::digest blob;
+    std::uint64_t done = 0;
+    std::uint64_t total = 0;
+};
+
+// What an operation reports while it transfers blobs, and how to stop it.
+// Each function is optional.
+struct transfer {
+    std::function<void(const transfer_progress&)> progress;
+    // polled during each transfer, and before each blob: true stops the
+    // operation with an error
+    std::function<bool()> should_abort;
+};
+
+// What a copy wrote: the repository and the tag in the registry of the
+// destination, and the digest of the object that the tag points at.
+struct copied {
+    oci::repository repository;
+    oci::tag tag;
+    oci::digest digest;
+};
+
+// Does a referrer with this artifact type travel with an operation? The rule
+// of the kind decides. A kind with no rule follows the defaults: a copy copies
+// each referrer, and a compose each referrer of a layer.
+bool travels(const std::vector<referrer_rule>& rules,
+             const std::optional<std::string>& artifact_type, referrer_op op);
+
+// Copy an image or a layer on its own from one registry to another, or to a
+// different repository of the same registry. The object is what in from: a
+// label, which the listing of from finds, or an exact object. It goes to the
+// repository of its name in to, with the tag of its label and digest.
+//
+// With no fields in relabel, the copy has the same objects and the same digest,
+// and copies each referrer that travels with a copy. With fields, the copy is
+// a new image with the same layers, and copies each referrer of a layer that
+// travels with a compose: a layer can not be changed.
+//
+// Each object that is read is checked against its digest, and the object
+// against the label that found it. A blob that the destination has is not
+// written; a blob of the same registry is linked with a cross-repository
+// mount; else it is downloaded and uploaded. The tag is written last, and an
+// existing tag that points at a different object is an error.
+//
+// The copy does not refresh a listing: the caller does, if it must. It calls
+// prepare before it writes, and added after: an error of added is a warning,
+// because the tags are the truth.
+util::expected<copied, std::string>
+copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
+     const endpoint& to, const label_fields& relabel,
+     const std::vector<referrer_rule>& rules, const transfer& t = {});
 
 } // namespace uenv::registry

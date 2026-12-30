@@ -32,6 +32,25 @@ struct label_config {
 // release (a squashfs file that a user starts directly)
 std::string format_as(const label_config& c);
 
+// Fields that replace the fields of a label_config, for a copy that changes an
+// image. Each field that is set replaces the field of the label, and each key
+// of meta replaces the value of the key, or adds the key. A key can not be
+// removed.
+struct label_fields {
+    std::optional<uenv::name> name;
+    std::optional<uenv::name> version;
+    std::optional<uenv::name> release;
+    std::map<uenv::name, std::string> meta;
+
+    // no field is set: the label does not change
+    bool empty() const;
+
+    friend bool operator==(const label_fields&, const label_fields&) = default;
+};
+
+// the label c, with the fields f
+label_config with_fields(label_config c, const label_fields& f);
+
 // The meta keys that the '@' and the '%' of a label stand for: in
 // prgenv-gnu/25.6:v1@daint%gh200, daint is the value of the key at, and gh200
 // the value of the key percent.

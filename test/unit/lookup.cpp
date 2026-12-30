@@ -18,6 +18,7 @@
 #include <oci/types.h>
 #include <uenv/image.h>
 #include <uenv/layer.h>
+#include <uenv/listing.h>
 #include <uenv/lookup.h>
 #include <uenv/oci_format.h>
 #include <uenv/parse.h>
@@ -27,6 +28,7 @@
 #include <util/sha.h>
 #include <util/sqlite.h>
 
+#include "listing_fixtures.h"
 #include "model_fixtures.h"
 #include "store_fixtures.h"
 
@@ -348,6 +350,125 @@ TEST_CASE("lookup: find_unique_object", "[lookup]") {
         REQUIRE_FALSE(f);
         REQUIRE(f.error() == "no image matches 'py-env'");
     }
+}
+
+TEST_CASE("lookup: label_fields_of", "[lookup]") {
+    const label_keys keys{.at = n("cluster")};
+    auto fields = [&](const char* text) {
+        auto l = uenv::parse_uenv_label(text);
+        REQUIRE(l);
+        return uenv::label_fields_of(*l, keys);
+    };
+    REQUIRE(fields("")->empty());
+    REQUIRE(*fields("a/1:v2@daint%gh200") ==
+            uenv::label_fields{
+                .name = n("a"),
+                .version = n("1"),
+                .release = n("v2"),
+                .meta = {{n("cluster"), "daint"}, {n("uarch"), "gh200"}}});
+    REQUIRE(*fields(":v2") == uenv::label_fields{.release = n("v2")});
+    auto star = fields("@*");
+    REQUIRE_FALSE(star);
+    REQUIRE_THAT(star.error(), Catch::Matchers::ContainsSubstring("'*'"));
+}
+
+TEST_CASE("lookup: matches", "[lookup]") {
+    const label_keys keys{};
+    auto q = [&](const char* text) {
+        auto r = uenv::parse_label_query(text, keys, std::nullopt);
+        REQUIRE(r);
+        return *r;
+    };
+    const uenv::label_config label{.name = n("app"),
+                                   .version = n("2.0"),
+                                   .release = n("v1"),
+                                   .meta = {{n("system"), "daint"}}};
+    const auto d = digest('a');
+    REQUIRE(uenv::matches(q("app/2.0:v1@daint"), false, label, d));
+    REQUIRE(uenv::matches(q("app"), false, label, d));
+    // a key that the label does not have matches each value
+    REQUIRE(uenv::matches(q("app%gh200"), false, label, d));
+    REQUIRE_FALSE(uenv::matches(q("app@santis"), false, label, d));
+    REQUIRE_FALSE(uenv::matches(q("app/2.0:v2"), false, label, d));
+    REQUIRE_FALSE(uenv::matches(q("other"), false, label, d));
+    // the kind
+    REQUIRE_FALSE(uenv::matches(q("+app"), false, label, d));
+    REQUIRE(uenv::matches(q("+app"), true, label, d));
+    // an id matches the digest, with the meta of the label
+    const auto id = uenv::oci_format::id_of(d).string();
+    REQUIRE(uenv::matches(q(id.c_str()), false, label, d));
+    REQUIRE(uenv::matches(q(d.string().c_str()), false, label, d));
+    REQUIRE_FALSE(uenv::matches(q(id.c_str()), false, label, digest('b')));
+    REQUIRE_FALSE(uenv::matches(q((id + "@santis").c_str()), false, label, d));
+}
+
+TEST_CASE("lookup: find_unique_record", "[lookup]") {
+    fixtures::mock_listing state;
+    auto record = [](char c, const char* release, bool layer) {
+        return uenv::object_record{
+            .kind = layer ? uenv::object_record::kind_t::layer
+                          : uenv::object_record::kind_t::image,
+            .digest = digest(c),
+            .label = {.name = n("app"),
+                      .version = n("2.0"),
+                      .release = n(release),
+                      .meta = {{n("system"), "daint"}}}};
+    };
+    state.state->records = {record('a', "v1", false), record('b', "v2", false),
+                            record('c', "v1", true)};
+    uenv::listing l{state};
+    auto q = [](const char* text) {
+        auto r = uenv::parse_label_query(text, {}, std::nullopt);
+        REQUIRE(r);
+        return *r;
+    };
+    // the kind of the query: an image, or a layer
+    auto one = uenv::find_unique_record(l, q("app/2.0:v1"));
+    REQUIRE(one);
+    REQUIRE(one->digest == digest('a'));
+    auto layer = uenv::find_unique_record(l, q("+app/2.0:v1"));
+    REQUIRE(layer);
+    REQUIRE(layer->digest == digest('c'));
+    // by id
+    const auto id = uenv::oci_format::id_of(digest('b')).string();
+    auto by_id = uenv::find_unique_record(l, q(id.c_str()));
+    REQUIRE(by_id);
+    REQUIRE(by_id->digest == digest('b'));
+
+    auto none = uenv::find_unique_record(l, q("app/3.0"));
+    REQUIRE_FALSE(none);
+    REQUIRE(none.error() == "no image matches 'app/3.0'");
+    auto two = uenv::find_unique_record(l, q("app"));
+    REQUIRE_FALSE(two);
+    REQUIRE_THAT(two.error(),
+                 Catch::Matchers::StartsWith(
+                     "'app' matches more than one image: give the id"));
+    REQUIRE_THAT(two.error(),
+                 Catch::Matchers::ContainsSubstring(
+                     uenv::oci_format::id_of(digest('a')).string()));
+
+    struct failing {
+        uenv::listing_result<std::vector<uenv::object_record>>
+        find(const uenv::record_query&) {
+            return util::unexpected{std::string{"the registry is down"}};
+        }
+        uenv::listing_result<void> refresh() {
+            return {};
+        }
+        uenv::listing_result<void> prepare(const uenv::name&) {
+            return {};
+        }
+        uenv::listing_result<void> added(const uenv::object_record&) {
+            return {};
+        }
+        uenv::listing_result<void> deleted(const uenv::object_record&) {
+            return {};
+        }
+    };
+    uenv::listing down{failing{}};
+    auto err = uenv::find_unique_record(down, q("app"));
+    REQUIRE_FALSE(err);
+    REQUIRE(err.error() == "the registry is down");
 }
 
 TEST_CASE("lookup: open_stores", "[lookup]") {

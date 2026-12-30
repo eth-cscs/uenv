@@ -275,3 +275,114 @@ TEST_CASE("registry: the repository of an image", "[address]") {
     REQUIRE(!upper);
     REQUIRE(upper.error().find("ghcr.io/Lab") != std::string::npos);
 }
+
+TEST_CASE("registry: the destination of a copy", "[address]") {
+    // the CSCS site uses the label keys system and uarch
+    const auto cfg = example_config(R"(
+[label]
+at = 'cluster'
+)");
+    auto dest = [&](std::string_view text) {
+        auto d = uenv::registry::parse_destination(text, cfg, std::nullopt);
+        REQUIRE(d);
+        return *d;
+    };
+    auto n = [](const char* text) { return *uenv::name::parse(text); };
+
+    // only a registry: no change
+    {
+        auto d = dest("deploy::");
+        REQUIRE(d.where.name == "deploy");
+        REQUIRE(prefix_of(d.where) == "uenv/deploy");
+        REQUIRE(d.relabel.empty());
+    }
+    // the examples of uenv 10: a new release, and a new system
+    {
+        auto d = dest("deploy:::v1");
+        REQUIRE(d.relabel == uenv::label_fields{.release = n("v1")});
+    }
+    {
+        auto d = dest("deploy:::v1@santis");
+        REQUIRE(d.relabel ==
+                uenv::label_fields{.release = n("v1"),
+                                   .meta = {{n("cluster"), "santis"}}});
+    }
+    // each field of a label, and a namespace that replaces the namespace
+    {
+        auto d = dest("build/test::bar/24.1:v3@eiger%zen2");
+        REQUIRE(prefix_of(d.where) == "uenv/test");
+        REQUIRE(d.relabel ==
+                uenv::label_fields{
+                    .name = n("bar"),
+                    .version = n("24.1"),
+                    .release = n("v3"),
+                    .meta = {{n("cluster"), "eiger"}, {n("uarch"), "zen2"}}});
+    }
+    // a label with no registry: the default registry, and no default system
+    {
+        auto d = dest("bar");
+        REQUIRE(d.where.name == "deploy");
+        REQUIRE(d.relabel == uenv::label_fields{.name = n("bar")});
+        REQUIRE(dest("").relabel.empty());
+    }
+    // a registry selector
+    {
+        auto d =
+            uenv::registry::parse_destination(":v2", cfg, selector("build"));
+        REQUIRE(d);
+        REQUIRE(d->where.name == "build");
+        REQUIRE(d->relabel == uenv::label_fields{.release = n("v2")});
+    }
+
+    for (auto [text, error] :
+         std::initializer_list<std::pair<std::string_view, std::string_view>>{
+             {"ghcr.io/lab/foo:v1", "not a full reference"},
+             {"nope::", "there is no registry 'nope'"},
+             {"deploy:::v1@*", "the system '*'"},
+             {"deploy::+foo", "invalid destination 'deploy::+foo'"},
+             {"deploy::a b", "invalid destination"},
+         }) {
+        CAPTURE(text);
+        auto d = uenv::registry::parse_destination(text, cfg, std::nullopt);
+        REQUIRE(!d);
+        REQUIRE_THAT(d.error(),
+                     Catch::Matchers::ContainsSubstring(std::string{error}));
+    }
+}
+
+TEST_CASE("registry: the referrers that travel", "[address]") {
+    using uenv::referrer_op;
+    using uenv::registry::travels;
+    const std::vector<uenv::referrer_rule> rules{
+        {.name = "uenv/sbom",
+         .artifact_type = "application/spdx+json",
+         .subjects = {uenv::referrer_subject::layer},
+         .travel = {referrer_op::copy, referrer_op::compose}},
+        {.name = "uenv/signature",
+         .artifact_type = "application/vnd.dev.sigstore.bundle.v0.3+json",
+         .subjects = {uenv::referrer_subject::image},
+         .travel = {referrer_op::copy}},
+        {.name = "uenv/status",
+         .artifact_type = "application/vnd.uenv.status.v1+json",
+         .subjects = {uenv::referrer_subject::image},
+         .travel = {}},
+    };
+    const std::optional<std::string> sbom = "application/spdx+json";
+    const std::optional<std::string> sig =
+        "application/vnd.dev.sigstore.bundle.v0.3+json";
+    const std::optional<std::string> status =
+        "application/vnd.uenv.status.v1+json";
+    REQUIRE(travels(rules, sbom, referrer_op::copy));
+    REQUIRE(travels(rules, sbom, referrer_op::compose));
+    REQUIRE(travels(rules, sig, referrer_op::copy));
+    REQUIRE(!travels(rules, sig, referrer_op::compose));
+    REQUIRE(!travels(rules, status, referrer_op::copy));
+    REQUIRE(!travels(rules, status, referrer_op::compose));
+    // a kind with no rule, or no artifact type, follows the defaults
+    for (const auto& type : {std::optional<std::string>{"text/plain"},
+                             std::optional<std::string>{}}) {
+        REQUIRE(travels(rules, type, referrer_op::copy));
+        REQUIRE(travels(rules, type, referrer_op::compose));
+        REQUIRE(travels({}, type, referrer_op::copy));
+    }
+}

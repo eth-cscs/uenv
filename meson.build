@@ -173,6 +173,7 @@ lib_uenv_src = [
         'src/uenv/v1_meta.cpp',
         'src/uenv/view.cpp',
         'src/util/archive.cpp',
+        'src/util/backoff.cpp',
         'src/util/cgroup.cpp',
         'src/util/color.cpp',
         'src/util/curl.cpp',

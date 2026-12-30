@@ -99,6 +99,13 @@ make_composed_image(std::optional<oci::digest> digest, label_config label,
                                    std::move(views), std::move(default_view));
 }
 
+util::expected<composed_image, std::string> relabel(const composed_image& img,
+                                                    const label_fields& f) {
+    return make_composed_image(std::nullopt, with_fields(img.label(), f),
+                               img.description(), img.layers(), img.views(),
+                               img.default_view());
+}
+
 util::expected<composed_image, std::string> raise_layer(const layer& l) {
     return composed_image::checked(
         std::nullopt, l.label, l.description,

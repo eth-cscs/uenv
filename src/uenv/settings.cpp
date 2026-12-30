@@ -6,6 +6,7 @@
 #include <fstream>
 #include <limits>
 #include <optional>
+#include <set>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -13,6 +14,7 @@
 #include <spdlog/spdlog.h>
 #include <toml++/toml.hpp>
 
+#include <oci/parse.h>
 #include <oci/repository.h>
 #include <oci/types.h>
 #include <site/site.h>
@@ -104,6 +106,9 @@ config_base merge(const config_base& lhs, const config_base& rhs) {
     if (lhs.label_percent) {
         result.label_percent = lhs.label_percent;
     }
+    if (!lhs.referrers.empty()) {
+        result.referrers = lhs.referrers;
+    }
     result.warnings.insert(result.warnings.end(), lhs.warnings.begin(),
                            lhs.warnings.end());
     return result;
@@ -187,6 +192,7 @@ configuration generate_configuration(const config_base& base) {
     if (base.label_percent) {
         config.label.percent = *base.label_percent;
     }
+    config.referrers = base.referrers;
 
     return config;
 }
@@ -290,6 +296,14 @@ load_user_config(const envvars::state& calling_env, user_config_mode mode) {
     }
 
     spdlog::info("load_user_config:: loaded {}", config_path);
+
+    if (!result->referrers.empty()) {
+        result->warnings.push_back(fmt::format(
+            "[[referrers]] in {} is ignored: the rules of referrers are set by "
+            "the site, in /etc/uenv/config.toml",
+            config_file.string()));
+        result->referrers.clear();
+    }
 
     return *result;
 }
@@ -691,6 +705,153 @@ parse_registries(const toml::node& input) {
     return out;
 }
 
+// [[referrers]]: a list of tables, each the rule of one kind of referrer.
+util::expected<std::vector<referrer_rule>, config_error>
+parse_referrers(const toml::node& input) {
+    const auto arr = input.as_array();
+    if (!arr) {
+        return make_config_error("referrers must be an array of tables",
+                                 input.source().begin.line);
+    }
+    // a list of strings, each one of the choices
+    auto parse_set = [](std::string_view key, const toml::node& v,
+                        const auto& choices)
+        -> util::expected<std::set<std::decay_t<decltype(choices[0].second)>>,
+                          config_error> {
+        const auto line = v.source().begin.line;
+        const auto values = v.as_array();
+        if (!values) {
+            return make_config_error(
+                fmt::format("referrers.{} must be an array of strings", key),
+                line);
+        }
+        std::set<std::decay_t<decltype(choices[0].second)>> out;
+        for (const auto& e : *values) {
+            auto text = e.value<std::string>();
+            if (!text) {
+                return make_config_error(
+                    fmt::format("referrers.{} must be an array of strings",
+                                key),
+                    line);
+            }
+            auto it = std::ranges::find_if(
+                choices, [&](const auto& c) { return c.first == *text; });
+            if (it == std::end(choices)) {
+                std::vector<std::string_view> names;
+                for (const auto& c : choices) {
+                    names.push_back(c.first);
+                }
+                return make_config_error(
+                    fmt::format("referrers.{}: '{}' is not one of {}", key,
+                                *text, fmt::join(names, ", ")),
+                    line);
+            }
+            out.insert(it->second);
+        }
+        return out;
+    };
+    static constexpr std::pair<std::string_view, referrer_subject> subjects[] =
+        {{"image", referrer_subject::image},
+         {"layer", referrer_subject::layer}};
+    static constexpr std::pair<std::string_view, referrer_op> ops[] = {
+        {"copy", referrer_op::copy}, {"compose", referrer_op::compose}};
+
+    std::vector<referrer_rule> out;
+    for (const auto& node : *arr) {
+        const auto line = node.source().begin.line;
+        const auto tbl = node.as_table();
+        if (!tbl) {
+            return make_config_error("each entry of referrers must be a table",
+                                     line);
+        }
+        referrer_rule rule;
+        std::set<std::string> seen;
+        for (const auto& [k, v] : *tbl) {
+            const auto key = k.str();
+            const auto vline = v.source().begin.line;
+            seen.insert(std::string{key});
+            if (key == "name" || key == "artifact_type") {
+                auto text = v.value<std::string>();
+                if (!text) {
+                    return make_config_error(
+                        fmt::format("referrers.{} must be a string", key),
+                        vline);
+                }
+                if (key == "name") {
+                    if (auto r = parse_referrer_name(*text); !r) {
+                        return make_config_error(
+                            fmt::format("referrers.name '{}' is not valid: {}",
+                                        *text, r.error().detail),
+                            vline);
+                    }
+                    rule.name = std::move(*text);
+                } else {
+                    if (auto r = oci::parse_media_type(*text); !r) {
+                        return make_config_error(
+                            fmt::format("referrers.artifact_type '{}' is not a "
+                                        "valid media type: {}",
+                                        *text, r.error().detail),
+                            vline);
+                    }
+                    rule.artifact_type = std::move(*text);
+                }
+            } else if (key == "subjects") {
+                auto r = parse_set(key, v, subjects);
+                if (!r) {
+                    return util::unexpected{std::move(r.error())};
+                }
+                rule.subjects = std::move(*r);
+            } else if (key == "travel") {
+                auto r = parse_set(key, v, ops);
+                if (!r) {
+                    return util::unexpected{std::move(r.error())};
+                }
+                rule.travel = std::move(*r);
+            } else if (key == "fan_out") {
+                auto b = v.value<bool>();
+                if (!b) {
+                    return make_config_error(
+                        "referrers.fan_out must be boolean (true/false)",
+                        vline);
+                }
+                rule.fan_out = *b;
+            } else {
+                return make_config_error(
+                    fmt::format("unexpected key 'referrers.{}'", key), vline);
+            }
+        }
+        for (const auto* key :
+             {"name", "artifact_type", "subjects", "travel", "fan_out"}) {
+            if (!seen.contains(key)) {
+                return make_config_error(
+                    fmt::format("referrers.{} is not defined", key), line);
+            }
+        }
+        if (rule.subjects.empty()) {
+            return make_config_error(
+                fmt::format("referrers.subjects of '{}' is empty", rule.name),
+                line);
+        }
+        for (const auto& r : out) {
+            if (r.name == rule.name) {
+                return make_config_error(
+                    fmt::format("the referrer '{}' is defined two times",
+                                rule.name),
+                    line);
+            }
+            if (r.artifact_type == rule.artifact_type) {
+                return make_config_error(
+                    fmt::format("the referrers '{}' and '{}' have the same "
+                                "artifact_type '{}'",
+                                r.name, rule.name, rule.artifact_type),
+                    line);
+            }
+        }
+        out.push_back(std::move(rule));
+    }
+    return out;
+}
+
 // a key whose value is a name, for example default_registry or label.at
 util::expected<uenv::name, config_error> parse_name_key(std::string_view key,
                                                         const toml::node& v) {
@@ -753,6 +914,12 @@ parse_config_toml(const toml::table& input, const envvars::state& calling_env) {
                 return util::unexpected{std::move(v.error())};
             }
             config.registries = std::move(*v);
+        } else if (key == "referrers") {
+            auto v = parse_referrers(value);
+            if (!v) {
+                return util::unexpected{std::move(v.error())};
+            }
+            config.referrers = std::move(*v);
         } else if (key == "default_registry") {
             auto v = parse_name_key("default_registry", value);
             if (!v) {

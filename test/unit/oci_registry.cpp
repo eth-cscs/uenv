@@ -32,102 +32,20 @@
 #include <oci/push.h>
 #include <oci/reference.h>
 #include <oci/util.h>
+#include <util/backoff.h>
 #include <util/curl.h>
 #include <util/fs.h>
 #include <util/sha.h>
 #include <util/subprocess.h>
 #include <util/url.h>
 
+#include "zot_fixtures.h"
+
+using fixtures::free_port;
+using fixtures::ready;
+using fixtures::registry_base;
+
 namespace {
-
-// locate the zot binary: build-time path, env override, then PATH.
-std::string zot_binary() {
-    if (const char* e = std::getenv("UENV_TEST_ZOT")) {
-        if (::access(e, X_OK) == 0) {
-            return e;
-        }
-    }
-#ifdef UENV_TEST_ZOT_PATH
-    if (::access(UENV_TEST_ZOT_PATH, X_OK) == 0) {
-        return UENV_TEST_ZOT_PATH;
-    }
-#endif
-    // let execvp resolve "zot" on PATH; empty means "not found here".
-    return "zot";
-}
-
-int free_port() {
-    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-    socklen_t len = sizeof(addr);
-    ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
-    int port = ntohs(addr.sin_port);
-    ::close(fd);
-    return port;
-}
-
-bool ready(const std::string& base) {
-    util::curl::request req;
-    req.url = base + "/v2/";
-    auto resp = util::curl::perform(req);
-    return resp && (resp->status == 200 || resp->status == 401);
-}
-
-// a lazily-started zot registry, shared by all [registry] cases and killed when
-// the process exits.
-struct zot_instance {
-    std::optional<util::subprocess> proc;
-    std::string base; // http://127.0.0.1:PORT, empty when unavailable
-    std::filesystem::path state;
-
-    zot_instance() {
-        const auto zot = zot_binary();
-        const int port = free_port();
-        state = util::make_temp_dir().value();
-        const auto cfg = state / "config.json";
-        {
-            std::ofstream f{cfg};
-            f << fmt::format(R"({{"storage":{{"rootDirectory":"{}"}},)"
-                             R"("http":{{"address":"127.0.0.1","port":"{}"}},)"
-                             R"("log":{{"level":"error","output":"{}"}}}})",
-                             (state / "registry").string(), port,
-                             (state / "zot.log").string());
-        }
-        auto p = util::run({zot, "serve", cfg.string()});
-        if (!p) {
-            return; // no zot binary / failed to launch -> tests skip
-        }
-        const auto url = fmt::format("http://127.0.0.1:{}", port);
-        for (int i = 0; i < 3000; ++i) { // up to ~30s
-            if (p->finished()) {
-                return; // zot died on startup
-            }
-            if (ready(url)) {
-                proc = std::move(*p);
-                base = url;
-                return;
-            }
-            ::usleep(10 * 1000);
-        }
-        p->kill();
-    }
-
-    ~zot_instance() {
-        if (proc) {
-            proc->kill();
-        }
-    }
-};
-
-// the shared registry base URL, or empty when no registry could be started.
-const std::string& registry_base() {
-    static zot_instance instance;
-    return instance.base;
-}
 
 // the same base as a url. Only valid once registry_base() is known non-empty,
 // i.e. after the SKIP check.
@@ -348,67 +266,6 @@ TEST_CASE("oci registry attach + referrers + pull_meta", "[registry]") {
     REQUIRE(read_file(store / "meta" / "env.json") == R"({"views":{}})");
 }
 
-TEST_CASE("oci registry copy preserves digest", "[registry]") {
-    const auto base = registry_base();
-    if (base.empty()) {
-        SKIP("no zot binary available for the registry tests");
-    }
-
-    auto dir = util::make_temp_dir().value();
-    const auto sqfs = dir / "store.squashfs";
-    write_file(sqfs, "copy-me");
-
-    const auto src_repo = repo("test/copy-src/1.0");
-    const auto dst_repo = repo("test/copy-dst/1.0");
-
-    auto src = oci::client::create(registry_url(), src_repo);
-    REQUIRE(src.has_value());
-    auto pushed = oci::push_squashfs(
-        *src, sqfs, oci::reference::tag(oci::tag::parse("v1").value()));
-    REQUIRE(pushed.has_value());
-
-    // attach metadata to the source image: copy must carry it across.
-    const auto meta = dir / "meta";
-    std::filesystem::create_directories(meta);
-    write_file(meta / "env.json", R"({"views":{}})");
-    auto att =
-        oci::attach(*src, oci::reference::digest(*pushed), "uenv/meta", meta);
-    REQUIRE(att.has_value());
-
-    auto copied = oci::copy_image(registry_url(), src_repo, dst_repo, *pushed,
-                                  "v1", std::nullopt);
-    REQUIRE(copied.has_value());
-
-    // the destination manifest is byte-identical, so its digest is preserved.
-    auto dst = oci::client::create(registry_url(), dst_repo);
-    REQUIRE(dst.has_value());
-    auto resp =
-        dst->get_manifest(oci::reference::tag(oci::tag::parse("v1").value()));
-    REQUIRE(resp.has_value());
-    const auto local = oci::digest::sha256(util::sha256_string(resp->body));
-    REQUIRE(local == *pushed);
-
-    // the attached metadata is discoverable and pullable from the
-    // destination.
-    auto store = util::make_temp_dir().value();
-    auto got = oci::pull_meta(*dst, *pushed, store);
-    REQUIRE(got.has_value());
-    REQUIRE(*got);
-    REQUIRE(read_file(store / "meta" / "env.json") == R"({"views":{}})");
-
-    // copy must also recreate the referrers tag-schema index on the
-    // destination, so the attachment is discoverable on registries without
-    // the Referrers API.
-    const auto fallback_tag = oci::reference::tag(
-        oci::tag::parse(pushed->algorithm() + "-" + pushed->hex()).value());
-    auto tag_index = dst->get_manifest(fallback_tag);
-    REQUIRE(tag_index.has_value());
-    auto tag_refs = oci::detail::parse_referrers(tag_index->body);
-    REQUIRE(tag_refs.has_value());
-    REQUIRE(tag_refs->size() == 1);
-    REQUIRE(tag_refs->front().artifact_type == "uenv/meta");
-}
-
 TEST_CASE("oci registry push_squashfs with a precomputed digest",
           "[registry]") {
     const auto base = registry_base();
@@ -539,6 +396,39 @@ TEST_CASE("oci registry deleting a tag leaves its siblings", "[registry]") {
     auto gone = c->get_manifest(v1);
     REQUIRE(!gone.has_value());
     REQUIRE(gone.error().http_status == 404);
+}
+
+TEST_CASE("oci registry put_tag writes a tag that the list shows",
+          "[registry]") {
+    const auto base = registry_base();
+    if (base.empty()) {
+        SKIP("no zot binary available for the registry tests");
+    }
+
+    auto dir = util::make_temp_dir().value();
+    const auto sqfs = dir / "store.squashfs";
+    write_file(sqfs, "squashfs-bytes-put-tag");
+
+    auto c = oci::client::create(registry_url(), repo("test/puttag/1.0"));
+    REQUIRE(c.has_value());
+
+    const auto v1 = oci::tag::parse("v1").value();
+    const auto v2 = oci::tag::parse("v2").value();
+    auto pushed = oci::push_squashfs(*c, sqfs, oci::reference::tag(v1));
+    REQUIRE(pushed.has_value());
+    const auto body = c->get_manifest(oci::reference::tag(v1)).value().body;
+
+    // a policy that fails the test if put_tag waits: zot lists a tag at once
+    util::backoff no_wait{{}, [](auto) { FAIL("put_tag waited"); }};
+    auto r = c->put_tag(v2, body, oci::media_type_manifest, no_wait);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == oci::tag_state::listed);
+    REQUIRE(c->get_manifest(oci::reference::tag(v2)).value().digest == *pushed);
+
+    // the same bytes again: the tag does not change
+    r = c->put_tag(v2, body);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == oci::tag_state::listed);
 }
 
 // The case a stale listing produces: the repository is there, the tag is not.

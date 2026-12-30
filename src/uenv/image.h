@@ -41,6 +41,13 @@ util::expected<composed_image, std::string> raise_layer(const layer& l);
 util::expected<composed_image, std::string>
 promote(const layer& l, const std::map<uenv::name, std::string>& meta);
 
+// The image img, with the fields f in its label: a copy that changes an image.
+// The layers, the description and the views do not change. It has no digest:
+// it is a new image, whose identity is the digest of the index that uenv
+// writes.
+util::expected<composed_image, std::string> relabel(const composed_image& img,
+                                                    const label_fields& f);
+
 // An image that uenv can store, push and compose. Only the functions above
 // make one. Each sorts the layers and applies the checks of layer_rules.h
 // (checked_layers and check_views). Each break is an error: no option relaxes a

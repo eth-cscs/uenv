@@ -11,6 +11,7 @@
 
 #include <oci/digest.h>
 #include <uenv/label_config.h>
+#include <uenv/listing.h>
 #include <uenv/name.h>
 #include <uenv/record_db.h>
 #include <uenv/repo_config.h>
@@ -31,6 +32,8 @@ struct label_query {
     // this query has the id, and the meta of query. The objects that match
     // either query are found.
     std::optional<record_query> by_id;
+    // the label as the user gave it, for messages: parse_label_query sets it
+    std::string text;
 };
 
 // The query of a label.
@@ -53,6 +56,27 @@ query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
 util::expected<label_query, std::string>
 parse_label_query(std::string_view text, const label_keys& keys,
                   const std::optional<std::string>& default_system);
+
+// The fields of a label that a copy changes: the fields that the label gives,
+// with the system as the value of the key at, and the uarch as the value of
+// the key percent. There is no default system, and the system '*' is an
+// error.
+util::expected<label_fields, std::string>
+label_fields_of(const uenv_label& label, const label_keys& keys);
+
+// Does the object with the label and the digest d match q? It matches if it
+// is of the kind of q (a layer, if q.layer), and its label matches q.query, or
+// q.by_id is set and d has the id of q.by_id. A field of a query that is set
+// must be equal, and a key of meta that the label does not have matches each
+// value.
+bool matches(const label_query& q, bool layer, const label_config& label,
+             const oci::digest& d);
+
+// Find the one image, or the one layer, that matches q in a listing. No match,
+// or more than one, is an error, which names q.text. The error of more than one
+// match lists each of them with its id.
+util::expected<object_record, std::string>
+find_unique_record(listing& l, const label_query& q);
 
 // A repository of the configuration, open to read.
 struct opened_store {

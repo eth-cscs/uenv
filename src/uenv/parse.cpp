@@ -191,6 +191,22 @@ util::expected<std::string, parse_error> parse_name(std::string_view in) {
     return result;
 }
 
+util::expected<std::string, parse_error>
+parse_referrer_name(std::string_view in) {
+    auto L = lex::lexer(in);
+    std::string part;
+    PARSE(L, name, part);
+    while (L.current_kind() == lex::tok::slash) {
+        L.next();
+        PARSE(L, name, part);
+    }
+    if (const auto t = L.peek(); t != lex::tok::end) {
+        return util::unexpected(parse_error{
+            L.string(), fmt::format("unexpected symbol '{}'", t.spelling), t});
+    }
+    return std::string{in};
+}
+
 util::expected<view_description, parse_error>
 parse_view_description(lex::lexer& L) {
     // there are two valid inputs to parse
