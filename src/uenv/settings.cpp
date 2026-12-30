@@ -23,6 +23,7 @@
 #include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/settings.h>
+#include <uenv/store.h>
 #include <util/color.h>
 #include <util/envvars.h>
 #include <util/expected.h>
@@ -136,8 +137,6 @@ config_base default_config(const envvars::state& env) {
 }
 
 configuration generate_configuration(const config_base& base) {
-    using enum v1::repo_state;
-
     configuration config;
 
     // the first step is to record whether the highest priority input repository
@@ -149,18 +148,18 @@ configuration generate_configuration(const config_base& base) {
     // the default repository, before they can start using it confusing and
     // inconvenient.
     if (base.repos.size() &&
-        uenv::v1::validate_repository(base.repos[0].path) == no_exist) {
+        inspect_repo(base.repos[0].path) == repo_layout::none) {
         config.default_repo = base.repos[0];
     }
 
     // filter the list of repos to remove repos that do not exist or are in an
-    // invalid state.
+    // invalid state. A repository of uenv v1 is kept: open_stores and repo
+    // update handle it.
     config.repos = base.repos;
     config.repos.filter([](const auto& r) {
-        const auto status = uenv::v1::validate_repository(r.path);
-        switch (status) {
-        case readwrite:
-        case readonly:
+        switch (inspect_repo(r.path)) {
+        case repo_layout::v2:
+        case repo_layout::v1_only:
             return true;
         default:
             spdlog::warn("ignoring repository {} (invalid)", r);
