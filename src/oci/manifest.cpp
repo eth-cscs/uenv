@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
-#include <ctime>
 #include <optional>
 #include <string>
 
@@ -15,32 +14,6 @@
 
 namespace oci {
 
-std::string rfc3339(std::tm tm) {
-    char buf[32];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
-    return buf;
-}
-
-std::string rfc3339_now() {
-    std::time_t t = std::time(nullptr);
-    std::tm tm{};
-    gmtime_r(&t, &tm);
-    return rfc3339(tm);
-}
-
-manifest make_squashfs_manifest(digest layer_digest, std::size_t layer_size,
-                                std::string created) {
-    manifest m;
-    m.artifact_type = std::string{artifact_type_squashfs};
-    m.annotations[std::string{annotation_created}] = std::move(created);
-    m.layers.push_back(descriptor{
-        .media_type = std::string{media_type_layer_tar},
-        .digest = layer_digest,
-        .size = layer_size,
-        .annotations = {{std::string{annotation_title}, "store.squashfs"}}});
-    return m;
-}
-
 descriptor empty_config_descriptor() {
     return descriptor{
         .media_type = std::string{media_type_empty},
@@ -48,38 +21,6 @@ descriptor empty_config_descriptor() {
         .size = empty_config_body.size(),
         .artifact_type = std::nullopt,
         .data = std::string{empty_config_data}};
-}
-
-namespace {
-
-// the value of the annotation key of d, if d has it
-std::optional<std::string> annotation(const descriptor& d,
-                                      std::string_view key) {
-    if (auto it = d.annotations.find(std::string{key});
-        it != d.annotations.end()) {
-        return it->second;
-    }
-    return std::nullopt;
-}
-
-} // namespace
-
-const descriptor* manifest::find_layer_by_title(std::string_view title) const {
-    for (const auto& l : layers) {
-        if (annotation(l, annotation_title) == title) {
-            return &l;
-        }
-    }
-    return nullptr;
-}
-
-const descriptor* manifest::find_unpack_layer() const {
-    for (const auto& l : layers) {
-        if (annotation(l, annotation_unpack) == "true") {
-            return &l;
-        }
-    }
-    return nullptr;
 }
 
 //
@@ -161,10 +102,6 @@ nlohmann::ordered_json to_json(const image_index& i) {
 
 std::string serialize_manifest(const manifest& m) {
     return to_json(m).dump();
-}
-
-std::string serialize_index(const std::vector<descriptor>& manifests) {
-    return to_json(image_index{.manifests = manifests}).dump();
 }
 
 //

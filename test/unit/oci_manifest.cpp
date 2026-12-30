@@ -65,13 +65,13 @@ TEST_CASE("empty config constants agree", "[oci][manifest]") {
 TEST_CASE("serialize squashfs image manifest is oras-identical",
           "[oci][manifest]") {
     manifest m;
-    m.artifact_type = std::string{artifact_type_squashfs};
-    m.annotations[std::string{annotation_created}] = "2024-08-23T16:00:40Z";
+    m.artifact_type = "application/x-squashfs";
+    m.annotations["org.opencontainers.image.created"] = "2024-08-23T16:00:40Z";
     m.layers.push_back(descriptor{
-        .media_type = std::string{media_type_layer_tar},
+        .media_type = "application/vnd.oci.image.layer.v1.tar",
         .digest = sha_digest(image_layer_hex),
         .size = 4046512128,
-        .annotations = {{std::string{annotation_title}, "store.squashfs"}}});
+        .annotations = {{"org.opencontainers.image.title", "store.squashfs"}}});
 
     const std::string expected =
         R"({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/x-squashfs","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2,"data":"e30="},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"sha256:b563b338a3797eb908b1f60a3b710b7021599aaac61d02f11b273bd2ff0986d4","size":4046512128,"annotations":{"org.opencontainers.image.title":"store.squashfs"}}],"annotations":{"org.opencontainers.image.created":"2024-08-23T16:00:40Z"}})";
@@ -86,19 +86,19 @@ TEST_CASE("serialize squashfs image manifest is oras-identical",
 TEST_CASE("serialize meta referrer manifest is oras-identical",
           "[oci][manifest]") {
     manifest m;
-    m.artifact_type = std::string{artifact_type_meta};
-    m.annotations[std::string{annotation_created}] = "2024-08-23T16:01:09Z";
+    m.artifact_type = "uenv/meta";
+    m.annotations["org.opencontainers.image.created"] = "2024-08-23T16:01:09Z";
     m.layers.push_back(descriptor{
-        .media_type = std::string{media_type_layer_targz},
+        .media_type = "application/vnd.oci.image.layer.v1.tar+gzip",
         .digest = sha_digest(
             "3e2e44102d0c54bc2b72295b470b994f128a89b1436d567d850dbf131fcc02db"),
         .size = 2366,
-        .annotations = {{std::string{annotation_content_digest},
+        .annotations = {{"io.deis.oras.content.digest",
                          "sha256:"
                          "b751bb420ec887b245ea91483849775a8904975aab23b999473b9"
                          "ea07df9571f"},
-                        {std::string{annotation_unpack}, "true"},
-                        {std::string{annotation_title}, "meta"}}});
+                        {"io.deis.oras.content.unpack", "true"},
+                        {"org.opencontainers.image.title", "meta"}}});
     m.subject = descriptor{.media_type = std::string{media_type_manifest},
                            .digest = sha_digest(image_manifest_hex),
                            .size = 588};
@@ -113,91 +113,29 @@ TEST_CASE("serialize meta referrer manifest is oras-identical",
             "f7f04f3b2cf562336c73542f0c53503c3b853ac459f081878843f878955cf267");
 }
 
-// make_squashfs_manifest is the single place both `uenv image add` (minting a
-// manifest for a newly-added local squashfs) and oci::push_squashfs (minting
-// one for a fresh push) build a squashfs manifest, so it must reproduce
-// exactly the same bytes as the hand-built manifest above.
-TEST_CASE("make_squashfs_manifest matches a hand-built manifest",
-          "[oci][manifest]") {
-    auto m = make_squashfs_manifest(sha_digest(image_layer_hex), 4046512128,
-                                    "2024-08-23T16:00:40Z");
-
-    const std::string expected =
-        R"({"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/x-squashfs","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","size":2,"data":"e30="},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"sha256:b563b338a3797eb908b1f60a3b710b7021599aaac61d02f11b273bd2ff0986d4","size":4046512128,"annotations":{"org.opencontainers.image.title":"store.squashfs"}}],"annotations":{"org.opencontainers.image.created":"2024-08-23T16:00:40Z"}})";
-
-    REQUIRE(serialize_manifest(m) == expected);
-}
-
-TEST_CASE("rfc3339 formats a std::tm as a UTC RFC3339 timestamp",
-          "[oci][manifest]") {
-    std::tm tm{};
-    tm.tm_year = 2024 - 1900;
-    tm.tm_mon = 8 - 1;
-    tm.tm_mday = 23;
-    tm.tm_hour = 16;
-    tm.tm_min = 0;
-    tm.tm_sec = 40;
-    REQUIRE(rfc3339(tm) == "2024-08-23T16:00:40Z");
-}
-
-TEST_CASE("rfc3339_now looks like an RFC3339 UTC timestamp",
-          "[oci][manifest]") {
-    auto s = rfc3339_now();
-    // "YYYY-MM-DDTHH:MM:SSZ"
-    REQUIRE(s.size() == 20);
-    REQUIRE(s[4] == '-');
-    REQUIRE(s[7] == '-');
-    REQUIRE(s[10] == 'T');
-    REQUIRE(s[13] == ':');
-    REQUIRE(s[16] == ':');
-    REQUIRE(s[19] == 'Z');
-}
-
 // parse_manifest is the read counterpart: parsing a serialized manifest must
 // recover the same structure (round-trip).
 TEST_CASE("parse_manifest round-trips serialize_manifest", "[oci][manifest]") {
     manifest m;
-    m.artifact_type = std::string{artifact_type_squashfs};
-    m.annotations[std::string{annotation_created}] = "2024-08-23T16:00:40Z";
+    m.artifact_type = "application/x-squashfs";
+    m.annotations["org.opencontainers.image.created"] = "2024-08-23T16:00:40Z";
     m.layers.push_back(descriptor{
-        .media_type = std::string{media_type_layer_tar},
+        .media_type = "application/vnd.oci.image.layer.v1.tar",
         .digest = sha_digest(image_layer_hex),
         .size = 4046512128,
-        .annotations = {{std::string{annotation_title}, "store.squashfs"}}});
+        .annotations = {{"org.opencontainers.image.title", "store.squashfs"}}});
 
     auto parsed = parse_manifest(serialize_manifest(m));
     REQUIRE(parsed.has_value());
-    REQUIRE(parsed->artifact_type == artifact_type_squashfs);
+    REQUIRE(parsed->artifact_type == "application/x-squashfs");
     REQUIRE(parsed->config.digest == empty_config_descriptor().digest);
     REQUIRE(parsed->config.data == "e30=");
     REQUIRE(parsed->layers.size() == 1);
 
-    const auto* layer = parsed->find_layer_by_title("store.squashfs");
-    REQUIRE(layer != nullptr);
-    REQUIRE(layer->digest == sha_digest(image_layer_hex));
-    REQUIRE(layer->size == 4046512128);
+    REQUIRE(parsed->layers == m.layers);
     REQUIRE_FALSE(parsed->subject.has_value());
-    REQUIRE(parsed->annotations.at(std::string{annotation_created}) ==
+    REQUIRE(parsed->annotations.at("org.opencontainers.image.created") ==
             "2024-08-23T16:00:40Z");
-}
-
-TEST_CASE("parse_manifest finds the unpack layer", "[oci][manifest]") {
-    manifest m;
-    m.artifact_type = std::string{artifact_type_meta};
-    m.layers.push_back(
-        descriptor{.media_type = std::string{media_type_layer_targz},
-                   .digest = sha_digest(std::string(64, 'a')),
-                   .size = 10,
-                   .annotations = {{std::string{annotation_unpack}, "true"},
-                                   {std::string{annotation_title}, "meta"}}});
-
-    auto parsed = parse_manifest(serialize_manifest(m));
-    REQUIRE(parsed.has_value());
-    const auto* layer = parsed->find_unpack_layer();
-    REQUIRE(layer != nullptr);
-    REQUIRE(layer->digest == sha_digest(std::string(64, 'a')));
-    REQUIRE(parsed->find_layer_by_title("meta") == layer);
-    REQUIRE(parsed->find_layer_by_title("other") == nullptr);
 }
 
 TEST_CASE("parse_manifest rejects malformed", "[oci][manifest]") {
@@ -316,17 +254,6 @@ TEST_CASE("the layers of a manifest are descriptors", "[oci][manifest]") {
     auto parsed = parse_manifest(serialize_manifest(m));
     REQUIRE(parsed.has_value());
     REQUIRE(parsed->layers == m.layers);
-}
-
-TEST_CASE("serialize image index", "[oci][manifest]") {
-    descriptor d{.media_type = std::string{media_type_manifest},
-                 .digest = sha_digest(image_manifest_hex),
-                 .size = 42,
-                 .artifact_type = "uenv/meta"};
-
-    const std::string expected =
-        R"({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:b50ca0d101456970ea94dccb5a33adcfd2b9a566bc36c716f4b64a0522089f48","size":42,"artifactType":"uenv/meta"}]})";
-    REQUIRE(serialize_index({d}) == expected);
 }
 
 // split_registry cannot fail: its argument was parsed when the configuration

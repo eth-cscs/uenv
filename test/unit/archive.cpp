@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -67,36 +68,35 @@ std::vector<unsigned char> gunzip(const fs::path& gz) {
     return out;
 }
 
-// write a single-entry gzipped tar with an arbitrary (possibly hostile)
-// pathname, so extraction hardening can be exercised.
-void write_evil_targz(const fs::path& gz, const std::string& entry_name,
-                      int filetype, const std::string& contents) {
-    archive* a = archive_write_new();
-    archive_write_set_format_pax_restricted(a);
-    archive_write_add_filter_gzip(a);
-    REQUIRE(archive_write_open_filename(a, gz.c_str()) == ARCHIVE_OK);
-    archive_entry* e = archive_entry_new();
-    archive_entry_set_pathname(e, entry_name.c_str());
-    archive_entry_set_filetype(e, filetype);
-    archive_entry_set_perm(e, 0644);
-    if (filetype == AE_IFLNK) {
-        archive_entry_set_symlink(e, "/etc/passwd");
-    } else {
-        archive_entry_set_size(e, static_cast<la_int64_t>(contents.size()));
+// The entries of a gzipped tar: each regular file by its name, with its
+// bytes. An entry of another type, other than a directory, fails the test.
+std::map<std::string, std::string> entries_of(const fs::path& gz) {
+    archive* a = archive_read_new();
+    archive_read_support_filter_gzip(a);
+    archive_read_support_format_tar(a);
+    REQUIRE(archive_read_open_filename(a, gz.c_str(), 10240) == ARCHIVE_OK);
+    std::map<std::string, std::string> out;
+    archive_entry* e = nullptr;
+    while (archive_read_next_header(a, &e) == ARCHIVE_OK) {
+        const std::string name = archive_entry_pathname(e);
+        INFO(name);
+        if (archive_entry_filetype(e) == AE_IFDIR) {
+            continue;
+        }
+        REQUIRE(archive_entry_filetype(e) == AE_IFREG);
+        std::string bytes(static_cast<std::size_t>(archive_entry_size(e)),
+                          '\0');
+        REQUIRE(archive_read_data(a, bytes.data(), bytes.size()) ==
+                static_cast<la_ssize_t>(bytes.size()));
+        out.emplace(name, std::move(bytes));
     }
-    REQUIRE(archive_write_header(a, e) == ARCHIVE_OK);
-    if (filetype == AE_IFREG && !contents.empty()) {
-        archive_write_data(a, contents.data(), contents.size());
-    }
-    archive_entry_free(e);
-    archive_write_close(a);
-    archive_write_free(a);
+    archive_read_free(a);
+    return out;
 }
 
 } // namespace
 
-TEST_CASE("pack_directory_targz round-trips through extract_targz",
-          "[archive]") {
+TEST_CASE("pack_directory_targz packs each file", "[archive]") {
     auto dir = make_tree();
     auto work = *util::make_temp_dir();
 
@@ -104,19 +104,16 @@ TEST_CASE("pack_directory_targz round-trips through extract_targz",
     REQUIRE(packed);
     REQUIRE(fs::exists(packed->gz_path));
 
-    auto dest = *util::make_temp_dir();
-    auto ok = util::extract_targz(packed->gz_path, dest);
-    REQUIRE(ok);
-
     // the top-level entry name is the packed directory's own name ("meta").
-    auto out = dest / "meta";
-    REQUIRE(read_file(out / "env.json") == read_file(dir / "env.json"));
-    REQUIRE(read_file(out / "recipe" / "config.yaml") ==
-            read_file(dir / "recipe" / "config.yaml"));
-    REQUIRE(read_file(out / "recipe" / "extra" / "reframe.yaml") ==
-            read_file(dir / "recipe" / "extra" / "reframe.yaml"));
-    REQUIRE(read_file(out / "extra" / "notes.txt") ==
-            read_file(dir / "extra" / "notes.txt"));
+    REQUIRE(
+        entries_of(packed->gz_path) ==
+        std::map<std::string, std::string>{
+            {"meta/env.json", read_file(dir / "env.json")},
+            {"meta/recipe/config.yaml",
+             read_file(dir / "recipe" / "config.yaml")},
+            {"meta/recipe/extra/reframe.yaml",
+             read_file(dir / "recipe" / "extra" / "reframe.yaml")},
+            {"meta/extra/notes.txt", read_file(dir / "extra" / "notes.txt")}});
 }
 
 TEST_CASE("pack_directory_targz has no padding past the tar EOF marker",
@@ -166,51 +163,22 @@ TEST_CASE("pack_directory_targz is deterministic", "[archive]") {
     REQUIRE(p1->gz_sha256 == p2->gz_sha256);
 }
 
-TEST_CASE("extract_targz rejects path traversal and unsupported entries",
-          "[archive]") {
-    auto dest = *util::make_temp_dir();
-
-    SECTION("relative escape") {
-        auto gz = *util::make_temp_dir() / "evil.tar.gz";
-        write_evil_targz(gz, "../escape.txt", AE_IFREG, "pwned");
-        auto ok = util::extract_targz(gz, dest);
-        REQUIRE(!ok);
-        REQUIRE(!fs::exists(dest.parent_path() / "escape.txt"));
-    }
-
-    SECTION("absolute path") {
-        auto gz = *util::make_temp_dir() / "evil.tar.gz";
-        write_evil_targz(gz, "/tmp/uenv-archive-escape.txt", AE_IFREG, "pwned");
-        auto ok = util::extract_targz(gz, dest);
-        REQUIRE(!ok);
-        REQUIRE(!fs::exists("/tmp/uenv-archive-escape.txt"));
-    }
-
-    SECTION("symlink entry") {
-        auto gz = *util::make_temp_dir() / "evil.tar.gz";
-        write_evil_targz(gz, "link", AE_IFLNK, "");
-        auto ok = util::extract_targz(gz, dest);
-        REQUIRE(!ok);
-        REQUIRE(!fs::exists(dest / "link"));
-    }
-}
-
 TEST_CASE("pack_directory_targz strip_root packs the contents", "[archive]") {
     auto dir = make_tree();
     auto packed = util::pack_directory_targz(dir, *util::make_temp_dir(),
                                              {.strip_root = true});
     REQUIRE(packed);
 
-    auto dest = *util::make_temp_dir();
-    REQUIRE(util::extract_targz(packed->gz_path, dest));
-
-    // no "meta/" level: the entries land directly in dest.
-    REQUIRE_FALSE(fs::exists(dest / "meta"));
-    REQUIRE(read_file(dest / "env.json") == read_file(dir / "env.json"));
-    REQUIRE(read_file(dest / "recipe" / "extra" / "reframe.yaml") ==
+    // no "meta/" level: the names are relative to the directory
+    const auto entries = entries_of(packed->gz_path);
+    REQUIRE(entries.at("env.json") == read_file(dir / "env.json"));
+    REQUIRE(entries.at("recipe/extra/reframe.yaml") ==
             read_file(dir / "recipe" / "extra" / "reframe.yaml"));
-    REQUIRE(read_file(dest / "extra" / "notes.txt") ==
+    REQUIRE(entries.at("extra/notes.txt") ==
             read_file(dir / "extra" / "notes.txt"));
+    for (const auto& [name, _] : entries) {
+        REQUIRE_FALSE(name.starts_with("meta"));
+    }
 }
 
 TEST_CASE("pack_directory_targz and symlinks", "[archive]") {
@@ -222,8 +190,7 @@ TEST_CASE("pack_directory_targz and symlinks", "[archive]") {
     fs::create_directory_symlink(dir.parent_path() / "outside-dir",
                                  dir / "linked-dir");
 
-    // the default rejects a symlink, so a packed archive always round-trips
-    // through extract_targz (which refuses symlink entries).
+    // the default rejects a symlink
     SECTION("rejected by default") {
         auto packed = util::pack_directory_targz(dir, *util::make_temp_dir());
         REQUIRE_FALSE(packed);
@@ -238,12 +205,9 @@ TEST_CASE("pack_directory_targz and symlinks", "[archive]") {
                                                  {.dereference = true});
         REQUIRE(packed);
 
-        auto dest = *util::make_temp_dir();
-        REQUIRE(util::extract_targz(packed->gz_path, dest));
-        auto out = dest / "meta";
-        REQUIRE_FALSE(fs::is_symlink(out / "link.txt"));
-        REQUIRE(read_file(out / "link.txt") == "target contents");
-        REQUIRE_FALSE(fs::is_symlink(out / "linked-dir"));
-        REQUIRE(read_file(out / "linked-dir" / "deep.txt") == "deep");
+        // entries_of fails on an entry that is not a file or a directory
+        const auto entries = entries_of(packed->gz_path);
+        REQUIRE(entries.at("meta/link.txt") == "target contents");
+        REQUIRE(entries.at("meta/linked-dir/deep.txt") == "deep");
     }
 }

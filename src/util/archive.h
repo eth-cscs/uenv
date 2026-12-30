@@ -29,8 +29,7 @@ struct pack_options {
     //        (equivalent to `tar -C dir -cf - .`).
     bool strip_root = false;
 
-    // false: a symlink is an error, so a produced archive always round-trips
-    //        through extract_targz.
+    // false: a symlink is an error.
     // true:  symlinks are followed and the target is archived in their place
     //        (equivalent to `tar --dereference`). A symlink cycle is an error.
     bool dereference = false;
@@ -56,13 +55,5 @@ util::expected<packed_targz, std::string>
 pack_directory_targz(const std::filesystem::path& dir,
                      const std::filesystem::path& work_dir,
                      const pack_options& opts = {});
-
-// Safely extract a gzipped tar into the existing directory `dest`. Every
-// entry's on-disk path is verified to stay inside `dest`; an entry that would
-// escape (via `..`, an absolute path, ...) fails the extraction. Only regular
-// files and directories are extracted; any other entry type is rejected.
-util::expected<void, std::string>
-extract_targz(const std::filesystem::path& archive,
-              const std::filesystem::path& dest);
 
 } // namespace util
