@@ -66,7 +66,7 @@ EOF
 }
 
 @test "--join mounts once and every task shares it" {
-    run $SRUN -n4 uenv run --join $IMG -- \
+    run $SRUN -n4 squashfs-mount --join --sqfs=$IMG:/user-environment -- \
         bash -c 'mp=${UENV_MOUNT_LIST##*:}; echo "SEEN $(stat -c %d $mp) $(ls -1 $mp | wc -l)"'
     assert_success
     # four tasks, all reporting the same device id and a non-empty mount
@@ -81,7 +81,7 @@ EOF
     # usual way a job names its binary -- failed for all but the leader.
     cd $TMP
     touch marker
-    run $SRUN -n4 uenv run --join $IMG -- \
+    run $SRUN -n4 squashfs-mount --join --sqfs=$IMG:/user-environment -- \
         bash -c 'echo "PWD $(pwd) $(test -e marker && echo found || echo missing)"'
     assert_success
     [ "$(echo "$output" | grep -c '^PWD ')" -eq 4 ]
@@ -110,7 +110,7 @@ EOF
         "f=/dev/shm/uenv-join_shm-squashfs-mount-\$SLURM_JOBID-$tag; : > \$f; chmod 600 \$f"
 
     run $SRUN -n2 bash -c \
-        "export SLURM_STEPID=$tag; exec uenv run --join $IMG -- true"
+        "export SLURM_STEPID=$tag; exec squashfs-mount --join --sqfs=$IMG:/user-environment -- true"
     assert_failure
     assert_output --partial "too small to hold"
     refute_output --partial "Bus error"
@@ -119,12 +119,16 @@ EOF
 @test "--join without the Slurm environment is refused" {
     run env -u SLURM_STEPID -u SLURM_STEP_ID -u SLURM_JOBID -u SLURM_JOB_ID \
         -u SLURM_STEP_TASKS_PER_NODE -u SLURM_NODEID \
-        uenv run --join $IMG -- true
+        squashfs-mount --join --sqfs=$IMG:/user-environment -- true
     assert_failure
     assert_output --partial "--join requires SLURM"
 }
 
 @test "--join inside a uenv session is refused" {
+    # the check is in uenv run, not in squashfs-mount
+    if [[ ! -x $UENV_BIN_PATH/uenv ]]; then
+        skip "uenv is not built"
+    fi
     run uenv run $IMG -- uenv run --join $IMG -- true
     assert_failure
     assert_output --partial "already running"
@@ -136,7 +140,7 @@ EOF
     # would leave every other rank with "Transport endpoint is not connected".
     write_leader_exit_script
 
-    run $SRUN -n4 uenv run --join $IMG -- $TMP/leader-exit.sh
+    run $SRUN -n4 squashfs-mount --join --sqfs=$IMG:/user-environment -- $TMP/leader-exit.sh
     assert_success
     [ "$(echo "$output" | grep -c '^LEADER ')" -eq 1 ]
     [ "$(echo "$output" | grep -c '^FOLLOWER .* ok ')" -eq 3 ]
@@ -173,7 +177,7 @@ EOF
 @test "--join keeps the mount alive when a rank signals its process group" {
     # the supervisor and the daemons are in the process group of the ranks. Give
     # every rank the time to set its traps before the first signal.
-    run $SRUN -n4 uenv run --join $IMG -- bash -c '
+    run $SRUN -n4 squashfs-mount --join --sqfs=$IMG:/user-environment -- bash -c '
         mnt=${UENV_MOUNT_LIST##*:}
         signals="TERM HUP INT QUIT USR1 USR2 ALRM"
         trap : $signals
@@ -242,7 +246,7 @@ EOF
             if [ $((round % 4)) = $SLURM_PROCID ]; then
                 sleep 0.3
             fi
-            uenv run --join $IMG -- true && echo "DONE"
+            squashfs-mount --join --sqfs=$IMG:/user-environment -- true && echo "DONE"
         done'
     assert_success
     [ "$(echo "$output" | grep -c '^DONE')" -eq 32 ]
@@ -265,7 +269,7 @@ EOF
     # slurmstepd's SIGKILL sweep of the step's cgroup. If that stopped
     # holding, daemons and the namespaces pinning the images would accumulate
     # on the node, one set per step.
-    run $SRUN -n4 uenv run --join $IMG -- true
+    run $SRUN -n4 squashfs-mount --join --sqfs=$IMG:/user-environment -- true
     assert_success
 
     run $SRUN -n1 bash -c \

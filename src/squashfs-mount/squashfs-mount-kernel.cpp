@@ -329,7 +329,7 @@ int main(int argc, char** argv, char** envp) {
         if (auto r = uenv::do_mount(
                 images, {.id = caller->real, .groups = caller->groups});
             !r) {
-            error_and_exit("mount failed {}", r.error());
+            error_and_exit("mount failed: {}", r.error());
         }
         // the mounts hold their own references to the backing files now: after
         // LOOP_CONFIGURE the kernel keeps a reference, and LO_FLAGS_AUTOCLEAR

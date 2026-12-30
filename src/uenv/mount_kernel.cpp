@@ -94,6 +94,9 @@ open_images(const mount_plan& plan) {
     steps.reserve(plan.steps().size());
     for (const auto& planned : plan.steps()) {
         opened_step step{.mount = destination_of(planned.entry), .images = {}};
+        if (planned.provider) {
+            step.provider = destination_of(*planned.provider);
+        }
         for (const auto& sqfs : images_of(planned.entry)) {
             // open_squashfs checks the image on the descriptor that is bound
             // to the loop device, and does not block if the path names a
@@ -345,8 +348,8 @@ do_mount(const std::vector<opened_step>& steps, const util::user_ids& user) {
         // Check the mount point inside the mount loop, because it may be
         // provided by a previous mount.
         const auto& destination = step.mount;
-        const auto mount_point =
-            as_user(user, [&] { return open_mount_point(destination); });
+        const auto mount_point = as_user(
+            user, [&] { return open_mount_point(destination, step.provider); });
         if (!mount_point) {
             return util::unexpected(mount_point.error());
         }

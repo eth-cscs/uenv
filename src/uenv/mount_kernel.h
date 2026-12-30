@@ -4,6 +4,7 @@
 #pragma once
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,9 @@ struct opened_image {
 struct opened_step {
     std::filesystem::path mount;
     std::vector<opened_image> images;
+    // the destination of the mount that provides the mount point, if there is
+    // one (mount_step::provider)
+    std::optional<std::filesystem::path> provider = {};
 };
 
 /// Open every image of `plan` with the credentials currently in effect: one

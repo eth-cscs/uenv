@@ -243,6 +243,17 @@ open_mount_point(const std::filesystem::path& dst) {
     return fd;
 }
 
+util::expected<util::unique_fd, std::string>
+open_mount_point(const std::filesystem::path& dst,
+                 const std::optional<std::filesystem::path>& provider) {
+    auto fd = open_mount_point(dst);
+    if (!fd && provider) {
+        return util::unexpected{fmt::format("{} (inside the mount on {})",
+                                            fd.error(), provider->string())};
+    }
+    return fd;
+}
+
 util::expected<made_mount, std::string>
 record_mount(const std::filesystem::path& dst) {
     const auto root = open_mount_point(dst);
