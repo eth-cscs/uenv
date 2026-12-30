@@ -1153,10 +1153,21 @@ class loader {
 
     // add a blob to the list, if it is not in it
     void reached(const oci::descriptor& d) {
-        if (seen_.insert(d.digest.string()).second) {
+        if (seen_.insert(d.digest).second) {
             descriptors_.push_back(oci::descriptor{.media_type = d.media_type,
                                                    .digest = d.digest,
                                                    .size = d.size});
+        }
+    }
+
+    // add a blob of a layer to the list, and to the list of the layers
+    void reached_in_layer(const oci::descriptor& d) {
+        reached(d);
+        if (layer_seen_.insert(d.digest).second) {
+            layer_descriptors_.push_back(
+                oci::descriptor{.media_type = d.media_type,
+                                .digest = d.digest,
+                                .size = d.size});
         }
     }
 
@@ -1164,7 +1175,7 @@ class loader {
     util::expected<layer, std::string> load_layer(const std::string& body) {
         const auto blob = oci::blob::make(body);
         const auto desc = layer_descriptor(blob);
-        if (auto it = layers_.find(desc.digest.string()); it != layers_.end()) {
+        if (auto it = layers_.find(desc.digest); it != layers_.end()) {
             return it->second;
         }
         auto m = parse_layer_manifest(body);
@@ -1172,18 +1183,18 @@ class loader {
             return util::unexpected{
                 fmt::format("the layer {}: {}", desc.digest, m.error())};
         }
-        reached(desc);
+        reached_in_layer(desc);
         auto config = read(m->config.digest, m->config.size, "layer config");
         if (!config) {
             return util::unexpected{std::move(config.error())};
         }
-        reached(m->config);
+        reached_in_layer(m->config);
         auto cfg = parse_layer_config(*config);
         if (!cfg) {
             return util::unexpected{
                 fmt::format("the layer {}: {}", desc.digest, cfg.error())};
         }
-        reached(m->squashfs);
+        reached_in_layer(m->squashfs);
         storage store{.size = m->squashfs.size, .digest = m->squashfs.digest};
         if (locate_) {
             store.file = locate_(m->squashfs.digest);
@@ -1193,7 +1204,7 @@ class loader {
             return util::unexpected{
                 fmt::format("the layer {}: {}", desc.digest, l.error())};
         }
-        layers_.emplace(desc.digest.string(), *l);
+        layers_.emplace(desc.digest, *l);
         return l;
     }
 
@@ -1254,18 +1265,24 @@ class loader {
         return img;
     }
 
-    std::vector<oci::descriptor> take_descriptors() && {
-        return std::move(descriptors_);
+    // the object, with the blobs that were reached
+    loaded_object take(image_or_layer object) && {
+        return loaded_object{.object = std::move(object),
+                             .descriptors = std::move(descriptors_),
+                             .layer_descriptors =
+                                 std::move(layer_descriptors_)};
     }
 
   private:
     const blob_reader& read_;
     const file_locator& locate_;
-    std::set<std::string> seen_;
+    std::set<oci::digest> seen_;
     std::vector<oci::descriptor> descriptors_;
+    std::set<oci::digest> layer_seen_;
+    std::vector<oci::descriptor> layer_descriptors_;
     // the layers that are loaded, by the digest of the layer manifest: a
     // layer can be in an image more than once
-    std::map<std::string, layer> layers_;
+    std::map<oci::digest, layer> layers_;
 };
 
 // the media type of an OCI manifest or index, if body is a JSON object that
@@ -1298,8 +1315,7 @@ load_object(const oci::digest& d, const blob_reader& read,
         if (!layer) {
             return util::unexpected{std::move(layer.error())};
         }
-        return loaded_object{.object = std::move(*layer),
-                             .descriptors = std::move(l).take_descriptors()};
+        return std::move(l).take(std::move(*layer));
     }
     if (type == oci::media_type_index) {
         oci::descriptor index{.media_type = std::string{oci::media_type_index},
@@ -1310,8 +1326,7 @@ load_object(const oci::digest& d, const blob_reader& read,
         if (!img) {
             return util::unexpected{std::move(img.error())};
         }
-        return loaded_object{.object = std::move(*img),
-                             .descriptors = std::move(l).take_descriptors()};
+        return std::move(l).take(std::move(*img));
     }
     return util::unexpected{fmt::format(
         "the object {} is not a layer manifest or the index of an image", d)};

@@ -1046,6 +1046,15 @@ TEST_CASE("oci_format: load an image", "[oci_format]") {
                 prgenv_gnu_objects().config.digest(), squashfs_a,
                 tools_objects().manifest.digest(),
                 tools_objects().config.digest(), squashfs_b});
+    // the blobs of the layers: not the index, the wrapper, the image config
+    // or the empty blob
+    REQUIRE(
+        digests(r->layer_descriptors) ==
+        std::vector<oci::digest>{prgenv_gnu_objects().manifest.digest(),
+                                 prgenv_gnu_objects().config.digest(),
+                                 squashfs_a, tools_objects().manifest.digest(),
+                                 tools_objects().config.digest(), squashfs_b});
+    REQUIRE(r->layer_descriptors[2] == r->descriptors[6]);
     REQUIRE(r->descriptors[0].size == objects.index.size());
     REQUIRE(r->descriptors[6].size == 1048576u);
     REQUIRE(r->descriptors[6].media_type == of::media_type_squashfs);
@@ -1090,6 +1099,8 @@ TEST_CASE("oci_format: load a layer", "[oci_format]") {
     REQUIRE(digests(r->descriptors) ==
             std::vector<oci::digest>{objects.manifest.digest(),
                                      objects.config.digest(), squashfs_b});
+    // each blob of a layer is a blob of the layer
+    REQUIRE(r->layer_descriptors == r->descriptors);
 
     // with no locator, the layer has no local file
     auto bare =
