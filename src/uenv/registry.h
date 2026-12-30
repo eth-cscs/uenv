@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
@@ -22,6 +23,7 @@
 #include <uenv/name.h>
 #include <uenv/parse.h>
 #include <uenv/settings.h>
+#include <uenv/store.h>
 #include <util/expected.h>
 #include <util/parse.h>
 #include <util/url.h>
@@ -153,11 +155,17 @@ struct transfer {
     std::function<bool()> should_abort;
 };
 
-// What a copy wrote: the repository and the tag in the registry of the
-// destination, and the digest of the object that the tag points at.
-struct copied {
+// What a push or a copy wrote: the repository and the tag in the registry of
+// the destination, and the digest of the object that the tag points at.
+struct written {
     oci::repository repository;
     oci::tag tag;
+    oci::digest digest;
+};
+
+// What a delete deleted: the object with the digest in the repository.
+struct removed {
+    oci::repository repository;
     oci::digest digest;
 };
 
@@ -186,9 +194,68 @@ bool travels(const std::vector<referrer_rule>& rules,
 // The copy does not refresh a listing: the caller does, if it must. It calls
 // prepare before it writes, and added after: an error of added is a warning,
 // because the tags are the truth.
-util::expected<copied, std::string>
+util::expected<written, std::string>
 copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
      const endpoint& to, const label_fields& relabel,
      const std::vector<referrer_rule>& rules, const transfer& t = {});
+
+// Push the image whose index, or the layer on its own whose layer manifest,
+// has the digest d in the store to the repository of its name in to, with the
+// tag of its label and digest. A layer on its own is a building block.
+//
+// The blobs are written first, then the manifests, then the tag. A blob that
+// the repository has is not written. A file system image of a layer of an
+// image is linked with a cross-repository mount from the repository of the
+// building block of the layer, if it has the file. Then the referrers of each
+// layer in the repository of its building block that travel with a compose
+// are copied. An existing tag that points at a different object is an error.
+//
+// The push calls prepare of the listing of to before it writes, and added
+// after: an error of added is a warning.
+util::expected<written, std::string>
+push(store& s, const oci::digest& d, const endpoint& to,
+     const std::vector<referrer_rule>& rules, const transfer& t = {});
+
+// Push the image or the layer of an OCI image layout directory, as push does.
+// Its index.json must list one object. The object is loaded, and each blob
+// that is read is checked against its digest, as a pull does: a different tool
+// made it. The registry checks the digest of each file system image.
+util::expected<written, std::string>
+push_layout(const std::filesystem::path& dir, const endpoint& to,
+            const std::vector<referrer_rule>& rules, const transfer& t = {});
+
+// Pull an image or a layer into the store. The object is what in from: a
+// label, which the listing of from finds, or an exact object. The manifests
+// and the configs are read and checked first, with the object against the
+// label: an object that is not valid stops the pull before a download of some
+// GB. Then each file system image that the store does not have is downloaded,
+// and checked against its digest. The object is recorded last. Gives the
+// digest of the object.
+util::expected<oci::digest, std::string>
+pull(const endpoint& from, const std::variant<label_query, exact_object>& what,
+     store& s, const transfer& t = {});
+
+// Delete an image or a building block: its index, or its layer manifest, by
+// digest. This deletes each tag that points at it. No child manifest, blob or
+// referrer is deleted: a different image can use it, and the registry deletes
+// what nothing refers to.
+//
+// A label deletes a building block only with the layer marker. A building
+// block that an image in its repository uses is not deleted: the two share the
+// layer manifest. The check reads each tag of the repository, and is a best
+// effort: a push can occur between the check and the delete. The listing of at
+// is told of the delete: an error is a warning.
+util::expected<removed, std::string>
+remove(const endpoint& at, const std::variant<label_query, exact_object>& what);
+
+// Attach a referrer of the kind with the name kind (a rule of rules), with the
+// bytes content, to the subject: an image or a layer. The rule must allow the
+// kind of the subject. The referrer is written to the repository of the
+// subject. Gives the descriptor of the referrer, with its artifact type.
+util::expected<oci::descriptor, std::string>
+attach(const endpoint& at,
+       const std::variant<label_query, exact_object>& subject,
+       std::string_view kind, const std::string& content,
+       const std::vector<referrer_rule>& rules);
 
 } // namespace uenv::registry
