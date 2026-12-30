@@ -193,9 +193,40 @@ uenv::label_query query(std::string_view text) {
 }
 
 // An image in a source repository, and a destination: each test makes one,
-// with repositories of its own.
+// with repositories of its own. The endpoints refer to the listings of the
+// setup, so it can not be copied or moved.
 struct copy_setup {
-    std::string base;
+    // the image app/2.0:v1@daint, of the layers base and tools, in
+    // <name>/src/app. dst is <name>/dst, in the registry dst_base.
+    copy_setup(const std::string& base, std::string_view name,
+               const std::string& dst_base)
+        : src(target_of(base, fmt::format("{}/src", name))),
+          dst(target_of(dst_base, fmt::format("{}/dst", name))),
+          src_client(client_of(src.origin, src.repository(n("app")).value())),
+          dir(util::make_temp_dir().value()),
+          base_layer(push_layer(src_client, dir, "base", "/user-environment",
+                                fmt::format("the base of {}", name))),
+          tools_layer(push_layer(src_client, dir, "tools", "/user-tools",
+                                 fmt::format("the tools of {}", name))),
+          image(push_image(src_client, "app",
+                           {{.alias = n("base"),
+                             .mount = fixtures::mp("/user-environment"),
+                             .layer = base_layer},
+                            {.alias = n("tools"),
+                             .mount = fixtures::mp("/user-tools"),
+                             .layer = tools_layer}})) {
+        auto rec = uenv::object_record_of(image.image, image.digest);
+        rec.repository = src.repository(n("app"))->string();
+        rec.tag = image.tag.string();
+        src_state->records.push_back(rec);
+    }
+    copy_setup(const copy_setup&) = delete;
+    copy_setup& operator=(const copy_setup&) = delete;
+
+    oci::client dst_client(const char* name) const {
+        return client_of(dst.origin, dst.repository(n(name)).value());
+    }
+
     reg::target src;
     reg::target dst;
     oci::client src_client;
@@ -203,55 +234,16 @@ struct copy_setup {
     uenv::layer base_layer;
     uenv::layer tools_layer;
     pushed_image image;
-    fixtures::mock_listing src_listing;
-    fixtures::mock_listing dst_listing;
 
-    // the image app/2.0:v1@daint, of the layers base and tools, in
-    // <name>/src/app. dst is <name>/dst, in the registry dst_base.
-    static copy_setup make(const std::string& base, std::string_view name,
-                           const std::string& dst_base) {
-        auto src = target_of(base, fmt::format("{}/src", name));
-        auto dst = target_of(dst_base, fmt::format("{}/dst", name));
-        auto c = client_of(src.origin, src.repository(n("app")).value());
-        auto dir = util::make_temp_dir().value();
-        auto b = push_layer(c, dir, "base", "/user-environment",
-                            fmt::format("the base of {}", name));
-        auto t = push_layer(c, dir, "tools", "/user-tools",
-                            fmt::format("the tools of {}", name));
-        auto img = push_image(c, "app",
-                              {{.alias = n("base"),
-                                .mount = fixtures::mp("/user-environment"),
-                                .layer = b},
-                               {.alias = n("tools"),
-                                .mount = fixtures::mp("/user-tools"),
-                                .layer = t}});
-        copy_setup s{.base = base,
-                     .src = std::move(src),
-                     .dst = std::move(dst),
-                     .src_client = std::move(c),
-                     .dir = dir,
-                     .base_layer = std::move(b),
-                     .tools_layer = std::move(t),
-                     .image = std::move(img)};
-        auto rec = uenv::object_record_of(s.image.image, s.image.digest);
-        rec.repository = s.src.repository(n("app"))->string();
-        rec.tag = s.image.tag.string();
-        s.src_listing.state->records.push_back(rec);
-        return s;
-    }
-
-    reg::endpoint from() {
-        return {.where = src, .objects = src_listing_, .credentials = {}};
-    }
-    reg::endpoint to() {
-        return {.where = dst, .objects = dst_listing_, .credentials = {}};
-    }
-    oci::client dst_client(const char* name) {
-        return client_of(dst.origin, dst.repository(n(name)).value());
-    }
-
-    uenv::listing src_listing_{src_listing};
-    uenv::listing dst_listing_{dst_listing};
+    // what the listings were given, and what they hold
+    std::shared_ptr<fixtures::mock_listing_state> src_state =
+        std::make_shared<fixtures::mock_listing_state>();
+    std::shared_ptr<fixtures::mock_listing_state> dst_state =
+        std::make_shared<fixtures::mock_listing_state>();
+    uenv::listing src_listing{fixtures::mock_listing{src_state}};
+    uenv::listing dst_listing{fixtures::mock_listing{dst_state}};
+    const reg::endpoint from{.where = src, .objects = src_listing};
+    const reg::endpoint to{.where = dst, .objects = dst_listing};
 };
 
 #define REQUIRE_REGISTRY()                                                     \
@@ -265,13 +257,13 @@ TEST_CASE("registry copy: an image to a repository of the same registry",
           "[registry][copy]") {
     REQUIRE_REGISTRY();
     const auto& base = fixtures::registry_base();
-    auto s = copy_setup::make(base, "copy-same", base);
+    copy_setup s(base, "copy-same", base);
     attach(s.src_client, s.image.descriptor, signature, "signed");
     attach(s.src_client, s.image.descriptor, status, "ok");
     attach(s.src_client, *s.base_layer.manifest, sbom, "the parts of base");
     attach(s.src_client, *s.base_layer.manifest, status, "ok");
 
-    auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(), {}, rules);
+    auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules);
     REQUIRE(r);
     // the same object, with the same tag, in the repository of its name
     REQUIRE(r->digest == s.image.digest);
@@ -291,11 +283,11 @@ TEST_CASE("registry copy: an image to a repository of the same registry",
 
     // the listings: a lookup in the source, and the writes in the
     // destination
-    REQUIRE(s.src_listing.state->calls == std::vector<std::string>{"find"});
-    REQUIRE(s.dst_listing.state->calls ==
+    REQUIRE(s.src_state->calls == std::vector<std::string>{"find"});
+    REQUIRE(s.dst_state->calls ==
             std::vector<std::string>{"prepare:app",
                                      fmt::format("added:{}", s.image.digest)});
-    const auto& rec = s.dst_listing.state->records.at(0);
+    const auto& rec = s.dst_state->records.at(0);
     REQUIRE(rec.kind == uenv::object_record::kind_t::image);
     REQUIRE(rec.label == s.image.image.label());
     REQUIRE(rec.repository == "copy-same/dst/app");
@@ -306,7 +298,7 @@ TEST_CASE("registry copy: an image to a repository of the same registry",
     REQUIRE(rec.size > s.base_layer.store.size + s.tools_layer.store.size);
 
     // a second copy writes the same objects, and the referrers once
-    auto again = reg::copy(s.from(), query("app/2.0:v1"), s.to(), {}, rules);
+    auto again = reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules);
     REQUIRE(again);
     REQUIRE(again->digest == r->digest);
     REQUIRE(referrer_types(dst, s.image.digest) ==
@@ -316,7 +308,7 @@ TEST_CASE("registry copy: an image to a repository of the same registry",
 TEST_CASE("registry copy: a new release and a new system", "[registry][copy]") {
     REQUIRE_REGISTRY();
     const auto& base = fixtures::registry_base();
-    auto s = copy_setup::make(base, "copy-relabel", base);
+    copy_setup s(base, "copy-relabel", base);
     attach(s.src_client, s.image.descriptor, signature, "signed");
     attach(s.src_client, *s.base_layer.manifest, sbom, "the parts of base");
     attach(s.src_client, *s.base_layer.manifest, status, "ok");
@@ -325,7 +317,7 @@ TEST_CASE("registry copy: a new release and a new system", "[registry][copy]") {
 
     const uenv::label_fields relabel{.release = n("v2"),
                                      .meta = {{n("system"), "santis"}}};
-    auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(), relabel, rules);
+    auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, relabel, rules);
     REQUIRE(r);
     // a new image, with the same layers
     REQUIRE(r->digest != s.image.digest);
@@ -365,23 +357,23 @@ TEST_CASE("registry copy: a new release and a new system", "[registry][copy]") {
             std::multiset<std::string>{sbom});
 
     // the listing has the new image
-    const auto& rec = s.dst_listing.state->records.at(0);
+    const auto& rec = s.dst_state->records.at(0);
     REQUIRE(rec.digest == r->digest);
     REQUIRE(rec.label.release == n("v2"));
     REQUIRE(rec.label.meta.at(n("system")) == "santis");
 
     // fields that do not change the label: the same image
-    auto same = reg::copy(s.from(), query("app/2.0:v1"), s.to(),
+    auto same = reg::copy(s.from, query("app/2.0:v1"), s.to,
                           {.release = n("v1")}, rules);
     REQUIRE(same);
     REQUIRE(same->digest == s.image.digest);
 
     // a new name: the repository of the name
-    auto renamed = reg::copy(s.from(), query("app/2.0:v1"), s.to(),
+    auto renamed = reg::copy(s.from, query("app/2.0:v1"), s.to,
                              {.name = n("other")}, rules);
     REQUIRE(renamed);
     REQUIRE(renamed->repository.string() == "copy-relabel/dst/other");
-    REQUIRE(s.dst_listing.state->calls.at(4) == "prepare:other");
+    REQUIRE(s.dst_state->calls.at(4) == "prepare:other");
 }
 
 TEST_CASE("registry copy: a building block", "[registry][copy]") {
@@ -436,21 +428,21 @@ TEST_CASE("registry copy: an exact object needs no listing",
           "[registry][copy]") {
     REQUIRE_REGISTRY();
     const auto& base = fixtures::registry_base();
-    auto s = copy_setup::make(base, "copy-exact", base);
-    s.src_listing.state->records.clear();
+    copy_setup s(base, "copy-exact", base);
+    s.src_state->records.clear();
     const auto src_repo = s.src.repository(n("app")).value();
-    auto from = s.from();
+    auto from = s.from;
     // a full reference has the whole repository in the object
     from.where.prefix.reset();
     for (const auto& ref : {oci::reference::tag(s.image.tag),
                             oci::reference::digest(s.image.digest)}) {
         auto r = reg::copy(
             from, reg::exact_object{.repository = src_repo, .reference = ref},
-            s.to(), {}, rules);
+            s.to, {}, rules);
         REQUIRE(r);
         REQUIRE(r->digest == s.image.digest);
     }
-    REQUIRE(s.src_listing.state->calls.empty());
+    REQUIRE(s.src_state->calls.empty());
 }
 
 TEST_CASE("registry copy: errors", "[registry][copy]") {
@@ -458,41 +450,41 @@ TEST_CASE("registry copy: errors", "[registry][copy]") {
     const auto& base = fixtures::registry_base();
 
     SECTION("a tag that points at a different object") {
-        auto s = copy_setup::make(base, "copy-tag", base);
+        copy_setup s(base, "copy-tag", base);
         auto dst = s.dst_client("app");
         const std::string other =
             R"({"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]})";
         REQUIRE(dst.put_manifest(oci::reference::tag(s.image.tag), other,
                                  oci::media_type_index));
-        auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(), {}, rules);
+        auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules);
         REQUIRE(!r);
         REQUIRE_THAT(r.error(), Catch::Matchers::ContainsSubstring(
                                     "uenv does not change a tag"));
-        REQUIRE(s.dst_listing.state->calls.empty());
+        REQUIRE(s.dst_state->calls.empty());
     }
     SECTION("a listing that gives a different image") {
-        auto s = copy_setup::make(base, "copy-wrong", base);
-        auto& rec = s.src_listing.state->records.at(0);
+        copy_setup s(base, "copy-wrong", base);
+        auto& rec = s.src_state->records.at(0);
         rec.label.release = n("v9");
-        auto r = reg::copy(s.from(), query("app/2.0:v9"), s.to(), {}, rules);
+        auto r = reg::copy(s.from, query("app/2.0:v9"), s.to, {}, rules);
         REQUIRE(!r);
         REQUIRE_THAT(r.error(), Catch::Matchers::ContainsSubstring(
                                     "the listing is not correct"));
     }
     SECTION("a label that matches more than one image") {
-        auto s = copy_setup::make(base, "copy-two", base);
-        auto rec = s.src_listing.state->records.at(0);
+        copy_setup s(base, "copy-two", base);
+        auto rec = s.src_state->records.at(0);
         rec.digest = fixtures::digest('a');
-        s.src_listing.state->records.push_back(rec);
-        auto r = reg::copy(s.from(), query("app"), s.to(), {}, rules);
+        s.src_state->records.push_back(rec);
+        auto r = reg::copy(s.from, query("app"), s.to, {}, rules);
         REQUIRE(!r);
         REQUIRE_THAT(r.error(),
                      Catch::Matchers::ContainsSubstring("give the id"));
     }
     SECTION("a destination that refuses the name") {
-        auto s = copy_setup::make(base, "copy-refused", base);
-        s.dst_listing.state->refused.insert("app");
-        auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(), {}, rules);
+        copy_setup s(base, "copy-refused", base);
+        s.dst_state->refused.insert("app");
+        auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules);
         REQUIRE(!r);
         REQUIRE_THAT(r.error(),
                      Catch::Matchers::ContainsSubstring("no right to write"));
@@ -501,8 +493,8 @@ TEST_CASE("registry copy: errors", "[registry][copy]") {
         REQUIRE(!dst.get_manifest(oci::reference::tag(s.image.tag)));
     }
     SECTION("a name that is not a repository name") {
-        auto s = copy_setup::make(base, "copy-name", base);
-        auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(),
+        copy_setup s(base, "copy-name", base);
+        auto r = reg::copy(s.from, query("app/2.0:v1"), s.to,
                            {.name = n("App")}, rules);
         REQUIRE(!r);
         REQUIRE_THAT(r.error(),
@@ -519,14 +511,14 @@ TEST_CASE("registry copy: between two registries", "[registry][copy]") {
     }
 
     SECTION("the blobs are downloaded and uploaded") {
-        auto s = copy_setup::make(base, "copy-two-registries", other);
+        copy_setup s(base, "copy-two-registries", other);
         attach(s.src_client, *s.base_layer.manifest, sbom, "the parts of base");
         std::set<std::pair<int, std::string>> steps;
         const reg::transfer t{.progress = [&](const reg::transfer_progress& p) {
             steps.emplace(static_cast<int>(p.what), p.blob.string());
             REQUIRE(p.done <= p.total);
         }};
-        auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(), {}, rules, t);
+        auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules, t);
         REQUIRE(r);
         REQUIRE(r->digest == s.image.digest);
         auto dst = s.dst_client("app");
@@ -543,9 +535,9 @@ TEST_CASE("registry copy: between two registries", "[registry][copy]") {
         }
     }
     SECTION("a copy that is stopped") {
-        auto s = copy_setup::make(base, "copy-stopped", other);
+        copy_setup s(base, "copy-stopped", other);
         const reg::transfer t{.should_abort = [] { return true; }};
-        auto r = reg::copy(s.from(), query("app/2.0:v1"), s.to(), {}, rules, t);
+        auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules, t);
         REQUIRE(!r);
         REQUIRE_THAT(r.error(), Catch::Matchers::ContainsSubstring("stopped"));
         auto dst = s.dst_client("app");
