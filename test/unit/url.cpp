@@ -311,3 +311,31 @@ TEST_CASE("parse_url long input", "[url]") {
         REQUIRE(u->host() == "h");
     }
 }
+
+TEST_CASE("url::is_loopback", "[url]") {
+    auto loopback = [](std::string_view text) {
+        auto u = util::parse_url(text);
+        INFO(text);
+        REQUIRE(u);
+        return u->is_loopback();
+    };
+    for (auto text :
+         {"localhost", "LOCALHOST", "localhost:5000", "http://localhost/x",
+          "registry.localhost", "127.0.0.1", "127.0.0.1:5000/uenv", "127.1.2.3",
+          "127.255.255.255", "[::1]", "[::1]:5000", "https://127.0.0.1"}) {
+        REQUIRE(loopback(text));
+    }
+    for (auto text : {// DNS names that look like loopback
+                      "127.example.com", "127.0.0.1.example.com",
+                      "localhost.example.com", "mylocalhost", "notlocalhost",
+                      // not 127.0.0.0/8, or not an IPv4 literal
+                      "128.0.0.1", "10.0.0.1", "1.127.0.0", "127.0.0",
+                      "127.0.0.1.2", "127.0.0.256", "127.256.0.1", "127..0.1",
+                      "127.0.0.", ".127.0.0.1", "127.0.0.0001", "127.0.0.1a",
+                      "127.0.0.1-x", "[::2]", "[::]", "ghcr.io"}) {
+        INFO(text);
+        auto u = util::parse_url(text);
+        REQUIRE(u);
+        REQUIRE(!u->is_loopback());
+    }
+}

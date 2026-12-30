@@ -1222,11 +1222,6 @@ util::expected<util::semver, parse_error> parse_semver(std::string_view arg) {
 
 namespace {
 
-bool is_loopback(const util::url& u) {
-    const auto& h = u.host();
-    return h == "localhost" || h.starts_with("127.") || h == "[::1]";
-}
-
 // The error of a parser that read the part of in that starts at offset,
 // moved to its place in in. what, if not empty, names the part.
 parse_error error_in(std::string_view in, const parse_error& e,
@@ -1247,7 +1242,7 @@ parse_registry_url(std::string_view text) {
     if (u->scheme() == util::url_scheme::none) {
         // the text parsed: adding a scheme can not make it fail
         u = util::parse_url(
-            fmt::format("{}://{}", is_loopback(*u) ? "http" : "https", text));
+            fmt::format("{}://{}", u->is_loopback() ? "http" : "https", text));
     }
     if (u->scheme() != util::url_scheme::https &&
         u->scheme() != util::url_scheme::http) {

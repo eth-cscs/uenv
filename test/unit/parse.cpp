@@ -1314,6 +1314,8 @@ TEST_CASE("parse_registry_url", "[parse]") {
     REQUIRE(url("localhost") == "http://localhost");
     REQUIRE(url("127.0.0.1:5000/uenv") == "http://127.0.0.1:5000/uenv");
     REQUIRE(url("[::1]:5000") == "http://[::1]:5000");
+    // a DNS name that starts with 127. is not a loopback host
+    REQUIRE(url("127.example.com/uenv") == "https://127.example.com/uenv");
     REQUIRE(url("https://localhost:5000") == "https://localhost:5000");
     REQUIRE(url("http://ghcr.io") == "http://ghcr.io");
     for (auto bad : {"file://x/uenv", "bad host/uenv", ""}) {

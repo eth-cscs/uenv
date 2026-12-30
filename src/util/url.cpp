@@ -187,6 +187,39 @@ std::optional<std::uint32_t> url::port() const {
     return port_;
 }
 
+bool url::is_loopback() const {
+    if (host_ == "localhost" || host_.ends_with(".localhost") ||
+        host_ == "[::1]") {
+        return true;
+    }
+    // an IPv4 literal: four octets of one to three decimal digits, each at
+    // most 255, separated by '.'
+    std::size_t dots = 0;
+    std::size_t digits = 0;
+    unsigned value = 0;
+    std::optional<unsigned> first;
+    for (const char c : host_) {
+        if (c >= '0' && c <= '9') {
+            if (++digits > 3) {
+                return false;
+            }
+            value = value * 10 + unsigned(c - '0');
+        } else if (c == '.') {
+            if (digits == 0 || value > 255 || ++dots > 3) {
+                return false;
+            }
+            if (!first) {
+                first = value;
+            }
+            digits = 0;
+            value = 0;
+        } else {
+            return false;
+        }
+    }
+    return dots == 3 && digits > 0 && value <= 255 && first == 127u;
+}
+
 const std::string& url::path() const {
     return path_;
 }
