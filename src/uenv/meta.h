@@ -28,6 +28,9 @@ struct meta {
     std::string mount;
     std::unordered_map<std::string, concrete_view> views;
     std::optional<std::string> default_view;
+    // the optional fields "relocatable" and "overlay": false if absent
+    bool relocatable = false;
+    bool overlay = false;
 };
 
 // load a meta object from a json meta data file

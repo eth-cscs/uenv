@@ -187,11 +187,29 @@ util::expected<meta, std::string> load_meta(const std::filesystem::path& file) {
         default_view = std::nullopt;
     }
 
+    // the optional flags of the layer: a value that is not true or false is
+    // an error, so that a flag is never ignored
+    bool flags[2] = {false, false};
+    const char* flag_names[2] = {"relocatable", "overlay"};
+    for (int i = 0; i < 2; ++i) {
+        if (const json* v = find(raw, flag_names[i])) {
+            if (!v->is_boolean()) {
+                return util::unexpected(fmt::format(
+                    "error parsing meta data file for uenv {}: the field "
+                    "'{}' is not true or false",
+                    file.string(), flag_names[i]));
+            }
+            flags[i] = v->get<bool>();
+        }
+    }
+
     return meta{.name = name,
                 .description = description,
                 .mount = mount.value(),
                 .views = views,
-                .default_view = default_view};
+                .default_view = default_view,
+                .relocatable = flags[0],
+                .overlay = flags[1]};
 }
 
 util::expected<meta, std::string>

@@ -23,7 +23,8 @@ struct v1_label {
 // The layer config of the meta/env.json of a uenv v1 image. Each field of
 // meta/env.json and of the label is parsed here, where the v1 data enters the
 // model. A v1 image has no version and no release in its meta data: only the
-// label gives them. It is not relocatable, and it is not an overlay layer.
+// label gives them. It is relocatable, or an overlay layer, only if
+// meta/env.json says so.
 util::expected<layer_config, std::string>
 make_layer_config(const meta& m, const std::optional<v1_label>& label = {});
 

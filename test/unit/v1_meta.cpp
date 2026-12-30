@@ -49,6 +49,16 @@ TEST_CASE("v1_meta: a layer config", "[v1_meta]") {
     auto m = app_meta();
     m.description = std::nullopt;
     REQUIRE(uenv::v1::make_layer_config(m)->description.empty());
+
+    // the flags of env.json
+    m = app_meta();
+    m.relocatable = true;
+    REQUIRE(uenv::v1::make_layer_config(m)->relocatable);
+    REQUIRE_FALSE(uenv::v1::make_layer_config(m)->overlay);
+    m = app_meta();
+    m.overlay = true;
+    REQUIRE(uenv::v1::make_layer_config(m)->overlay);
+    REQUIRE_FALSE(uenv::v1::make_layer_config(m)->relocatable);
 }
 
 TEST_CASE("v1_meta: a field that is not valid", "[v1_meta]") {
