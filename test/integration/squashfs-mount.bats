@@ -38,7 +38,7 @@ function teardown() {
 }
 
 @test "--version" {
-    run uenv --version
+    run squashfs-mount --version
     assert_output "$(cat $SRC_PATH/VERSION)"
     assert_success
 }
