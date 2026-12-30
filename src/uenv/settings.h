@@ -29,7 +29,7 @@ namespace uenv {
 //
 // The url and the namespace are parsed when the configuration is read, so
 // that a bad value is an error at start-up, with the name of the key. The url
-// has an http or an https scheme (see registry::parse_registry_url), and its
+// has an http or an https scheme (see parse_registry_url), and its
 // path and the namespace are valid OCI repository names.
 struct named_registry {
     uenv::name name;

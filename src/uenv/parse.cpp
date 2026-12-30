@@ -11,6 +11,10 @@
 #include <util/expected.h>
 #include <util/strings.h>
 
+#include <oci/digest.h>
+#include <oci/reference.h>
+#include <oci/repository.h>
+#include <oci/tag.h>
 #include <uenv/env.h>
 #include <uenv/log.h>
 #include <uenv/parse.h>
@@ -1216,6 +1220,68 @@ util::expected<util::semver, parse_error> parse_semver(std::string_view arg) {
     return result;
 }
 
+namespace {
+
+bool is_loopback(const util::url& u) {
+    const auto& h = u.host();
+    return h == "localhost" || h.starts_with("127.") || h == "[::1]";
+}
+
+// The error of a parser that read the part of in that starts at offset,
+// moved to its place in in. what, if not empty, names the part.
+parse_error error_in(std::string_view in, const parse_error& e,
+                     std::size_t offset, std::string_view what = {}) {
+    return parse_error{
+        in, what.empty() ? e.detail : fmt::format("{}: {}", what, e.detail),
+        static_cast<unsigned>(e.loc + offset), e.width};
+}
+
+} // namespace
+
+util::expected<util::url, parse_error>
+parse_registry_url(std::string_view text) {
+    auto u = util::parse_url(text);
+    if (!u) {
+        return util::unexpected{std::move(u.error())};
+    }
+    if (u->scheme() == util::url_scheme::none) {
+        // the text parsed: adding a scheme can not make it fail
+        u = util::parse_url(
+            fmt::format("{}://{}", is_loopback(*u) ? "http" : "https", text));
+    }
+    if (u->scheme() != util::url_scheme::https &&
+        u->scheme() != util::url_scheme::http) {
+        return util::unexpected{parse_error{
+            text,
+            fmt::format("a registry url must be http or https, not '{}'",
+                        u->scheme_text()),
+            0, static_cast<unsigned>(u->scheme_text().size())}};
+    }
+    return std::move(*u);
+}
+
+util::expected<registry_selector, parse_error>
+parse_registry_selector(std::string_view text) {
+    if (auto u = util::parse_url(text)) {
+        const bool is_url = u->scheme() != util::url_scheme::none ||
+                            u->port() || u->host() == "localhost" ||
+                            u->host().find('.') != std::string::npos;
+        if (is_url) {
+            auto url = parse_registry_url(text);
+            if (!url) {
+                return util::unexpected{std::move(url.error())};
+            }
+            return std::move(*url);
+        }
+    }
+    auto n = uenv::name::parse(text);
+    if (!n) {
+        return util::unexpected{error_in(
+            text, n.error(), 0, "not the name of a registry or a url")};
+    }
+    return std::move(*n);
+}
+
 util::expected<address_text, parse_error>
 parse_address_text(std::string_view in) {
     std::vector<lex::token> toks;
@@ -1233,40 +1299,36 @@ parse_address_text(std::string_view in) {
         return util::unexpected{parse_error{in, std::move(why), loc_of(i),
                                             i < toks.size() ? 1u : 0u}};
     };
-    // the parts of the tokens [from, to), separated by '/'. No part is empty.
-    auto parts_of = [&](std::size_t from, std::size_t to)
-        -> util::expected<std::vector<std::string>, parse_error> {
-        std::vector<std::string> out;
-        std::size_t start = from;
-        for (std::size_t i = from; i <= to; ++i) {
-            if (i == to || toks[i].kind == lex::tok::slash) {
-                if (i == start) {
-                    return fail("a part between two '/' is empty", i);
-                }
-                out.emplace_back(
-                    in.substr(loc_of(start), loc_of(i) - loc_of(start)));
-                start = i + 1;
-            }
-        }
-        return out;
-    };
+    // the text between the locations [b, e) of in
+    auto text_of = [&](unsigned b, unsigned e) { return in.substr(b, e - b); };
 
     // reg[/ns]::label
     for (std::size_t i = 0; i + 1 < toks.size(); ++i) {
         if (toks[i].kind == lex::tok::colon &&
             toks[i + 1].kind == lex::tok::colon) {
-            if (i == 0) {
-                return fail("'::' needs a registry before it", 0);
+            const auto colons = loc_of(i);
+            const auto slash = in.substr(0, colons).find('/');
+            const auto reg_end =
+                slash == std::string_view::npos ? colons : unsigned(slash);
+            auto reg = uenv::name::parse(text_of(0, reg_end));
+            if (!reg) {
+                return util::unexpected{
+                    error_in(in, reg.error(), 0, "the registry")};
             }
-            auto parts = parts_of(0, i);
-            if (!parts) {
-                return util::unexpected{std::move(parts.error())};
+            std::optional<oci::repository> ns;
+            if (reg_end < colons) {
+                auto r = oci::repository::parse(text_of(reg_end + 1, colons));
+                if (!r) {
+                    return util::unexpected{
+                        error_in(in, r.error(), reg_end + 1, "the namespace")};
+                }
+                ns = std::move(*r);
             }
-            address_text a{.kind = address_text::form::named};
-            a.registry = parts->front();
-            a.ns.assign(parts->begin() + 1, parts->end());
-            a.label = std::string(in.substr(loc_of(i + 2)));
-            return a;
+            return address_text{
+                .form = address_text::named{
+                    .registry = std::move(*reg),
+                    .ns = std::move(ns),
+                    .label = std::string(in.substr(loc_of(i + 2)))}};
         }
     }
 
@@ -1276,36 +1338,37 @@ parse_address_text(std::string_view in) {
     while (slash < toks.size() && toks[slash].kind != lex::tok::slash) {
         ++slash;
     }
+    auto as_label = [&] {
+        return address_text{.form =
+                                address_text::label{.text = std::string(in)}};
+    };
     if (slash == toks.size()) {
-        return address_text{.kind = address_text::form::label,
-                            .label = std::string(in)};
+        return as_label();
     }
-    const auto host = in.substr(0, toks[slash].loc);
-    bool is_host = host == "localhost";
+    const auto host_text = text_of(0, toks[slash].loc);
+    bool is_host = host_text == "localhost";
     for (std::size_t i = 0; i < slash; ++i) {
         is_host = is_host || toks[i].kind == lex::tok::dot ||
                   toks[i].kind == lex::tok::colon;
     }
     if (!is_host) {
-        return address_text{.kind = address_text::form::label,
-                            .label = std::string(in)};
+        return as_label();
     }
     if (slash == 0) {
         return fail("the host is empty", 0);
     }
 
-    address_text a{.kind = address_text::form::reference,
-                   .host = std::string(host)};
     // the reference: '@' and a digest, else ':' and a tag after the last '/'
     std::size_t ref = toks.size();
+    bool by_digest = false;
     for (std::size_t i = slash + 1; i < toks.size(); ++i) {
         if (toks[i].kind == lex::tok::at) {
             ref = i;
-            a.by_digest = true;
+            by_digest = true;
             break;
         }
     }
-    if (!a.by_digest) {
+    if (!by_digest) {
         for (std::size_t i = toks.size(); i-- > slash + 1;) {
             if (toks[i].kind == lex::tok::slash) {
                 break;
@@ -1321,16 +1384,42 @@ parse_address_text(std::string_view in) {
                     toks.size());
     }
     if (ref + 1 == toks.size()) {
-        return fail(a.by_digest ? "the digest is empty" : "the tag is empty",
+        return fail(by_digest ? "the digest is empty" : "the tag is empty",
                     toks.size());
     }
-    auto repository = parts_of(slash + 1, ref);
-    if (!repository) {
-        return util::unexpected{std::move(repository.error())};
+
+    auto host = parse_registry_url(host_text);
+    if (!host) {
+        return util::unexpected{error_in(in, host.error(), 0, "the host")};
     }
-    a.repository = std::move(*repository);
-    a.reference = std::string(in.substr(loc_of(ref + 1)));
-    return a;
+    const auto repo_begin = loc_of(slash + 1);
+    auto repository = oci::repository::parse(text_of(repo_begin, loc_of(ref)));
+    if (!repository) {
+        return util::unexpected{
+            error_in(in, repository.error(), repo_begin, "the repository")};
+    }
+    const auto ref_begin = loc_of(ref + 1);
+    const auto ref_text = in.substr(ref_begin);
+    std::optional<oci::reference> reference;
+    if (by_digest) {
+        auto d = oci::digest::parse(ref_text);
+        if (!d) {
+            return util::unexpected{
+                error_in(in, d.error(), ref_begin, "the digest")};
+        }
+        reference = oci::reference::digest(std::move(*d));
+    } else {
+        auto t = oci::tag::parse(ref_text);
+        if (!t) {
+            return util::unexpected{
+                error_in(in, t.error(), ref_begin, "the tag")};
+        }
+        reference = oci::reference::tag(std::move(*t));
+    }
+    return address_text{
+        .form = address_text::exact{.host = std::move(*host),
+                                    .repository = std::move(*repository),
+                                    .reference = std::move(*reference)}};
 }
 
 } // namespace uenv

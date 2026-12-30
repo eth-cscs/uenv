@@ -1147,96 +1147,177 @@ TEST_CASE("parse namespace uenv label long input", "[parse]") {
 }
 
 TEST_CASE("parse_address_text", "[parse]") {
-    using form = uenv::address_text::form;
+    using text = uenv::address_text;
     auto parse = [](std::string_view in) {
         auto r = uenv::parse_address_text(in);
         INFO(in);
-        REQUIRE(r);
+        if (!r) {
+            FAIL(r.error().message());
+        }
         return *r;
     };
-    using strings = std::vector<std::string>;
 
-    // a label: the text is not checked here
+    // a label: its text is not checked here
     for (auto in : {"", "+", "foo", "foo/26.3:v2", "+netcdf/4.9:v1@daint%gh200",
                     "foo/26.3:v2@daint", "0123456789abcdef", "foo:v1",
-                    "wombat/soup/foo:v1"}) {
+                    "wombat/soup/foo:v1", "Foo/1.0"}) {
         auto a = parse(in);
-        REQUIRE(a.kind == form::label);
-        REQUIRE(a.label == in);
+        auto* l = std::get_if<text::label>(&a.form);
+        REQUIRE(l);
+        REQUIRE(l->text == in);
     }
 
     // reg[/ns]::label
     {
         auto a = parse("build::foo/26.3:v2");
-        REQUIRE(a.kind == form::named);
-        REQUIRE(a.registry == "build");
-        REQUIRE(a.ns.empty());
-        REQUIRE(a.label == "foo/26.3:v2");
+        auto& n = std::get<text::named>(a.form);
+        REQUIRE(n.registry.string() == "build");
+        REQUIRE(!n.ns);
+        REQUIRE(n.label == "foo/26.3:v2");
     }
     {
         auto a = parse("cscs/wombat/soup::+foo/26.3:v2@daint");
-        REQUIRE(a.kind == form::named);
-        REQUIRE(a.registry == "cscs");
-        REQUIRE(a.ns == strings{"wombat", "soup"});
-        REQUIRE(a.label == "+foo/26.3:v2@daint");
+        auto& n = std::get<text::named>(a.form);
+        REQUIRE(n.registry.string() == "cscs");
+        REQUIRE(n.ns->string() == "wombat/soup");
+        REQUIRE(n.label == "+foo/26.3:v2@daint");
     }
     {
         // a label with a '.' needs a registry
         auto a = parse("deploy::foo.bar/1.0");
-        REQUIRE(a.kind == form::named);
-        REQUIRE(a.label == "foo.bar/1.0");
+        REQUIRE(std::get<text::named>(a.form).label == "foo.bar/1.0");
     }
     {
         // an empty label: each image of the registry
         auto a = parse("deploy::");
-        REQUIRE(a.kind == form::named);
-        REQUIRE(a.label.empty());
+        REQUIRE(std::get<text::named>(a.form).label.empty());
     }
 
     // a full reference
     {
         auto a = parse("ghcr.io/lab/foo:26.3-v2-3fa9c2e1d04b7a65");
-        REQUIRE(a.kind == form::reference);
-        REQUIRE(a.host == "ghcr.io");
-        REQUIRE(a.repository == strings{"lab", "foo"});
-        REQUIRE(a.reference == "26.3-v2-3fa9c2e1d04b7a65");
-        REQUIRE(!a.by_digest);
+        auto& e = std::get<text::exact>(a.form);
+        REQUIRE(e.host.string() == "https://ghcr.io");
+        REQUIRE(e.repository.string() == "lab/foo");
+        REQUIRE(e.reference.is_tag());
+        REQUIRE(e.reference.string() == "26.3-v2-3fa9c2e1d04b7a65");
     }
     {
+        // a loopback host is http
         auto a = parse("localhost:5000/wombat/soup/prgenv-gnu:v1");
-        REQUIRE(a.kind == form::reference);
-        REQUIRE(a.host == "localhost:5000");
-        REQUIRE(a.repository == strings{"wombat", "soup", "prgenv-gnu"});
-        REQUIRE(a.reference == "v1");
+        auto& e = std::get<text::exact>(a.form);
+        REQUIRE(e.host.string() == "http://localhost:5000");
+        REQUIRE(e.repository.string() == "wombat/soup/prgenv-gnu");
+        REQUIRE(e.reference.string() == "v1");
     }
     {
         auto a = parse("localhost/foo:v1");
-        REQUIRE(a.kind == form::reference);
-        REQUIRE(a.host == "localhost");
+        REQUIRE(std::get<text::exact>(a.form).host.string() ==
+                "http://localhost");
     }
     {
-        const std::string hex(64, 'a');
-        auto a = parse("ghcr.io/lab/foo@sha256:" + hex);
-        REQUIRE(a.kind == form::reference);
-        REQUIRE(a.repository == strings{"lab", "foo"});
-        REQUIRE(a.by_digest);
-        REQUIRE(a.reference == "sha256:" + hex);
+        const std::string digest = "sha256:" + std::string(64, 'a');
+        auto a = parse("ghcr.io/lab/foo@" + digest);
+        auto& e = std::get<text::exact>(a.form);
+        REQUIRE(e.repository.string() == "lab/foo");
+        REQUIRE(e.reference.is_digest());
+        REQUIRE(e.reference.string() == digest);
     }
     {
         // the tag is after the last '/': the ':' of a port is not a tag
         auto a = parse("127.0.0.1:5000/foo:v1");
-        REQUIRE(a.host == "127.0.0.1:5000");
-        REQUIRE(a.repository == strings{"foo"});
-        REQUIRE(a.reference == "v1");
+        auto& e = std::get<text::exact>(a.form);
+        REQUIRE(e.host.string() == "http://127.0.0.1:5000");
+        REQUIRE(e.repository.string() == "foo");
+        REQUIRE(e.reference.string() == "v1");
     }
 
-    // errors
-    for (auto in : {"::foo", "/a::foo", "a//b::foo", "ghcr.io/lab/foo",
-                    "localhost:5000/foo", "ghcr.io/lab/foo:", "ghcr.io/foo@",
-                    "ghcr.io//foo:v1", "ghcr.io/:v1"}) {
+    // errors, with the part and the place of the error
+    for (auto [in, why, at] :
+         std::vector<std::tuple<std::string_view, std::string_view, unsigned>>{
+             {"::foo", "the registry", 0},
+             {"/a::foo", "the registry", 0},
+             {"a b::foo", "the registry", 1},
+             {"a//b::foo", "the namespace", 2},
+             {"a/Wombat::foo", "the namespace", 2},
+             {"a/wom-::foo", "the namespace", 6},
+             {"ghcr.io/lab/foo", "a tag or a digest", 15},
+             {"localhost:5000/foo", "a tag or a digest", 18},
+             {"ghcr.io/lab/foo:", "the tag is empty", 16},
+             {"ghcr.io/foo@", "the digest is empty", 12},
+             {"ghcr.io//foo:v1", "the repository", 8},
+             {"ghcr.io/:v1", "the repository", 8},
+             {"ghcr.io/Lab/foo:v1", "the repository", 8},
+             {"ghcr.io/lab/foo-:v1", "the repository", 16},
+             {"ghcr.io/lab/foo:-v1", "the tag", 16},
+             {"ghcr.io/lab/foo@sha256:abc", "the digest", 23},
+         }) {
         INFO(in);
         auto r = uenv::parse_address_text(in);
         REQUIRE(!r);
-        REQUIRE(!r.error().message().empty());
+        INFO(r.error().message());
+        REQUIRE(r.error().detail.find(why) != std::string::npos);
+        REQUIRE(r.error().loc == at);
+        REQUIRE(r.error().input == in);
+    }
+}
+
+TEST_CASE("parse_registry_selector", "[parse]") {
+    auto url = [](std::string_view in) {
+        auto r = uenv::parse_registry_selector(in);
+        INFO(in);
+        REQUIRE(r);
+        auto* u = std::get_if<util::url>(&*r);
+        REQUIRE(u);
+        return u->string();
+    };
+    REQUIRE(url("ghcr.io/lab") == "https://ghcr.io/lab");
+    REQUIRE(url("localhost") == "http://localhost");
+    REQUIRE(url("localhost:5000") == "http://localhost:5000");
+    // a port makes a host, with no '.'
+    REQUIRE(url("myhost:5000") == "https://myhost:5000");
+    REQUIRE(url("https://jfrog/uenv") == "https://jfrog/uenv");
+    REQUIRE(url("http://ghcr.io") == "http://ghcr.io");
+
+    for (auto in : {"deploy", "build", "my-registry_2"}) {
+        auto r = uenv::parse_registry_selector(in);
+        INFO(in);
+        REQUIRE(r);
+        REQUIRE(std::get<uenv::name>(*r).string() == in);
+    }
+
+    for (auto [in, why] :
+         std::vector<std::pair<std::string_view, std::string_view>>{
+             {"", "not the name of a registry or a url"},
+             {"dep loy", "not the name of a registry or a url"},
+             {"deploy/x", "not the name of a registry or a url"},
+             {"file://x/uenv", "http or https"},
+         }) {
+        INFO(in);
+        auto r = uenv::parse_registry_selector(in);
+        REQUIRE(!r);
+        REQUIRE(r.error().detail.find(why) != std::string::npos);
+    }
+}
+
+TEST_CASE("parse_registry_url", "[parse]") {
+    auto url = [](std::string_view text) {
+        auto u = uenv::parse_registry_url(text);
+        INFO(text);
+        REQUIRE(u);
+        return u->string();
+    };
+    REQUIRE(url("jfrog.svc.cscs.ch/uenv") == "https://jfrog.svc.cscs.ch/uenv");
+    REQUIRE(url("ghcr.io") == "https://ghcr.io");
+    // a loopback host is http, unless the scheme is given
+    REQUIRE(url("localhost:5000") == "http://localhost:5000");
+    REQUIRE(url("localhost") == "http://localhost");
+    REQUIRE(url("127.0.0.1:5000/uenv") == "http://127.0.0.1:5000/uenv");
+    REQUIRE(url("[::1]:5000") == "http://[::1]:5000");
+    REQUIRE(url("https://localhost:5000") == "https://localhost:5000");
+    REQUIRE(url("http://ghcr.io") == "http://ghcr.io");
+    for (auto bad : {"file://x/uenv", "bad host/uenv", ""}) {
+        INFO(bad);
+        REQUIRE(!uenv::parse_registry_url(bad));
     }
 }

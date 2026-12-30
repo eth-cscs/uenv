@@ -12,6 +12,7 @@
 #include <oci/repository.h>
 #include <uenv/lookup.h>
 #include <uenv/name.h>
+#include <uenv/parse.h>
 #include <uenv/settings.h>
 #include <util/expected.h>
 #include <util/parse.h>
@@ -37,9 +38,9 @@ namespace uenv::registry {
 // and the image tools is in the repository "me/deploy/drafts/tools", at
 // https://ghcr.io/v2/me/deploy/drafts/tools/...
 struct target {
-    // The registry as the user spelled it, for messages only. It is one of:
+    // The registry as the user gave it, for messages only. It is one of:
     // - the name of a registry of the configuration: "deploy";
-    // - the value of --registry, as typed: "ghcr.io/lab";
+    // - the url of a registry selector: "https://ghcr.io/lab";
     // - the host of a full reference: "localhost:5000".
     // uenv never parses it again: use origin and prefix.
     std::string name;
@@ -79,26 +80,16 @@ struct address {
     std::variant<label_query, exact_object> what;
 };
 
-// Parse the url of a registry: [scheme://]host[:port][/path]. With no scheme,
-// a loopback host (localhost, 127.x.x.x or [::1]) is http, and each other
-// host is https. A scheme other than http or https is an error.
-util::expected<util::url, std::string>
-parse_registry_url(std::string_view text);
-
-// The registry of an address with no registry. registry_option is the value
-// of --registry: the name of a registry of the configuration, or a host or a
-// url, which gives a registry with no namespace. A value is a host if its
-// host part contains a '.' or a port, or is localhost, or if it has a scheme.
-// With no option, the default registry of the configuration is used.
-//
-// A name that is not a registry of the configuration is an error, that lists
-// the registries.
+// The registry of an address with no registry: the registry that selector
+// gives, else the default registry of the configuration. A url gives a
+// registry with no namespace. A name that is not a registry of the
+// configuration is an error, that lists the registries.
 util::expected<target, std::string>
 resolve_target(const configuration& cfg,
-               const std::optional<std::string>& registry_option);
+               const std::optional<registry_selector>& selector);
 
-// Parse an address of a registry, in one of the three forms (see
-// parse_address_text):
+// Parse an address of a registry (see parse_address_text), and find its
+// registry:
 //
 //   label            the registry of resolve_target
 //   reg[/ns]::label  the registry reg of the configuration. ns, if given,
@@ -109,6 +100,6 @@ resolve_target(const configuration& cfg,
 // configuration. An empty label matches each image, and "+" each layer.
 util::expected<address, std::string>
 parse_address(std::string_view text, const configuration& cfg,
-              const std::optional<std::string>& registry_option);
+              const std::optional<registry_selector>& selector);
 
 } // namespace uenv::registry

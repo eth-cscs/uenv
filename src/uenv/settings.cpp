@@ -17,7 +17,6 @@
 #include <oci/types.h>
 #include <site/site.h>
 #include <uenv/parse.h>
-#include <uenv/registry.h>
 #include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <uenv/settings.h>
@@ -656,10 +655,12 @@ parse_registries(const toml::node& input) {
                     line);
             }
         }
-        auto parsed_url = registry::parse_registry_url(*url);
+        auto parsed_url = parse_registry_url(*url);
         if (!parsed_url) {
             return make_config_error(
-                fmt::format("registries.url: {}", parsed_url.error()), line);
+                fmt::format("registries.url '{}' is not valid: {}", *url,
+                            parsed_url.error().detail),
+                line);
         }
         if (auto path = oci::split_registry(*parsed_url).prefix;
             !path.empty()) {
