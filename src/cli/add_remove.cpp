@@ -40,6 +40,8 @@ struct image_add_args {
     std::string label;
     std::string source;
     bool move = false;
+    // an env.json in place of the meta/env.json of the squashfs file
+    std::optional<std::string> meta;
 };
 
 struct image_rm_args {
@@ -66,6 +68,11 @@ argparse::command image_add_command(const global_settings& settings) {
         .complete(completion::none());
     add_cli.add_flag("move", &image_add_args::move,
                      "move the squahfs image instead of copying it.");
+    add_cli
+        .add_option("meta", &image_add_args::meta,
+                    "an env.json file to use in place of the meta/env.json "
+                    "of the squashfs file.")
+        .complete(completion::file("*.json"));
     add_cli
         .add_positional("uenv", &image_add_args::source,
                         "the squashfs file to add to the repo.")
@@ -100,16 +107,22 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// the layer config of the squashfs file sqfs, from its meta/env.json, with the
-// name, version and release of the label
+// the layer config of the squashfs file sqfs, from env_json if it is given,
+// else from the meta/env.json of the file, with the name, version and release
+// of the label
 util::expected<layer_config, std::string>
-config_of_squashfs(const fs::path& sqfs, const uenv_label& label) {
-    const auto info = find_meta_path(sqfs);
-    if (!info.env) {
-        return util::unexpected{
-            fmt::format("{} has no meta/env.json", sqfs.string())};
+config_of_squashfs(const fs::path& sqfs,
+                   const std::optional<fs::path>& env_json,
+                   const uenv_label& label) {
+    auto env = env_json;
+    if (!env) {
+        env = find_meta_path(sqfs).env;
     }
-    auto meta = v1::load_meta(*info.env);
+    if (!env) {
+        return util::unexpected{fmt::format(
+            "{} has no meta/env.json: give one with --meta", sqfs.string())};
+    }
+    auto meta = v1::load_meta(*env);
     if (!meta) {
         return util::unexpected{std::move(meta.error())};
     }
@@ -171,9 +184,24 @@ int image_add(const image_add_args& args, const global_settings& settings) {
     }
     const fs::path sqfs = *abs;
 
-    // the layer config: from meta/env.json, with the label. The uarch is a
-    // fact of the layer, and the system a fact of the image.
-    auto cfg = config_of_squashfs(sqfs, label);
+    std::optional<fs::path> env_json;
+    if (args.meta) {
+        auto meta_file = parse_path(*args.meta);
+        if (!meta_file) {
+            term::error("invalid --meta file {}: {}", *args.meta,
+                        meta_file.error().message());
+            return 1;
+        }
+        if (auto r = util::check_file(*meta_file); !r) {
+            term::error("invalid --meta file: {} {}", *args.meta, r.error());
+            return 1;
+        }
+        env_json = *meta_file;
+    }
+
+    // the layer config: from env.json, with the label. The uarch is a fact
+    // of the layer, and the system a fact of the image.
+    auto cfg = config_of_squashfs(sqfs, env_json, label);
     if (!cfg) {
         term::error("invalid source {}: {}", args.source, cfg.error());
         return 1;
@@ -345,6 +373,13 @@ std::string image_add_footer() {
         help::block{none, "this method is significantly faster for large image files, however it should"},
         help::block{none, "only be used when the original input squashfs file is no longer needed."},
         help::block{none, "The file must be on the same file system as the repository."},
+        help::linebreak{},
+        help::block{xmpl, "add a squashfs file with an env.json that is not in the file:"},
+        help::block{code,   "uenv image add --meta=./env.json myenv/24.7:v1@todi%gh200 ./store.squashfs"},
+        help::block{none, "the env.json replaces the meta/env.json of the squashfs file, if it has one."},
+        help::block{none, "Its mount point, description and views make the layer: the label gives the"},
+        help::block{none, "name, version and tag. The optional fields \"relocatable\" and \"overlay\""},
+        help::block{none, "(true or false, false if absent) are the flags of the layer."},
 
         // clang-format on
     };

@@ -402,6 +402,69 @@ EOF
     assert_output --partial "has no meta/env.json"
 }
 
+@test "image add with --meta" {
+    local RP=$TMP/meta
+    uenv repo create $RP > /dev/null
+    local env=$TMP/env.json
+    cat > $env <<EOF
+{
+    "name": "ignored",
+    "description": "from --meta",
+    "mount": "/opt/custom",
+    "relocatable": true,
+    "views": {"custom": {"description": "a custom view", "env": {"version": 1, "values": {"list": {}, "scalar": {"CUSTOM": "yes"}}}}},
+    "default-view": "custom"
+}
+EOF
+
+    # a squashfs file with no meta/env.json
+    run uenv --repo=$RP image add dingo/24:v1@arapiles%zen3 $DATA/v1-repos/no-meta.squashfs
+    assert_failure
+    assert_output --partial "give one with --meta"
+    run uenv --repo=$RP image add --meta=$env dingo/24:v1@arapiles%zen3 $DATA/v1-repos/no-meta.squashfs
+    assert_success
+    run uenv --repo=$RP image inspect --json dingo/24:v1
+    assert_success
+    # the label gives the name: the name in env.json is not used
+    assert_equal "$(echo "$output" | jq -r '.label')" "dingo/24:v1"
+    assert_equal "$(echo "$output" | jq -r '.description')" "from --meta"
+    assert_equal "$(echo "$output" | jq -r '.layers[0].mount')" "/opt/custom"
+    assert_equal "$(echo "$output" | jq -r '.layers[0].relocatable')" "true"
+    assert_equal "$(echo "$output" | jq -r '.layers[0].overlay')" "false"
+    assert_equal "$(echo "$output" | jq -r '.default_views[0]')" "custom"
+
+    # the env.json replaces the meta/env.json of the file
+    run uenv --repo=$RP image add --meta $env wombat/24:v1 $SQFS_LIB/apptool/standalone/tool.squashfs
+    assert_success
+    run uenv --repo=$RP image inspect --json wombat/24:v1
+    assert_equal "$(echo "$output" | jq -r '.layers[0].mount')" "/opt/custom"
+    assert_equal "$(echo "$output" | jq -c '[.views | keys[]]')" '["custom"]'
+    # the same file with its own meta/env.json is a different layer
+    run uenv --repo=$RP image add numbat/24:v1 $SQFS_LIB/apptool/standalone/tool.squashfs
+    assert_success
+    run uenv --repo=$RP image inspect --json numbat/24:v1
+    assert_equal "$(echo "$output" | jq -r '.layers[0].mount')" "/user-tools"
+    assert_equal "$(echo "$output" | jq -r '.layers[0].relocatable')" "false"
+
+    # an overlay layer on its own
+    sed -e 's/"relocatable": true/"overlay": true/' $env > $TMP/overlay.json
+    run uenv --repo=$RP image add --meta=$TMP/overlay.json +patch/1:v1 $SQFS_LIB/apptool/standalone/app42.squashfs
+    assert_success
+    run uenv --repo=$RP image inspect --json +patch/1:v1
+    assert_equal "$(echo "$output" | jq -r '.layers[0].overlay')" "true"
+
+    # an env.json that is not there, or not valid
+    run uenv --repo=$RP image add --meta=$TMP/none.json bilby/24:v1 $SQFS_LIB/apptool/standalone/app42.squashfs
+    assert_failure
+    assert_output --partial "invalid --meta file"
+    echo '{"mount": "/opt/x", "relocatable": "yes"}' > $TMP/bad.json
+    run uenv --repo=$RP image add --meta=$TMP/bad.json bilby/24:v1 $SQFS_LIB/apptool/standalone/app42.squashfs
+    assert_failure
+    assert_output --partial "the field 'relocatable' is not true or false"
+    run uenv --repo=$RP image ls --no-header bilby
+    assert_output ""
+}
+
 @test "image add a layer" {
     local RP=$TMP/layer
     local sqfs=$SQFS_LIB/apptool/standalone
