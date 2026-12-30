@@ -21,10 +21,10 @@
 #include <vector>
 
 #include <argparse/complete.h>
-#include <uenv/meta.h>
+#include <uenv/label_config.h>
+#include <uenv/record_print.h>
 #include <uenv/repo_config.h>
-#include <uenv/repository.h>
-#include <uenv/uenv.h>
+#include <uenv/session.h>
 #include <util/envvars.h>
 
 namespace uenv {
@@ -48,69 +48,78 @@ std::vector<candidate> complete_path(std::string_view prefix,
                                      const path_filter& filter,
                                      const envvars::state& env);
 
-// The labels of the records, as name/version:tag. Only the records on
-// `system` (if set) are offered, unless the user has typed '@' to give the
-// system, in which case the labels of every system are offered with it.
-// Once '%' has been typed the uarch is added.
+// The labels of the records, as name/version:release. Without the layer
+// marker '+', the labels of the images are offered, and with it the labels of
+// the layers. Only the records on `system` (if set) are offered, unless the
+// user has typed '@' to give the system, in which case the labels of every
+// system are offered with it. Once '%' has been typed the uarch is added. The
+// system and the uarch are the values of the label keys: a record that does
+// not have a key is offered on each system, with no value for the key.
 std::vector<candidate> complete_label(std::string_view prefix,
-                                      const std::vector<uenv_record>& records,
-                                      const std::optional<std::string>& system);
+                                      const std::vector<object_record>& records,
+                                      const std::optional<std::string>& system,
+                                      const label_keys& keys);
 
-// A uenv description: a label, or a path to a squashfs file, either of which
-// can be followed by :mount-point. Squashfs files are offered if the prefix
-// looks like a path (a relative path must start with ./ to be read as one),
-// and in the current directory if nothing has been typed and there are no
-// labels to offer.
+// One uenv of the list of uenv run and uenv start: [alias=][+]label or a path
+// to a squashfs file, either of which can be followed by :mount-point. The
+// alias is not completed. Squashfs files are offered if the prefix looks like
+// a path (a relative path must start with ./ to be read as one), and in the
+// current directory if nothing has been typed and there are no labels to
+// offer.
 std::vector<candidate> complete_uenv(std::string_view prefix,
-                                     const std::vector<uenv_record>& records,
+                                     const std::vector<object_record>& records,
                                      const std::optional<std::string>& system,
+                                     const label_keys& keys,
                                      const envvars::state& env);
 
-// A comma separated list of uenv descriptions (uenv start, uenv run).
-std::vector<candidate> complete_uenv_list(
-    std::string_view prefix, const std::vector<uenv_record>& records,
-    const std::optional<std::string>& system, const envvars::state& env);
-
-// A comma separated list of views (--view), of the uenvs named on the command
-// line: `uenvs` pairs the name of each uenv with its meta data. Views are
-// given as view, or as uenv:view when more than one uenv is named or once ':'
-// has been typed.
+// A comma separated list of uenvs (uenv start, uenv run).
 std::vector<candidate>
-complete_views(std::string_view prefix,
-               const std::vector<std::pair<std::string, v1::meta>>& uenvs);
+complete_uenv_list(std::string_view prefix,
+                   const std::vector<object_record>& records,
+                   const std::optional<std::string>& system,
+                   const label_keys& keys, const envvars::state& env);
 
-// The records of a namespace in a remote registry, by name: empty if none are
-// known.
-using namespace_records =
-    std::function<std::vector<uenv_record>(const std::string&)>;
+// A comma separated list of views (--view), of the session of the uenvs on
+// the command line: each image view, with the name that the session gives it
+// (view, or uenv:view), and each layer view, as alias:view.
+std::vector<candidate> complete_views(std::string_view prefix,
+                                      const session& s);
 
-// The namespaces of a remote registry, as namespace::
+// The records of a registry, by the text before the "::" of an address: empty
+// if none are known.
+using registry_records =
+    std::function<std::vector<object_record>(const std::string&)>;
+
+// The registries, as registry::
 std::vector<candidate>
-complete_namespace(std::string_view prefix,
-                   const std::vector<std::string>& names);
+complete_registry(std::string_view prefix,
+                  const std::vector<std::string>& registries);
 
-// A label in a remote registry, namespace::name/version:tag, with the labels
-// of each namespace given by `records` (see complete_label). If
-// `default_namespace` is set, the labels in it are offered without a
-// namespace, and the namespaces are offered once something has been typed
-// (uenv image pull). Otherwise the namespaces are offered first (uenv image
-// delete).
+// A label in a registry, registry::[+]label, with the records of each registry
+// given by `records` (see complete_label). If `default_registry` is set, the
+// labels in it are offered without a registry, and the registries are offered
+// once something has been typed (uenv image pull). Otherwise the registries
+// are offered first (uenv image delete).
 std::vector<candidate> complete_registry_label(
-    std::string_view prefix, const std::vector<std::string>& namespaces,
-    const std::optional<std::string>& default_namespace,
-    const namespace_records& records, const std::optional<std::string>& system);
+    std::string_view prefix, const std::vector<std::string>& registries,
+    const std::optional<std::string>& default_registry,
+    const registry_records& records, const std::optional<std::string>& system,
+    const label_keys& keys);
 
-// The destination of a uenv that is copied or pushed to a registry: a
-// namespace, then namespace::name/version: of the source, leaving the tag to
-// the user. Once '@' follows the tag, the source's @system%uarch is offered.
+// The destination of an image that is copied or pushed to a registry: a
+// registry, then registry::name/version: of the source, leaving the release to
+// the user. Once '@' follows the release, the source's @system%uarch is
+// offered. The label of a layer can not change, so for a layer only the
+// registry is offered.
+std::vector<candidate> complete_registry_destination(
+    std::string_view prefix, const std::vector<std::string>& registries,
+    const std::vector<object_record>& sources, const label_keys& keys);
+
+// The systems that the records are for: the values of the label key at.
 std::vector<candidate>
-complete_registry_destination(std::string_view prefix,
-                              const std::vector<std::string>& namespaces,
-                              const std::vector<uenv_record>& sources);
-
-// The systems that the records are for.
-std::vector<candidate> complete_system(std::string_view prefix,
-                                       const std::vector<uenv_record>& records);
+complete_system(std::string_view prefix,
+                const std::vector<object_record>& records,
+                const label_keys& keys);
 
 // A comma separated list of repositories (--repo): each is the name of a
 // configured repository, a path, or name=path.
