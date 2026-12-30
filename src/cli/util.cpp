@@ -20,7 +20,6 @@
 
 #include <oci/auth.h>
 #include <oci/types.h>
-#include <site/site.h>
 #include <uenv/parse.h>
 #include <uenv/settings.h>
 
@@ -28,24 +27,6 @@
 #include "util.h"
 
 namespace uenv {
-
-util::expected<v1::repository, std::string>
-fetch_registry_listing(const global_settings& settings,
-                       const std::string& nspace) {
-    if (!settings.config.registry) {
-        return util::unexpected{
-            "registry is not configured: add a [registry] section to your "
-            "uenv configuration file"};
-    }
-    auto listing =
-        site::registry_listing(settings.config.registry->listing_url, nspace,
-                               user_cache_path(settings.calling_environment));
-    if (!listing) {
-        return util::unexpected{fmt::format(
-            "unable to get a listing of the uenv: {}", listing.error())};
-    }
-    return listing;
-}
 
 util::expected<std::optional<oci::credentials>, std::string>
 resolve_registry_credentials(const envvars::state& env,
@@ -189,60 +170,6 @@ void transfer_bar::stop() {
 std::unique_ptr<transfer_bar> make_transfer_bar(std::uint64_t total_bytes,
                                                 std::string message) {
     return std::make_unique<transfer_bar>(total_bytes, std::move(message));
-}
-
-util::expected<squashfs_image, std::string> validate_squashfs_image(
-    const std::string& path,
-    std::function<void(std::uint64_t done, std::uint64_t total)>
-        hash_progress) {
-    namespace fs = std::filesystem;
-
-    squashfs_image img{};
-
-    auto file = uenv::parse_path(path);
-    if (!file) {
-        return util::unexpected{fmt::format("invalid squashfs file {}: {}",
-                                            path, file.error().message())};
-    }
-    img.sqfs = *file;
-    if (auto r = util::check_file(img.sqfs); !r) {
-        return util::unexpected{
-            fmt::format("invalid squashfs: {} {}", path, r.error())};
-    }
-    if (auto abs = util::absolute_path(img.sqfs)) {
-        img.sqfs = *abs;
-    } else {
-        return util::unexpected{
-            fmt::format("invalid squashfs file {}: {}", path, abs.error())};
-    }
-    spdlog::info("found squashfs {}", img.sqfs);
-
-    if (auto p = util::unsquashfs_tmp(img.sqfs, "meta")) {
-        img.meta = p.value() / "meta";
-    } else {
-        spdlog::info("no meta data in {}", img.sqfs);
-    }
-
-    std::error_code ec;
-    const auto total = fs::file_size(img.sqfs, ec);
-    // report the total up front, so a caller's bar appears before the first
-    // chunk is hashed rather than after it.
-    if (hash_progress) {
-        hash_progress(0u, ec ? 0u : total);
-    }
-    auto hash = util::sha256_file(img.sqfs, [&](std::uint64_t hashed) {
-        if (hash_progress) {
-            hash_progress(hashed, ec ? 0u : total);
-        }
-    });
-    if (!hash) {
-        spdlog::error("{}", hash.error());
-        return util::unexpected{fmt::format(
-            "unable to calculate sha256 of squashfs file {}", img.sqfs)};
-    }
-    img.hash = hash.value();
-
-    return img;
 }
 
 } // namespace uenv
