@@ -87,6 +87,13 @@ bool matches(const label_query& q, bool layer, const label_config& label,
 util::expected<object_record, std::string>
 find_unique_record(listing& l, const label_query& q);
 
+// The records of the store s that match q, for a listing: the images, or with
+// the layer marker each layer, in the order of the store. A layer on its own
+// is a building block, with its size and the time of its add. An object that
+// matches q and q.by_id is listed once.
+util::expected<std::vector<object_record>, std::string>
+find_records(store& s, const label_query& q);
+
 // A repository of the configuration, open to read.
 struct opened_store {
     repo_description repo;

@@ -20,20 +20,11 @@
 #include <util/sha.h>
 
 #include <oci/auth.h>
-#include <uenv/repository.h>
 #include <util/url.h>
 
 namespace uenv {
 
 struct global_settings;
-
-// The listing of namespace `nspace` of the configured registry, from the
-// listing service. The listing is also saved in the user's cache, which is
-// what tab completion of registry labels reads. The error is a complete
-// message for the user.
-util::expected<v1::repository, std::string>
-fetch_registry_listing(const global_settings& settings,
-                       const std::string& nspace);
 
 // Resolve registry credentials for the registry named by `registry_url`, trying
 // (in order) an explicit --token, the uenv token store
@@ -81,45 +72,9 @@ class transfer_bar {
 std::unique_ptr<transfer_bar> make_transfer_bar(std::uint64_t total_bytes,
                                                 std::string message);
 
-struct squashfs_image {
-    // the absolute path of the squashfs file
-    std::filesystem::path sqfs;
-
-    // a temporary path containing the meta data
-    std::optional<std::filesystem::path> meta;
-
-    // the sha256 hash of the file
-    util::sha256 hash;
-};
-
-// Hashing the squashfs reads the whole file, which takes minutes for a
-// multi-GB image. `hash_progress`, when set, is called with the cumulative
-// bytes hashed and the total, so a caller can drive a progress bar. It is
-// called once with (0, total) before hashing begins.
-util::expected<squashfs_image, std::string> validate_squashfs_image(
-    const std::string& path,
-    std::function<void(std::uint64_t done, std::uint64_t total)> hash_progress =
-        {});
-
 std::vector<std::string>
 squashfs_mount_args(const envvars::state& calling_environment,
                     const std::vector<std::string>& mounts, bool join,
                     int verbosity, const std::vector<std::string>& args);
 
 } // namespace uenv
-
-template <> class fmt::formatter<uenv::squashfs_image> {
-  public:
-    // parse format specification and store it:
-    constexpr auto parse(format_parse_context& ctx) {
-        return ctx.end();
-    }
-    // format a value using stored specification:
-    template <typename FmtContext>
-    constexpr auto format(uenv::squashfs_image const& img,
-                          FmtContext& ctx) const {
-        return fmt::format_to(ctx.out(),
-                              "squashfs_file(path {}, meta {}, hash {})",
-                              img.sqfs, img.meta, img.hash);
-    }
-};

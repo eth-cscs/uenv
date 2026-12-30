@@ -225,6 +225,63 @@ TEST_CASE("lookup: parse_label_query", "[lookup]") {
     }
 }
 
+TEST_CASE("lookup: find_records", "[lookup]") {
+    two_repos r;
+    auto& s = r.stores[1].s;
+    const auto base = layer_in(s, r.dir, "prgenv-gnu", "/user-environment");
+    const auto tools = layer_in(s, r.dir, "tools", "/opt/tools");
+    const auto a = add_image(s, "py-env", "1.0", "daint", {base});
+    const auto b = add_image(s, "py-env", "2.0", "daint", {base});
+    const auto d = add_image(s, "dev-env", "1.0", "eiger", {base});
+    add_layer(s, tools);
+    using kind = uenv::object_record::kind_t;
+    auto digests = [](const std::vector<uenv::object_record>& records) {
+        std::vector<oci::digest> out;
+        for (const auto& record : records) {
+            out.push_back(record.digest);
+        }
+        return out;
+    };
+
+    // the images, in the order of the store
+    auto f = uenv::find_records(s, query("py-env"));
+    REQUIRE(f);
+    REQUIRE(digests(*f) == std::vector{a, b});
+    REQUIRE((*f)[0].kind == kind::image);
+    REQUIRE((*f)[0].time);
+    f = uenv::find_records(s, uenv::label_query{});
+    REQUIRE(f);
+    REQUIRE(digests(*f) == std::vector{d, a, b});
+    // a partial name
+    auto q = query("py");
+    REQUIRE(uenv::find_records(s, q).value().empty());
+    q.query.partial_name = true;
+    REQUIRE(digests(uenv::find_records(s, q).value()) == std::vector{a, b});
+
+    // each layer: a layer on its own is a building block, with its time
+    f = uenv::find_records(s, uenv::label_query{.layer = true});
+    REQUIRE(f);
+    REQUIRE(digests(*f) == std::vector{*base.digest(), *tools.digest()});
+    REQUIRE((*f)[0].kind == kind::layer);
+    REQUIRE_FALSE((*f)[0].building_block);
+    REQUIRE_FALSE((*f)[0].time);
+    REQUIRE((*f)[1].building_block);
+    REQUIRE((*f)[1].time);
+    REQUIRE((*f)[1].size > 0u);
+
+    // an id is listed once, also when the name matches it too
+    const auto id = std::string{a.hex()}.substr(0, 16);
+    f = uenv::find_records(s, query(id));
+    REQUIRE(f);
+    REQUIRE(digests(*f) == std::vector{a});
+    // an image whose name is the id of another: both are listed
+    const auto e = add_image(s, id.c_str(), "1.0", "daint", {base});
+    f = uenv::find_records(s, query(id));
+    REQUIRE(f);
+    REQUIRE(digests(*f) == std::vector{e, a});
+    REQUIRE(uenv::find_records(s, query("tools")).value().empty());
+}
+
 TEST_CASE("lookup: find_unique_object", "[lookup]") {
     two_repos r;
     const auto base1 =
@@ -401,6 +458,14 @@ TEST_CASE("lookup: matches a record query", "[lookup]") {
     REQUIRE(uenv::matches(uenv::record_query{}, label, d));
     REQUIRE(uenv::matches({.name = n("app"), .version = n("2.0")}, label, d));
     REQUIRE_FALSE(uenv::matches({.name = n("other")}, label, d));
+    // a partial name: each name that starts with it
+    REQUIRE(uenv::matches({.name = n("ap"), .partial_name = true}, label, d));
+    REQUIRE(uenv::matches({.name = n("app"), .partial_name = true}, label, d));
+    REQUIRE_FALSE(uenv::matches({.name = n("ap")}, label, d));
+    REQUIRE_FALSE(
+        uenv::matches({.name = n("pp"), .partial_name = true}, label, d));
+    REQUIRE_FALSE(
+        uenv::matches({.name = n("app2"), .partial_name = true}, label, d));
     REQUIRE_FALSE(uenv::matches({.version = n("3.0")}, label, d));
     REQUIRE_FALSE(uenv::matches({.release = n("v2")}, label, d));
     REQUIRE(uenv::matches({.meta = {{n("system"), "daint"}}}, label, d));

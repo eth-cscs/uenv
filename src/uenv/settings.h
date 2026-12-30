@@ -16,7 +16,7 @@
 #include <uenv/name.h>
 #include <uenv/registry_url.h>
 #include <uenv/repo_config.h>
-#include <uenv/repository.h>
+#include <uenv/store.h>
 #include <util/envvars.h>
 #include <util/url.h>
 
@@ -166,8 +166,7 @@ user_cache_path(const envvars::state& calling_env);
 // create) that need to pick one repo to modify.
 // it will create the default repo, if one has been specified but has not yet
 // been created.
-util::expected<v1::repository, std::string>
-concretise_user_repo(const configuration&);
+util::expected<store, std::string> concretise_user_repo(const configuration&);
 
 } // namespace uenv
 

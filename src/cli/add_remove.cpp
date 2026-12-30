@@ -3,25 +3,29 @@
 
 // vim: ts=4 sts=4 sw=4 et
 
-#include <fstream>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <string>
+#include <system_error>
+#include <vector>
 
 #include <fmt/core.h>
 #include <fmt/ranges.h>
 #include <fmt/std.h>
 #include <spdlog/spdlog.h>
 
-#include <oci/digest.h>
-#include <oci/manifest.h>
-#include <uenv/env.h>
+#include <uenv/label_config.h>
+#include <uenv/lookup.h>
+#include <uenv/meta.h>
+#include <uenv/oci_format.h>
 #include <uenv/parse.h>
-#include <uenv/print.h>
-#include <uenv/repository.h>
+#include <uenv/settings.h>
+#include <uenv/squashfs_layer.h>
+#include <uenv/store.h>
+#include <uenv/v1_meta.h>
 #include <util/expected.h>
 #include <util/fs.h>
-#include <util/sha.h>
-#include <util/subprocess.h>
 
 #include "add_remove.h"
 #include "help.h"
@@ -36,12 +40,9 @@ struct image_add_args {
     std::string label;
     std::string source;
     bool move = false;
+    // an env.json in place of the meta/env.json of the squashfs file
+    std::optional<std::string> meta;
 };
-
-std::string format_as(const image_add_args& args) {
-    return fmt::format("{{source: '{}', label: '{}'}}", args.source,
-                       args.label);
-}
 
 struct image_rm_args {
     std::string label;
@@ -62,16 +63,21 @@ argparse::command image_add_command(const global_settings& settings) {
     add_cli
         .add_positional("label", &image_add_args::label,
                         "the label of the uenv created in the repo, of the "
-                        "form name/version:tag@system%uarch")
+                        "form [+]name/version:tag[@system][%uarch]")
         .required()
         .complete(completion::none());
     add_cli.add_flag("move", &image_add_args::move,
                      "move the squahfs image instead of copying it.");
     add_cli
+        .add_option("meta", &image_add_args::meta,
+                    "an env.json file to use in place of the meta/env.json "
+                    "of the squashfs file.")
+        .complete(completion::file("*.json"));
+    add_cli
         .add_positional("uenv", &image_add_args::source,
-                        "the label or squashfs file to add to the repo.")
+                        "the squashfs file to add to the repo.")
         .required()
-        .complete(completion::custom("uenv"));
+        .complete(completion::file("*.squashfs"));
     add_cli.action([&settings](const image_add_args& args) {
         return image_add(args, settings);
     });
@@ -99,488 +105,250 @@ argparse::command image_rm_command(const global_settings& settings) {
 
 namespace {
 
+namespace fs = std::filesystem;
+
+// the layer config of the squashfs file sqfs, from env_json if it is given,
+// else from the meta/env.json of the file, with the name, version and release
+// of the label
+util::expected<layer_config, std::string>
+config_of_squashfs(const fs::path& sqfs,
+                   const std::optional<fs::path>& env_json,
+                   const uenv_label& label) {
+    auto env = env_json;
+    if (!env) {
+        env = find_meta_path(sqfs).env;
+    }
+    if (!env) {
+        return util::unexpected{fmt::format(
+            "{} has no meta/env.json: give one with --meta", sqfs.string())};
+    }
+    auto meta = v1::load_meta(*env);
+    if (!meta) {
+        return util::unexpected{std::move(meta.error())};
+    }
+    return v1::make_layer_config(
+        *meta, v1::v1_label{*label.name, *label.version, *label.tag});
+}
+
 int image_add(const image_add_args& args, const global_settings& settings) {
-    namespace fs = std::filesystem;
-    spdlog::info("image_add: trying to add uenv {} with label {} ... {}",
-                 args.source, args.label, args);
+    spdlog::info("image_add: trying to add uenv {} with label {}", args.source,
+                 args.label);
 
     //
     // parse the cli args
     //
 
     // the label is the label that will be given to the uenv added to the repo
-    auto label = uenv::parse_uenv_label(args.label);
-    if (!label) {
+    auto marked = parse_marked_label(args.label);
+    if (!marked) {
         term::error("the label {} is not valid: {}", args.label,
-                    label.error().message());
+                    marked.error().message());
         return 1;
     }
-    if (!label->fully_qualified()) {
-        term::error(
-            "the label {} must provide at name/version:tag@system%uarch",
-            args.label);
+    const bool as_layer = marked->layer;
+    const auto& label = marked->label;
+    if (!label.name || !label.version || !label.tag) {
+        term::error("the label {} must provide at least name/version:tag",
+                    args.label);
+        return 1;
+    }
+    // only an image holds facts about a deployment, such as the system
+    if (as_layer && label.system) {
+        term::error("the label {} gives a system: a layer on its own has no "
+                    "system",
+                    args.label);
+        return 1;
+    }
+    const auto& keys = settings.config.label;
+    auto fields = label_fields_of(label, keys);
+    if (!fields) {
+        term::error("the label {} is not valid: {}", args.label,
+                    fields.error());
         return 1;
     }
 
-    // the source can be either the path of a squashfs file, or a label
-    uenv_description source;
-    if (const auto parse = parse_uenv_description(args.source); !parse) {
-        term::error("invalid uenv specification: {}", parse.error().message());
-        return 1;
-    } else {
-        source = parse.value();
-    }
-
-    // derive the full description of the source uenv.
-    const auto env = resolve_uenv(source, settings.config.repos);
-    if (!env) {
-        term::error("{}", env.error());
+    auto file = parse_path(args.source);
+    if (!file) {
+        term::error("invalid squashfs file {}: {}", args.source,
+                    file.error().message());
         return 1;
     }
+    if (auto r = util::check_file(*file); !r) {
+        term::error("invalid squashfs: {} {}", args.source, r.error());
+        return 1;
+    }
+    auto abs = util::absolute_path(*file);
+    if (!abs) {
+        term::error("invalid squashfs file {}: {}", args.source, abs.error());
+        return 1;
+    }
+    const fs::path sqfs = *abs;
 
-    const bool from_label = (bool)env->record;
-
-    util::expected<squashfs_image, std::string> sqfs;
-    if (from_label) {
-        sqfs = squashfs_image{env->sqfs_path, env->meta_path, env->record->sha};
-    } else {
-        // hashing the image reads the whole file, so show progress for it. The
-        // bar is created on the first callback, once the size is known.
-        std::unique_ptr<uenv::transfer_bar> prepare_bar;
-        sqfs = uenv::validate_squashfs_image(
-            env->sqfs_path,
-            [&prepare_bar, &env](std::uint64_t done, std::uint64_t total) {
-                if (!prepare_bar) {
-                    prepare_bar = uenv::make_transfer_bar(
-                        total, fmt::format("preparing {}",
-                                           env->sqfs_path.filename().string()));
-                }
-                prepare_bar->update(done);
-            });
-        // stop the bar before anything else is printed, so that an error
-        // message does not land on the bar's line.
-        if (prepare_bar) {
-            prepare_bar->finish();
-        }
-        if (!sqfs) {
-            term::error("invalid source {}: {}", args.source, sqfs.error());
+    std::optional<fs::path> env_json;
+    if (args.meta) {
+        auto meta_file = parse_path(*args.meta);
+        if (!meta_file) {
+            term::error("invalid --meta file {}: {}", *args.meta,
+                        meta_file.error().message());
             return 1;
         }
-    }
-
-    spdlog::info("image_add: trying to add uenv {} with label {}", args.source,
-                 *label);
-
-    //
-    // if this is a newly added squashfs file (not a retag of an existing
-    // repo entry), mint the manifest that identifies it: its sha256 becomes
-    // the <hash> used to store and index it, and it is persisted alongside
-    // the image so that a later `uenv image push` can reuse it verbatim
-    // instead of minting a new one. `created` is derived from the squashfs
-    // file's own creation date, rather than the current time, so that
-    // re-adding identical squashfs content always mints the same manifest
-    // (and hence hash), preserving the existing_hash dedup check below.
-    //
-    sha256 image_hash = sqfs->hash;
-    std::optional<std::string> manifest_body;
-    if (!from_label) {
-        const auto creation_date = util::file_creation_date(sqfs->sqfs);
-        if (!creation_date) {
-            term::error("unable to add the uenv: {}", creation_date.error());
+        if (auto r = util::check_file(*meta_file); !r) {
+            term::error("invalid --meta file: {} {}", *args.meta, r.error());
             return 1;
         }
-        auto created = oci::rfc3339(*creation_date);
-        std::error_code size_ec;
-        const auto sqfs_size = fs::file_size(sqfs->sqfs, size_ec);
-        if (size_ec) {
-            term::error("unable to read the size of {}: {}",
-                        sqfs->sqfs.string(), size_ec.message());
-            return 1;
-        }
-        auto m = oci::make_squashfs_manifest(oci::digest::sha256(sqfs->hash),
-                                             sqfs_size, created);
-        manifest_body = oci::serialize_manifest(m);
-        spdlog::debug("image_add: creating manifest {}", *manifest_body);
-
-        image_hash = util::sha256_string(*manifest_body);
-        spdlog::debug("image_add: manifest hash {}", image_hash);
+        env_json = *meta_file;
     }
+
+    // the layer config: from env.json, with the label. The uarch is a fact
+    // of the layer, and the system a fact of the image.
+    auto cfg = config_of_squashfs(sqfs, env_json, label);
+    if (!cfg) {
+        term::error("invalid source {}: {}", args.source, cfg.error());
+        return 1;
+    }
+    std::map<uenv::name, std::string> image_meta;
+    if (auto it = fields->meta.find(keys.at); it != fields->meta.end()) {
+        image_meta.insert(*it);
+        fields->meta.erase(it);
+    }
+    cfg->label = with_fields(cfg->label, *fields);
 
     // Open the repository
-    auto store = uenv::concretise_user_repo(settings.config);
+    auto store = concretise_user_repo(settings.config);
     if (!store) {
         term::error("unable to open repo: {}", store.error());
         return 1;
     }
 
-    spdlog::debug("image_add: using repo {}", store->path());
-
     // check whether the label already exists in the repo
-    bool existing_label = false;
     {
-        auto results = store->query(*label);
-        if (!results) {
-            term::error(
-                "image_add: internal error search repository for {}\n  {}",
-                *label, results.error());
+        auto q =
+            query_of_label(as_layer, label, keys, std::nullopt, args.label);
+        if (!q) {
+            term::error("the label {} is not valid: {}", args.label, q.error());
+            return 1;
         }
-        existing_label = !results->empty();
-
-        if (existing_label) {
-            term::error("image_add: a uenv already exists with the label {}",
-                        *label);
+        q->by_id.reset();
+        auto existing = find_records(*store, *q);
+        if (!existing) {
+            term::error("unable to query the repository: {}", existing.error());
+            return 1;
+        }
+        if (!existing->empty()) {
+            term::error("a uenv already exists with the label {}", args.label);
             return 1;
         }
     }
 
-    // check whether the hash already exists in the repo
-
-    const auto uenv_paths = store->uenv_paths(image_hash);
-    const bool source_in_repo = util::is_child(sqfs->sqfs, uenv_paths.root);
-
-    // If a sqfs file is already in repo then it must be added using:
-    //   uenv image add <new-label> <existing-label>
-    if (source_in_repo && !from_label) {
-        term::error(
-            "image_add: Trying to add a squashfs file which is already "
-            "in the repository. Add using a label instead of squashfs.");
-        return 1;
-    }
-
-    // check whether repository already contains an image with the same
-    // hash
-    {
-        uenv_label hash_label{image_hash.string()};
-        auto results = store->query(hash_label);
-        if (!results) {
-            term::error(
-                "image_add: internal error search repository for {}\n  {}",
-                *label, results.error());
-        }
-        const auto existing_hash = !results->empty();
-
-        if (existing_hash && !from_label) {
-            term::error("a uenv with the same sha {} is already in the repo",
-                        image_hash);
-            return 1;
-        }
-    }
-
-    // If copying the squashfs file into the repository
-    // Create the path <repo>/images/<hash> and populate with meta data,
-    // manifest and the image iteself.
-    if (!source_in_repo) {
-        // create the path inside the repo
-        std::error_code ec;
-        // if the path exists, delete it: it was probably caused by an aborted
-        // `image add` or `image pull` command that did not complete the
-        // download and database update.
-        if (util::path_exists(uenv_paths.store)) {
-            spdlog::debug("image_add: remove the target path {} before copying",
-                          uenv_paths.store.string());
-            fs::remove_all(uenv_paths.store, ec);
-            if (ec) {
-                spdlog::error("unable to remove path {}: {}",
-                              uenv_paths.store.string(), ec.message());
-                term::error("unable to add the uenv");
-                return 1;
-            }
-        }
-
-        fs::create_directories(uenv_paths.store, ec);
-        if (ec) {
-            spdlog::error("unable to create path {}: {}",
-                          uenv_paths.store.string(), ec.message());
-            term::error("unable to add the uenv");
-            return 1;
-        }
-
-        spdlog::debug("image_add: repo path {}", uenv_paths.store);
-
-        // copy the meta data into the repo
-        if (sqfs->meta) {
-            fs::copy_options options{};
-            options |= fs::copy_options::recursive;
-            fs::copy(sqfs->meta.value(), uenv_paths.meta, options, ec);
-            if (ec) {
-                spdlog::error("unable to copy meta data to {}: {}",
-                              uenv_paths.meta.string(), ec.message());
-                term::error("unable to add the uenv");
-                return 1;
-            }
-            spdlog::debug("image_add: added meta path {}", sqfs->meta.value());
-        }
-
-        // copy or move the squashfs file
-        if (!args.move) {
-            spdlog::debug("image_add: copying {} to {}", sqfs->sqfs,
-                          uenv_paths.squashfs);
-            // record the source modification time so that it can be preserved
-            // on the copy: fs::copy_file stamps the destination with the
-            // current time, whereas fs::rename (the move case) keeps the source
-            // time.
-            std::error_code tec;
-            const auto src_time = fs::last_write_time(sqfs->sqfs, tec);
-            fs::copy_file(sqfs->sqfs, uenv_paths.squashfs, ec);
-            if (ec) {
-                spdlog::error("unable to copy squashfs image {} to {}: {}",
-                              sqfs->sqfs.string(), uenv_paths.squashfs.string(),
-                              ec.message());
-                term::error("unable to add the uenv");
-                return 1;
-            }
-            // preserve the source modification time on the copy so that the
-            // creation date recorded in the repository matches the source.
-            if (!tec) {
-                fs::last_write_time(uenv_paths.squashfs, src_time, tec);
-            }
-            if (tec) {
-                spdlog::warn(
-                    "image_add: unable to preserve modification time on {}: {}",
-                    uenv_paths.squashfs.string(), tec.message());
-            }
+    // copy the squashfs file into the repository, or link it for a move.
+    // Hashing reads the whole file, so show progress for it.
+    std::error_code ec;
+    const auto size = fs::file_size(sqfs, ec);
+    auto bar = make_transfer_bar(
+        ec ? 0u : size, fmt::format("adding {}", sqfs.filename().string()));
+    auto progress = [&bar](std::uint64_t done) { bar->update(done); };
+    auto stored = args.move ? store->link_file(sqfs, progress)
+                            : store->put_file(sqfs, progress);
+    // stop the bar before anything else is printed, so that an error message
+    // does not land on the bar's line.
+    if (stored) {
+        bar->finish();
+    } else {
+        bar->stop();
+        if (args.move) {
+            term::error("unable to add the uenv: {}\n{}", stored.error(),
+                        help::item{help::block{
+                            help::block::admonition::note,
+                            fmt::format("check that the file {} is on the "
+                                        "same filesystem as the repository.",
+                                        sqfs.string())}});
         } else {
-            spdlog::debug("image_add: moving {} to {}", sqfs->sqfs,
-                          uenv_paths.squashfs);
-            fs::rename(sqfs->sqfs, uenv_paths.squashfs, ec);
-            if (ec) {
-                spdlog::error("unable to move squashfs image {} to {}: {}",
-                              sqfs->sqfs.string(), uenv_paths.squashfs.string(),
-                              ec.message());
-                term::error("unable to add the uenv\n{}",
-                            help::item{help::block{
-                                help::block::admonition::note,
-                                fmt::format("check that the file {} is on the "
-                                            "same filesystem as "
-                                            "the repository, and that you have "
-                                            "write access to it.",
-                                            sqfs->sqfs.string())}});
-                return 1;
-            }
+            term::error("unable to add the uenv: {}", stored.error());
         }
+        return 1;
+    }
 
-        // add the manifest alongside the image
-        if (manifest_body) {
-            std::ofstream mfid(uenv_paths.manifest);
-            mfid << *manifest_body;
-            if (!mfid) {
-                spdlog::error("unable to write manifest to {}",
-                              uenv_paths.manifest.string());
-                term::error("unable to add the uenv");
-                return 1;
-            }
+    auto objects =
+        oci_format::make_added_objects(*cfg, *stored, image_meta, as_layer);
+    if (!objects) {
+        term::error("unable to add the uenv: {}", objects.error());
+        return 1;
+    }
+    if (auto r = store->add(objects->blobs, objects->digest); !r) {
+        term::error("unable to add the uenv: {}", r.error());
+        return 1;
+    }
+
+    // the file is in the repository: the move removes the source
+    if (args.move) {
+        if (fs::remove(sqfs, ec); ec) {
+            term::warn("the uenv was added, but {} could not be removed: {}",
+                       sqfs.string(), ec.message());
         }
     }
 
-    // add the label to the database
-    // read the creation date from the image in its final destination in the
-    // repository: in the --move case the source path no longer exists, and in
-    // both cases the in-repo copy is the authoritative file.
-    const auto creation_date = util::file_creation_date(uenv_paths.squashfs);
-    if (!creation_date) {
-        spdlog::error("image_add: {}", creation_date.error());
-        term::error("unable to add the uenv");
-        return 1;
-    }
-    const uenv::uenv_date date{*creation_date};
-    std::error_code size_ec;
-    const auto sqfs_size = fs::file_size(uenv_paths.squashfs, size_ec);
-    if (size_ec) {
-        spdlog::error("unable to read the size of {}: {}",
-                      uenv_paths.squashfs.string(), size_ec.message());
-        term::error("unable to add the uenv");
-        return 1;
-    }
-    if (!date.validate()) {
-        spdlog::error("the date {} is invalid", date);
-        term::error("unable to add the uenv");
-        return 1;
-    }
-    uenv_record r{
-        *label->system,
-        *label->uarch,
-        *label->name,
-        *label->version,
-        *label->tag,
-        date,
-        sqfs_size,
-        image_hash,
-        uenv_id::parse(image_hash.string().substr(0, 16)).value(),
-    };
-    if (auto result = store->add(r); !result) {
-        spdlog::error("image_add: {}", result.error());
-        term::error("unable to add the uenv");
-        return 1;
-    }
-    term::msg("the uenv {} with sha {} was added to {}", r, image_hash,
-              store->path()->string());
-
+    term::msg("added {}{} id={} digest={}", as_layer ? "+" : "",
+              format_as(cfg->label), oci_format::id_of(objects->digest),
+              objects->digest.string());
     return 0;
 }
 
-int image_rm([[maybe_unused]] const image_rm_args& args,
-             [[maybe_unused]] const global_settings& settings) {
+int image_rm(const image_rm_args& args, const global_settings& settings) {
     spdlog::info("image rm {}", args.label);
 
-    // find/create and open the default repository
-    auto store = uenv::concretise_user_repo(settings.config);
-    if (!store) {
-        term::error("unable to open repo: {}", store.error());
+    auto query =
+        parse_label_query(args.label, settings.config.label, std::nullopt);
+    if (!query) {
+        term::error("{}", query.error());
+        return 1;
+    }
+    // a label must give at least name/version:tag, so that an rm never
+    // deletes a uenv that the user did not name
+    if (!query->by_id && (!query->query.version || !query->query.release)) {
+        term::error("the label {} does not provide at least name/version:tag",
+                    args.label);
         return 1;
     }
 
-    // Step 1: find the record/uenv to remove from the local repository
-    //
-    // if sha is set:
-    //      remove the sha and underlying image
-    // if record is set
-    //      remove the record, but leave the sha/image in place because
-    //      more than one record
-    // if neither is set:
-    //      do nothing
-
-    std::optional<sha256> sha;
-    std::optional<uenv_record> record;
-    auto U = args.label;
-
-    // check if the CLI argument is a sha256
-    if (auto parsed = sha256::parse(U)) {
-        spdlog::debug("image_rm: treating {} as a sha256", U);
-        // look it up in the database
-        if (auto r = store->query({.name = U})) {
-            if (!r->empty()) {
-                sha = *parsed;
-            } else {
-                term::error("no uenv matches {}", U);
-                return 1;
-            }
-        } else {
-            term::error("internal error");
-            return 1;
-        }
+    // find/create and open the default repository
+    auto user_store = concretise_user_repo(settings.config);
+    if (!user_store) {
+        term::error("unable to open repo: {}", user_store.error());
+        return 1;
     }
-    // check if the CLI argument is an id
-    else if (uenv_id::parse(U)) {
-        spdlog::debug("image_rm: treating {} as an id", U);
-        // look it up in the database
-        if (auto r = store->query({.name = U})) {
-            if (!r->empty()) {
-                sha = r->begin()->sha;
-            } else {
-                term::error("no uenv matches {}", U);
-                return 1;
-            }
-        } else {
-            term::error("internal error");
-            return 1;
-        }
+    std::vector<opened_store> stores;
+    stores.push_back(
+        {.repo = *settings.config.user_repo(), .s = std::move(*user_store)});
+    auto& store = stores.front().s;
+
+    auto found = find_unique_object(stores, *query);
+    if (!found) {
+        term::error("{}", found.error());
+        return 1;
     }
-    // otherwise treat the CLI argument as a uenv label
-    else {
-        spdlog::debug("image_rm: treating {} as a label", U);
-        auto label = uenv::parse_uenv_label(U);
-        if (!label) {
-            spdlog::error("the label {} is not valid: {}", U,
-                          label.error().message());
-            term::error("the label {} is not valid: {}", U,
-                        label.error().message());
+    if (query->layer) {
+        auto standalone = store.standalone_layers({.id = found->digest});
+        if (!standalone) {
+            term::error("unable to query the repository: {}",
+                        standalone.error());
             return 1;
         }
-        if (!label->partially_qualified()) {
-            spdlog::error("no uenv matches {}", U);
+        if (standalone->empty()) {
             term::error(
-                "the label {} does not provide at least name/version:tag", U);
+                "the layer {} is part of an image: remove the image instead",
+                format_as(found->label));
             return 1;
-        }
-        spdlog::info("image_rm: label {}", *label);
-
-        const auto r = store->query(*label);
-        if (!r) {
-            spdlog::error("image_rm: {}", r.error());
-            term::error("unable to query the repository: {}", r.error());
-            return 1;
-        }
-        if (r->empty()) {
-            spdlog::error("no uenv matches {}", U);
-            term::error("no uenv matches {}", U);
-            return 1;
-        }
-        if (r->size() > 1) {
-            term::error("the pattern {} matches more than one "
-                        "uenv:\n{}use a more specific version",
-                        U,
-                        format_record_set_format(
-                            *r, "{name}/{version}:{tag}@{system}%{uarch}"));
-            return 1;
-        }
-
-        // check whether more than one tag is attached to the sha
-        const auto tags = store->query({.name = r->begin()->sha.string()});
-        if (!tags) {
-            spdlog::error("image_rm: {}", tags.error());
-            term::error("unable to query the repository: {}", tags.error());
-            return 1;
-        }
-        if (tags->size() > 1) {
-            record = *r->begin();
-        } else {
-            sha = r->begin()->sha;
         }
     }
 
-    // Step 2: perform deletion
-
-    v1::record_set removed;
-
-    if (sha) {
-        spdlog::info("removing sha {}", *sha);
-
-        // delete the database record before the files, so that a uenv whose
-        // files could not be (fully) deleted is never listed: leftover files
-        // with no record are preferable to a record with no files.
-        // If the record can't be deleted, leave the files in place too.
-        auto result = store->remove(*sha);
-        if (!result) {
-            spdlog::error("image_rm: {}", result.error());
-            term::error("unable to remove {}: {}", U, result.error());
-            return 1;
-        }
-        removed = std::move(*result);
-
-        // remove_all returns 0, without an error, if the path does not exist
-        const auto store_path = store->uenv_paths(*sha).store;
-        spdlog::info("image_rm: deleting path {}", store_path.string());
-        std::error_code ec;
-        const auto count = std::filesystem::remove_all(store_path, ec);
-        if (ec) {
-            // the uenv has been removed from the repository: report the
-            // leftover files, which can be deleted by hand, but don't fail.
-            term::warn("unable to delete the files of the uenv in {}: {}",
-                       store_path.string(), ec.message());
-        } else if (count == 0) {
-            spdlog::warn("image_rm: the path {} does not exist - skipping",
-                         store_path.string());
-        }
-    } else if (record) {
-        spdlog::info("removing record {}", *record);
-
-        auto result = store->remove(*record);
-        if (!result) {
-            spdlog::error("image_rm: {}", result.error());
-            term::error("unable to remove {}: {}", U, result.error());
-            return 1;
-        }
-        removed = std::move(*result);
+    auto deleted = store.remove(found->digest);
+    if (!deleted) {
+        term::error("unable to remove {}: {}", args.label, deleted.error());
+        return 1;
     }
-
-    if (removed.empty()) {
-        term::msg("no uenv matching {} was found", U);
-    } else {
-        term::msg("the following uenv {} removed:",
-                  (removed.size() > 1 ? "were" : "was"));
-        print_record_set(removed, record_set_format::list);
-    }
-
+    term::msg("removed {}{} id={} ({} blobs deleted)", query->layer ? "+" : "",
+              format_as(found->label), oci_format::id_of(found->digest),
+              deleted->size());
     return 0;
 }
 
@@ -594,12 +362,24 @@ std::string image_add_footer() {
         help::linebreak{},
         help::block{xmpl, "add an image to the default repository:"},
         help::block{code,   "uenv image add myenv/24.7:v1@todi%gh200 ./store.squashfs"},
-        help::block{none, fmt::format("the label must be of the complete {} form.", lst("name/version:tag@system%uarch"))},
+        help::block{none, fmt::format("the label must have the form {}: the system and the uarch are optional.", lst("name/version:tag@system%uarch"))},
+        help::linebreak{},
+        help::block{xmpl, "add a squashfs file as a layer on its own, a building block of other images:"},
+        help::block{code,   "uenv image add +tools/1.0:v1%gh200 ./tools.squashfs"},
+        help::block{none, "a layer has no system: only an image is deployed on a system."},
         help::linebreak{},
         help::block{xmpl, "add an image by moving the input image into the repository:"},
         help::block{code,   "uenv image add --move myenv/24.7:v1@todi%gh200 ./store.squashfs"},
         help::block{none, "this method is significantly faster for large image files, however it should"},
         help::block{none, "only be used when the original input squashfs file is no longer needed."},
+        help::block{none, "The file must be on the same file system as the repository."},
+        help::linebreak{},
+        help::block{xmpl, "add a squashfs file with an env.json that is not in the file:"},
+        help::block{code,   "uenv image add --meta=./env.json myenv/24.7:v1@todi%gh200 ./store.squashfs"},
+        help::block{none, "the env.json replaces the meta/env.json of the squashfs file, if it has one."},
+        help::block{none, "Its mount point, description and views make the layer: the label gives the"},
+        help::block{none, "name, version and tag. The optional fields \"relocatable\" and \"overlay\""},
+        help::block{none, "(true or false, false if absent) are the flags of the layer."},
 
         // clang-format on
     };
@@ -618,12 +398,16 @@ std::string image_rm_footer() {
         help::block{code,   "uenv image rm prgenv-gnu/24.7:v1"},
         help::block{code,   "uenv image rm prgenv-gnu/24.7:v1@daint%gh200"},
         help::linebreak{},
+        help::block{xmpl, "a layer on its own"},
+        help::block{code,   "uenv image rm +tools/1.0:v1"},
+        help::linebreak{},
         help::block{xmpl, "by sha"},
-        help::block{code,   "uenv image rm abcd1234abcd1234abcd1234abcd1234"},
+        help::block{code,   "uenv image rm abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234abcd1234"},
         help::linebreak{},
         help::block{xmpl, "by id"},
-        help::block{code,   "uenv image rm abcd1234"},
+        help::block{code,   "uenv image rm abcd1234abcd1234"},
         help::linebreak{},
+        help::block{note, "the files of the image that no other image uses are deleted."},
         // clang-format on
     };
 

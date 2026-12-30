@@ -106,7 +106,9 @@ util::expected<T, std::string> the_one(std::vector<T> found, bool layer,
 
 bool matches(const record_query& q, const label_config& label,
              const oci::digest& d) {
-    if (q.name && label.name != *q.name) {
+    if (q.name &&
+        !(q.partial_name ? label.name.string().starts_with(q.name->string())
+                         : label.name == *q.name)) {
         return false;
     }
     if (q.version && label.version != q.version) {
@@ -253,6 +255,51 @@ open_stores(const repo_list& repos) {
             return unexpected{std::move(s.error())};
         }
         out.push_back({.repo = r, .s = std::move(*s)});
+    }
+    return out;
+}
+
+util::expected<std::vector<object_record>, std::string>
+find_records(store& s, const label_query& q) {
+    std::vector<object_record> out;
+    std::set<oci::digest> digests;
+    std::vector<const record_query*> queries{&q.query};
+    if (q.by_id) {
+        queries.push_back(&*q.by_id);
+    }
+    for (const auto* query : queries) {
+        if (q.layer) {
+            // a layer on its own has the size and the time of its add
+            auto standalone = s.standalone_layers(*query);
+            if (!standalone) {
+                return unexpected{std::move(standalone.error())};
+            }
+            std::map<oci::digest, object_record> blocks;
+            for (const auto& l : *standalone) {
+                blocks.emplace(l.layer.digest, object_record_of(l));
+            }
+            auto layers = s.layers(*query);
+            if (!layers) {
+                return unexpected{std::move(layers.error())};
+            }
+            for (const auto& l : *layers) {
+                if (digests.insert(l.digest).second) {
+                    auto b = blocks.find(l.digest);
+                    out.push_back(b != blocks.end() ? std::move(b->second)
+                                                    : object_record_of(l));
+                }
+            }
+        } else {
+            auto images = s.images(*query);
+            if (!images) {
+                return unexpected{std::move(images.error())};
+            }
+            for (const auto& img : *images) {
+                if (digests.insert(img.digest).second) {
+                    out.push_back(object_record_of(img));
+                }
+            }
+        }
     }
     return out;
 }

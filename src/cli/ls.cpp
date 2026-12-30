@@ -10,9 +10,8 @@
 #include <fmt/std.h>
 #include <spdlog/spdlog.h>
 
-#include <uenv/parse.h>
-#include <uenv/print.h>
-#include <uenv/repository.h>
+#include <uenv/lookup.h>
+#include <uenv/record_print.h>
 #include <util/expected.h>
 
 #include "help.h"
@@ -30,6 +29,8 @@ struct image_ls_args {
     bool no_header = false;
     bool json = false;
     bool no_partials = false;
+    // with a bare +: also the layers that are only inside images
+    bool all = false;
 };
 
 std::string image_ls_footer();
@@ -55,6 +56,9 @@ argparse::command image_ls_command(const global_settings& settings) {
         .complete(completion::none());
     ls_cli.add_flag("no-partials", &image_ls_args::no_partials,
                     "do not match partial names when searching.");
+    ls_cli.add_flag("all", &image_ls_args::all,
+                    "with a bare +: also list the layers that are only "
+                    "inside images.");
     ls_cli.action([&settings](const image_ls_args& args) {
         return image_ls(args, settings);
     });
@@ -67,50 +71,66 @@ argparse::command image_ls_command(const global_settings& settings) {
 namespace {
 
 int image_ls(const image_ls_args& args, const global_settings& settings) {
-    auto format =
-        get_record_set_format(args.no_header, args.json, (bool)args.format);
-    if (!format) {
-        term::error("{}", format.error());
+    if (args.json && args.format) {
+        term::error("the --json and --format flag can't be set at the same "
+                    "time.");
         return 1;
     }
 
     // print a warning if there are no repos
     // skip the warning if outputing json format so that we don't pollute
-    if (settings.config.repos.empty() && *format != record_set_format::json) {
+    if (settings.config.repos.empty() && !args.json) {
         term::warn("{}", messages::no_repos());
     }
 
     // parse the search term once, before opening any repos
-    uenv_label label{};
-    if (args.uenv_description) {
-        if (const auto parse = parse_uenv_label(*args.uenv_description)) {
-            label = *parse;
-        } else {
-            term::error("invalid search term: {}", parse.error().message());
+    const std::string text = args.uenv_description.value_or("");
+    auto query = parse_label_query(text, settings.config.label,
+                                   settings.config.system_name);
+    if (!query) {
+        term::error("invalid search term: {}", query.error());
+        return 1;
+    }
+    query->query.partial_name = !args.no_partials;
+
+    auto stores = open_stores(settings.config.repos);
+    if (!stores) {
+        term::error("{}", stores.error());
+        return 1;
+    }
+
+    // one group for each repository, in the order of the configuration
+    std::vector<record_group> groups;
+    for (auto& [repo, store] : *stores) {
+        auto records = find_records(store, *query);
+        if (!records) {
+            term::error("unable to query repo {}: {}", repo.name,
+                        records.error());
             return 1;
         }
-    }
-    label = apply_system(label, settings.config.system_name);
-
-    // query each repo in priority order
-    std::vector<repo_record_set> results;
-    for (const auto& repo : settings.config.repos) {
-        auto store = uenv::v1::open_repository(repo.path);
-        if (!store) {
-            term::warn("unable to open repo {}: {}", repo.name, store.error());
-            continue;
+        auto& group = groups.emplace_back(record_group{.repo = repo});
+        for (auto& record : *records) {
+            // a bare + lists the building blocks, or with --all each layer
+            if (text == "+" && !args.all && !record.building_block) {
+                continue;
+            }
+            group.records.push_back(std::move(record));
         }
-        auto query = store->query(label, !args.no_partials);
-        if (!query) {
-            term::warn("unable to query repo {}: {}", repo.name, query.error());
-            continue;
-        }
-        results.push_back({repo, std::move(query.value())});
     }
 
-    print_repo_record_sets(
-        results, format.value(),
-        format.value() == record_set_format::list ? args.format.value() : "");
+    if (args.format) {
+        auto lines = format_template(groups, *args.format, record_time::added);
+        if (!lines) {
+            term::error("{}", lines.error());
+            return 1;
+        }
+        fmt::print("{}", *lines);
+    } else if (args.json) {
+        fmt::print("{}", format_json(groups, record_time::added));
+    } else {
+        fmt::print("{}", format_table(groups, {.header = !args.no_header,
+                                               .time = record_time::added}));
+    }
 
     return 0;
 }
@@ -138,11 +158,6 @@ std::string image_ls_footer() {
         help::block{none, "this feature is useful when using images that were built for a different system",
                           "than the one you are currently working on."},
         help::linebreak{},
-        help::block{xmpl, "use the @ symbol to specify a target system name"},
-        help::block{code,   "uenv image ls prgenv-gnu@todi"},
-        help::block{none, "this feature is useful when using images that were built for a different system",
-                          "than the one you are currently working on."},
-        help::linebreak{},
         help::block{xmpl, "use the % symbol to specify a target microarchitecture (uarch)"},
         help::block{code,   "uenv image ls prgenv-gnu%gh200"},
         help::block{none, "this feature is useful on a system with multiple uarch."},
@@ -158,6 +173,18 @@ std::string image_ls_footer() {
         help::linebreak{},
         help::block{xmpl, "list all uenv on any target system"},
         help::block{code,   "uenv image ls @*"},
+        help::linebreak{},
+        help::block{xmpl, "list the layers that were added on their own (building blocks)"},
+        help::block{code,   "uenv image ls +"},
+        help::linebreak{},
+        help::block{xmpl, "list every layer, also the layers that are only inside images"},
+        help::block{code,   "uenv image ls + --all"},
+        help::linebreak{},
+        help::block{xmpl, "list the layers with the name netcdf"},
+        help::block{code,   "uenv image ls +netcdf"},
+        help::linebreak{},
+        help::block{xmpl, "list only the uenv with the name prgenv, not prgenv-gnu"},
+        help::block{code,   "uenv image ls --no-partials prgenv"},
 
         // clang-format on
     };

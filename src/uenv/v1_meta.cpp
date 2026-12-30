@@ -86,8 +86,8 @@ make_layer_config(const meta& m, const std::optional<v1_label>& label) {
         default_view = *d;
     }
     auto cfg = layer_config::make(std::move(shared), m.description.value_or(""),
-                                  *mount, false, false, std::move(views),
-                                  default_view);
+                                  *mount, m.relocatable, m.overlay,
+                                  std::move(views), default_view);
     if (!cfg) {
         return unexpected{fmt::format("meta/env.json: {}", cfg.error())};
     }

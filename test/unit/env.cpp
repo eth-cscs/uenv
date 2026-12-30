@@ -100,6 +100,9 @@ TEST_CASE("load_meta malformed input", "[env]") {
              {"null", "null"},
              {"no-mount", "{\"name\": \"app\"}"},
              {"mount-not-string", "{\"mount\": 7}"},
+             {"relocatable-not-bool",
+              "{\"mount\": \"/x\", \"relocatable\": \"yes\"}"},
+             {"overlay-not-bool", "{\"mount\": \"/x\", \"overlay\": 1}"},
              {"deep", std::string(100000, '[') + std::string(100000, ']')},
          }) {
         INFO(name);
@@ -147,6 +150,23 @@ TEST_CASE("load_meta malformed input", "[env]") {
         REQUIRE(m->views.size() == 5);
         // an invalid default view is dropped, not an error
         REQUIRE(!m->default_view);
+    }
+    {
+        // the flags of the layer, false if absent
+        auto m = uenv::v1::load_meta(write("flags", R"({"mount": "/x"})"));
+        REQUIRE(m);
+        REQUIRE_FALSE(m->relocatable);
+        REQUIRE_FALSE(m->overlay);
+        m = uenv::v1::load_meta(
+            write("flags-set",
+                  R"({"mount": "/x", "relocatable": true, "overlay": true})"));
+        REQUIRE(m);
+        REQUIRE(m->relocatable);
+        REQUIRE(m->overlay);
+        m = uenv::v1::load_meta(
+            write("flags-false", R"({"mount": "/x", "relocatable": false})"));
+        REQUIRE(m);
+        REQUIRE_FALSE(m->relocatable);
     }
     {
         // "views" that is not an object is ignored

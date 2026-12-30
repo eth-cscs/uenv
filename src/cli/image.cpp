@@ -9,22 +9,13 @@
 #include <fmt/std.h>
 #include <spdlog/spdlog.h>
 
-#include <uenv/env.h>
-#include <uenv/meta.h>
-#include <uenv/parse.h>
 #include <util/expected.h>
-#include <util/shell.h>
 
 #include "add_remove.h"
-#include "copy.h"
-#include "delete.h"
-#include "find.h"
 #include "help.h"
 #include "image.h"
 #include "inspect.h"
 #include "ls.h"
-#include "pull.h"
-#include "push.h"
 
 namespace uenv {
 
@@ -40,12 +31,6 @@ argparse::command image_command(const global_settings& settings) {
     image_cli.add_subcommand(image_add_command(settings));
     image_cli.add_subcommand(image_rm_command(settings));
     image_cli.add_subcommand(image_inspect_command(settings));
-    image_cli.add_subcommand(image_find_command(settings));
-    image_cli.add_subcommand(image_pull_command(settings));
-    image_cli.add_subcommand(image_copy_command(settings));
-    image_cli.add_subcommand(image_delete_command(settings));
-    image_cli.add_subcommand(image_push_command(settings));
-
     image_cli.footer(image_footer);
 
     return std::move(image_cli).build();
