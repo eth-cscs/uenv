@@ -6,12 +6,15 @@
 # what it changed:
 #
 #   stage 1, core library:  the library and the unit tests
-#   stage 2, squashfs-mount: also squashfs-mount, squashfs-mount.bats, join.bats
+#   stage 2, squashfs-mount: also squashfs-mount, and squashfs-mount.bats
 #   stage 3, CLI:            also uenv, and the integration tests of its commands
 #   stage 4, Slurm:          also the Slurm plugin, and slurm.bats
 #
 # The steps of a later stage are here, but are off ("if: false"). A stage
 # turns its steps on, and the build options in "Configure".
+#
+# join.bats needs a Slurm allocation, which the CI does not have: run it by
+# hand, inside salloc, with a fuse build.
 #
 # This file replaces build_and_test.yml for PRs to composable. When composable
 # merges into main, build_and_test.yml takes back all of its work.
@@ -91,9 +94,8 @@ jobs:
           mv meson/meson.py meson/meson && \
           chmod 755 meson/meson
       - name: Configure
-        # stage 1: the library and the unit tests. Later stages set
-        # -Dsquashfs_mount=true (stage 2), -Dcli=true (stage 3) and
-        # -Dslurm_plugin=true (stage 4).
+        # stage 2: the library, squashfs-mount and the unit tests. Later
+        # stages set -Dcli=true (stage 3) and -Dslurm_plugin=true (stage 4).
         run: |
             CC="ccache gcc-12" CXX="ccache g++-12" ./meson/meson setup \
               --buildtype ${{ matrix.build.buildtype }} \
@@ -102,7 +104,7 @@ jobs:
               -Dmount_backend=${{ matrix.mount_backend }} \
               -Dcli=false \
               -Dslurm_plugin=false \
-              -Dsquashfs_mount=false \
+              -Dsquashfs_mount=true \
               --warnlevel 3 \
               --werror \
               build .
@@ -188,7 +190,5 @@ jobs:
         run: |
           sudo -u citest env UENV_BATS_SKIP_START=on STAGING_PATH=$PWD/staging/usr/local ./meson/meson test -Cbuild --verbose registry
       - name: squashfs-mount integration tests
-        # off until stage 2
-        if: false
         run: |
           sudo -u citest env UENV_BATS_SKIP_START=on STAGING_PATH=$PWD/staging/usr/local ./meson/meson test -Cbuild --verbose squashfs-mount
