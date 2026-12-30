@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 // vim: ts=4 sts=4 sw=4 et
-#include <set>
+#include <filesystem>
+#include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
-#include <barkeep/barkeep.h>
 #include <fmt/core.h>
 #include <fmt/ranges.h>
 #include <fmt/std.h>
@@ -15,11 +14,11 @@
 #include <spdlog/spdlog.h>
 
 #include <uenv/parse.h>
+#include <uenv/record_print.h>
 #include <uenv/repo_config.h>
-#include <uenv/repository.h>
+#include <uenv/store.h>
 #include <util/expected.h>
 #include <util/fs.h>
-#include <util/lustre.h>
 
 #include "help.h"
 #include "repo.h"
@@ -42,14 +41,8 @@ struct repo_status_args {
 
 struct repo_update_args {
     std::string repo;
-    // whether to apply lustre checks
-    bool lustre = true;
-};
-
-struct repo_migrate_args {
-    std::string source;
-    std::string destination;
-    bool sync = true;
+    // prune without the grace period
+    bool force = false;
 };
 
 std::string repo_footer();
@@ -57,8 +50,6 @@ std::string repo_footer();
 int repo_create(const repo_create_args& args, const global_settings& settings);
 int repo_status(const repo_status_args& args, const global_settings& settings);
 int repo_update(const repo_update_args& args, const global_settings& settings);
-int repo_migrate(const repo_migrate_args& args,
-                 const global_settings& settings);
 
 } // namespace
 
@@ -71,7 +62,6 @@ argparse::command repo_command(const global_settings& settings) {
     argparse::command_builder<repo_create_args> create_cli(
         "create", "create a new uenv repository");
 
-    // TODO: should this command really work by selecting a default location?
     create_cli
         .add_positional("path", &repo_create_args::path,
                         "path of the repo to create")
@@ -101,40 +91,17 @@ argparse::command repo_command(const global_settings& settings) {
         .add_positional("repo", &repo_update_args::repo, "repository to update")
         .required()
         .complete(completion::custom("repo"));
-    update_cli
-        .add_flag("lustre", &repo_update_args::lustre,
-                  "apply lustre striping fix if applicable")
-        .negation("no-lustre");
+    update_cli.add_flag(
+        "force", &repo_update_args::force,
+        "also delete unused files that changed in the last 24 "
+        "hours: use only when nothing writes to the repository");
     update_cli.action([&settings](const repo_update_args& args) {
         return repo_update(args, settings);
-    });
-
-    // add the update command, i.e. `uenv repo migrate ...`
-    argparse::command_builder<repo_migrate_args> migrate_cli(
-        "migrate", "migrate a repository to a new directory");
-
-    migrate_cli
-        .add_positional("source", &repo_migrate_args::source,
-                        "the source repository (one of [path] or [name])")
-        .required()
-        .complete(completion::custom("repo"));
-    migrate_cli
-        .add_positional("destination", &repo_migrate_args::destination,
-                        "path of the new repository")
-        .required()
-        .complete(completion::custom("repo"));
-    migrate_cli
-        .add_flag("sync", &repo_migrate_args::sync,
-                  "merge source uenv into an existing target repo.")
-        .negation("no-sync");
-    migrate_cli.action([&settings](const repo_migrate_args& args) {
-        return repo_migrate(args, settings);
     });
 
     repo_cli.add_subcommand(std::move(create_cli).build());
     repo_cli.add_subcommand(std::move(status_cli).build());
     repo_cli.add_subcommand(std::move(update_cli).build());
-    repo_cli.add_subcommand(std::move(migrate_cli).build());
     repo_cli.footer(repo_footer);
 
     return std::move(repo_cli).build();
@@ -142,9 +109,6 @@ argparse::command repo_command(const global_settings& settings) {
 
 namespace {
 
-// inspect the repo path that is optionally passed as an argument.
-// if no argument is provided, fall back to the value passed using
-// the --repo argument, which in turn falls back to the default value.
 util::expected<repo_description, std::string>
 resolve_repo(std::optional<std::string> path, const global_settings& settings) {
     if (path) {
@@ -164,7 +128,7 @@ resolve_repo(std::optional<std::string> path, const global_settings& settings) {
 // parse a CLI repo argument string and resolve it against the configured repo
 // list. Returns a fully resolved repo_description or an error message.
 // altname: if non-empty, used as the repo name when the argument is a bare
-// path (no explicit name), e.g. "cli", "source", "destination".
+// path (no explicit name), e.g. "cli".
 util::expected<repo_description, std::string>
 resolve_repo_arg(const std::string& arg, const repo_list& repos,
                  const std::string& altname = "") {
@@ -180,95 +144,10 @@ resolve_repo_arg(const std::string& arg, const repo_list& repos,
     return result;
 }
 
-struct repo_consistency {
-    // a list of all digests that have missing squashfs or store paths
-    std::unordered_map<uenv::sha256, std::vector<uenv::uenv_record>> no_storage;
-
-    // return false if the repository is not consistent
-    operator bool() const {
-        return no_storage.empty();
-    }
-};
-
-namespace impl {
-
-// check a repository for missing squashfs files, which can be caused by user
-// intervention or file system deletion policies.
-repo_consistency check_repo_consistency(const uenv::v1::repository& store) {
-    namespace fs = std::filesystem;
-
-    // an empty query will return all uenv for all systems
-    const auto query = store.query({});
-    if (!query) {
-        term::error("unable to query database: {}", query.error());
-        return {};
-    }
-
-    repo_consistency R{};
-
-    // Only a definite "not found" or a path of the wrong type marks the
-    // storage as missing, because the stale record is then deleted. A path
-    // that can't be examined (EACCES, EIO on a network file system) must not
-    // cost the user their records.
-    auto is_missing = [](const fs::path& path, fs::file_type expected) {
-        const auto type = util::path_type(path);
-        if (!type) {
-            term::warn("unable to examine {}: {}", path.string(),
-                       type.error().message());
-            return false;
-        }
-        return *type != expected;
-    };
-
-    // for recording visited digests
-    std::set<uenv::sha256> shas;
-    for (auto& r : *query) {
-        const auto digest = r.sha;
-        // if the digest has not been encountered, test whether the
-        // corresponding squashfs storage exists
-        if (!shas.contains(digest)) {
-            shas.insert(digest);
-
-            auto p = store.uenv_paths(digest);
-
-            // record the digest if the storage path or squashfs file is missing
-            if (is_missing(p.store, fs::file_type::directory) ||
-                is_missing(p.squashfs, fs::file_type::regular)) {
-                spdlog::trace("check_repo_consistency:: {} does not exist",
-                              p.squashfs);
-                R.no_storage[digest].push_back(r);
-            } else {
-                spdlog::trace("check_repo_consistency:: {} exists", p.squashfs);
-            }
-        }
-        // the digest has already been checked
-        else {
-            // add the record to the list of records to be deleted if the digest
-            // has been marked for removal
-            if (R.no_storage.count(digest) > 0) {
-                R.no_storage[digest].push_back(r);
-            }
-        }
-    }
-
-    return R;
+// the label of a record that update deletes, with the layer marker
+std::string label_of(const update_report::missing_record& r) {
+    return fmt::format("{}{}", r.layer ? "+" : "", format_as(r.label));
 }
-
-std::unordered_map<sha256, std::vector<uenv_record>>
-get_record_map(const v1::repository& store) {
-    const auto query = store.query({});
-    if (!query) {
-        term::error("unable to query database: {}", query.error());
-        return {};
-    }
-    std::unordered_map<sha256, std::vector<uenv_record>> out;
-    for (auto& r : *query) {
-        out[r.sha].push_back(r);
-    }
-    return out;
-}
-
-} // namespace impl
 
 int repo_create(const repo_create_args& args, const global_settings& settings) {
     auto repo = resolve_repo(args.path, settings);
@@ -278,13 +157,55 @@ int repo_create(const repo_create_args& args, const global_settings& settings) {
     }
     spdlog::info("attempting to create uenv repo at {}", repo->path);
 
-    if (auto result = v1::create_repository(repo->path); !result) {
-        term::error("{}", result.error());
+    // store::create opens a repository that exists: creating one again is an
+    // error, as it always was
+    if (inspect_repo(repo->path) != repo_layout::none) {
+        term::error("unable to create repository: {} is already a repository "
+                    "or is not a directory",
+                    repo->path);
+        return 1;
+    }
+    if (auto result = store::create(repo->path); !result) {
+        term::error("unable to create repository: {}", result.error());
         return 1;
     }
     term::msg("the repository {} has been created.",
               color::yellow(repo->path.string()));
     return 0;
+}
+
+// The state of one repository, for repo status.
+struct repo_state {
+    // readwrite, readonly, no_exist, invalid or out-of-date
+    std::string status;
+    // what repo update would do: absent if the repository can not be read
+    std::optional<update_report> report;
+};
+
+util::expected<repo_state, std::string>
+state_of(const std::filesystem::path& path) {
+    switch (inspect_repo(path)) {
+    case repo_layout::none:
+        return repo_state{.status = "no_exist"};
+    case repo_layout::invalid:
+        return repo_state{.status = "invalid"};
+    case repo_layout::v1_only:
+        return repo_state{.status = "out-of-date"};
+    case repo_layout::v2:
+        break;
+    }
+    const auto writable =
+        util::file_access_level(path) == util::file_level::readwrite;
+    auto s = store::open(path, util::sqlite::open_mode::readonly);
+    if (!s) {
+        return util::unexpected{std::move(s.error())};
+    }
+    auto report = s->update({.dry_run = true});
+    if (!report) {
+        return util::unexpected{std::move(report.error())};
+    }
+    return repo_state{.status = writable ? "readwrite" : "readonly",
+                      .report = std::move(*report)};
 }
 
 // JSON output generates a json string like the following
@@ -293,23 +214,26 @@ int repo_create(const repo_create_args& args, const global_settings& settings) {
 //     {
 //       "name": "default",
 //       "path": "/scratch/.repo",
+//       "priority": 10,
 //       "status": "readwrite",
-//       "fstype": "scratch",
-//       // list of chanages that can be applied
-//       "updates": ["lustre-striping", "storage"],
-//       // list of digests to remove (default is empty)
+//       // the changes that `uenv repo update` would make: "storage" (records
+//       // with missing files), "prune" (unused files) and "convert" (a v1
+//       // repository)
+//       "updates": ["storage", "prune"],
+//       // the records with missing files, that update would delete
 //       "digest-remove": [{
-//           "digest": "aa789ssdf",
-//           "labels": ["bilby/23:v2@daint"]
+//           "digest": "sha256:aa78...",
+//           "labels": ["bilby/23:v2"]
 //         }
 //       ],
+//       // the unused files that update would delete, and their size in
+//       // bytes, and the unused files that it keeps because they changed in
+//       // the last 24 hours
+//       "prune": {"files": 2, "bytes": 1024, "recent": 0}
 //     }
 //   ]
 // }
-
 int repo_status(const repo_status_args& args, const global_settings& settings) {
-    using enum v1::repo_state;
-
     repo_list repos{};
     if (args.repo) {
         auto repo =
@@ -326,34 +250,22 @@ int repo_status(const repo_status_args& args, const global_settings& settings) {
     using nlohmann::json;
     auto json_repos = json::array();
     for (auto& repo : repos) {
-        auto status = v1::validate_repository(repo.path);
+        auto state = state_of(repo.path);
+        if (!state) {
+            term::error("the repository at {} could not be opened: {}",
+                        repo.path, state.error());
+            return 1;
+        }
 
-        const bool valid_repo = status == readonly || status == readwrite;
-        bool update = false;
-
-        // set to true when an update can be applied using `uenv repo update`
-        std::optional<lustre::stripe_stats> lustre_state{};
-        std::optional<repo_consistency> store_state{};
-
-        if (valid_repo) {
-            // check for lustre striping
-            if (auto p = lustre::load_path(repo.path,
-                                           settings.calling_environment)) {
-                lustre_state = lustre::is_striped(*p);
-                update |= !lustre_state.value();
-            }
-
-            // check for inconsistencies between stored images and the database
-            if (auto store = uenv::v1::open_repository(repo.path)) {
-                if (auto c = impl::check_repo_consistency(store.value()); !c) {
-                    store_state = c;
-                    update = true;
-                }
-            } else {
-                term::error("the repository at {} could not be opened {}",
-                            repo.path, store.error());
-                return 1;
-            }
+        std::vector<std::string> updates;
+        if (state->status == "out-of-date") {
+            updates.push_back("convert");
+        }
+        if (state->report && !state->report->missing.empty()) {
+            updates.push_back("storage");
+        }
+        if (state->report && !state->report->pruned.empty()) {
+            updates.push_back("prune");
         }
 
         // output the results as json
@@ -362,59 +274,54 @@ int repo_status(const repo_status_args& args, const global_settings& settings) {
             json_entry["name"] = repo.name;
             json_entry["path"] = repo.path.string();
             json_entry["priority"] = repo.priority;
-            json_entry["fstype"] = lustre_state ? "lustre" : "unknown";
-            json_entry["updates"] = json::array();
-            if (lustre_state && !lustre_state.value()) {
-                json_entry["updates"].push_back("lustre-striping");
-            }
+            json_entry["status"] = state->status;
+            json_entry["updates"] = updates;
             json_entry["digest-remove"] = json::array();
-            json_entry["status"] = fmt::format("{}", status);
-            if (store_state) {
-                json_entry["updates"].push_back("storage");
-                for (const auto& [digest, records] : store_state->no_storage) {
-                    auto jlabels = json::array();
-                    for (const auto& r : records) {
-                        jlabels.push_back(fmt::format("{}", r));
-                    }
+            if (const auto& r = state->report) {
+                for (const auto& m : r->missing) {
                     json_entry["digest-remove"].push_back(
-                        {{"digest", fmt::format("{}", digest)},
-                         {"labels", jlabels}});
+                        {{"digest", m.digest.string()},
+                         {"labels", json::array({label_of(m)})}});
                 }
+                json_entry["prune"] = {{"files", r->pruned.size()},
+                                       {"bytes", r->released},
+                                       {"recent", r->recent.size()}};
             }
-
             json_repos.push_back(json_entry);
+            continue;
         }
+
         // output the results in human readable form (the default)
-        else {
-            if (status == no_exist) {
-                term::msg("{}:{} is not a repository", color::yellow(repo.name),
-                          color::cyan(repo.path.string()));
-            } else {
-                term::msg("{}:{} is {}", color::yellow(repo.name),
-                          color::cyan(repo.path.string()), status);
-            }
-            if (lustre_state) {
-                if (!lustre_state.value()) {
-                    term::msg(
-                        "  - is on a lustre file system that is not striped",
-                        repo.path);
-                } else {
-                    term::msg("  - on a lustre file system");
-                }
-            }
-            if (store_state) {
+        const auto where = fmt::format("{}:{}", color::yellow(repo.name),
+                                       color::cyan(repo.path.string()));
+        if (state->status == "no_exist") {
+            term::msg("{} is not a repository", where);
+        } else if (state->status == "out-of-date") {
+            term::msg("{} is out of date", where);
+        } else {
+            term::msg("{} is {}", where, state->status);
+        }
+        if (const auto& r = state->report) {
+            if (!r->missing.empty()) {
                 term::msg("  - has missing uenv images:");
-                for (const auto& [digest, records] : store_state->no_storage) {
-                    for (const auto& r : records) {
-                        term::msg("    {} {}", digest, r);
-                    }
+                for (const auto& m : r->missing) {
+                    term::msg("    {} {}", m.digest, label_of(m));
                 }
             }
-            if (update) {
-                term::msg("\nrun '{}' to apply updates to the repository",
-                          color::yellow(
-                              fmt::format("uenv repo update {}", repo.path)));
+            if (!r->pruned.empty()) {
+                term::msg("  - has {} unused files ({})", r->pruned.size(),
+                          size_string(r->released));
             }
+            if (!r->recent.empty()) {
+                term::msg("  - has {} unused files that changed in the last "
+                          "24 hours, which update keeps",
+                          r->recent.size());
+            }
+        }
+        if (!updates.empty()) {
+            term::msg(
+                "\nrun '{}' to apply updates to the repository",
+                color::yellow(fmt::format("uenv repo update {}", repo.path)));
         }
     }
 
@@ -434,252 +341,45 @@ int repo_status(const repo_status_args& args, const global_settings& settings) {
 }
 
 int repo_update(const repo_update_args& args, const global_settings& settings) {
-    using enum v1::repo_state;
-
     auto repo = resolve_repo_arg(args.repo, settings.config.repos, "cli");
     if (!repo) {
         term::error("{}", repo.error());
         return 1;
     }
 
-    auto status = v1::validate_repository(repo->path);
-    if (status == readonly) {
-        term::error("the repository at {} is read only\n", repo->path);
+    if (util::file_access_level(repo->path) != util::file_level::readwrite &&
+        inspect_repo(repo->path) == repo_layout::v2) {
+        term::error("the repository at {} is read only", repo->path);
         return 1;
     }
-    if (status == no_exist) {
-        term::error("no repository at {}\n", repo->path);
+    auto s = store::open(repo->path, util::sqlite::open_mode::readwrite);
+    if (!s) {
+        term::error("{}", s.error());
         return 1;
     }
-    if (status == invalid) {
-        term::error("the repository at {} is in invalid state\n", repo->path);
+    auto report = s->update({.force = args.force});
+    if (!report) {
+        term::error("{}", report.error());
         return 1;
     }
 
-    if (args.lustre) {
-        if (auto p =
-                lustre::load_path(repo->path, settings.calling_environment)) {
-            if (!lustre::is_striped(*p)) {
-                term::msg("{} applying striping", p->path.string());
-                lustre::set_striping(*p, lustre::default_striping, true);
-            }
+    if (!report->missing.empty()) {
+        term::msg("the repository at {} has missing uenv images:", repo->path);
+        for (const auto& m : report->missing) {
+            term::msg("  removing stale ref {} {}", m.digest, label_of(m));
         }
     }
-
-    // check for inconsistencies between stored images and the database
-    if (auto store = uenv::v1::open_repository(
-            repo->path, uenv::v1::repo_open_mode::readwrite)) {
-        if (auto C = impl::check_repo_consistency(*store); !C) {
-            term::msg("the repository at {} has missing uenv images:",
-                      repo->path);
-            for (auto& [digest, records] : C.no_storage) {
-                term::msg("  removing stale ref {}", digest);
-                // remove the record before the files, as `image rm` does: a
-                // record must never outlive its files.
-                if (auto r = store->remove(digest); !r) {
-                    term::error("unable to remove the record {}: {}", digest,
-                                r.error());
-                    continue;
-                }
-                spdlog::debug("removed record {}", digest);
-
-                // the storage is incomplete: remove what is left of it.
-                // remove_all returns 0, without an error, if there is nothing.
-                const auto store_path = store->uenv_paths(digest).store;
-                std::error_code ec;
-                std::filesystem::remove_all(store_path, ec);
-                if (ec) {
-                    term::warn("unable to delete {}: {}", store_path,
-                               ec.message());
-                } else {
-                    spdlog::debug("removed path {}", store_path);
-                }
-            }
-        }
-    } else {
-        term::error("the repository at {} could not be opened {}", repo->path,
-                    store.error());
-        return 1;
+    if (!report->pruned.empty()) {
+        term::msg("deleted {} unused files ({})", report->pruned.size(),
+                  size_string(report->released));
+    }
+    if (!report->recent.empty()) {
+        term::msg("kept {} unused files that changed in the last 24 hours: "
+                  "use --force to delete them",
+                  report->recent.size());
     }
 
     term::msg("The repository {} is up to date", repo->path);
-
-    return 0;
-}
-
-int repo_migrate(const repo_migrate_args& args,
-                 const global_settings& settings) {
-    using enum v1::repo_state;
-    namespace fs = std::filesystem;
-
-    auto source_result =
-        resolve_repo_arg(args.source, settings.config.repos, "source");
-    if (!source_result) {
-        term::error("source repo is not valid: {}", source_result.error());
-        return 1;
-    }
-    const auto source = source_result.value();
-
-    auto destination_result = resolve_repo_arg(
-        args.destination, settings.config.repos, "destination");
-    if (!destination_result) {
-        term::error("destination repo is not valid: {}",
-                    destination_result.error());
-        return 1;
-    }
-    const auto destination = destination_result.value();
-
-    // verify that source and destination are different locaions
-    if (destination == source) {
-        term::error("the source and destination point to the same directory {}",
-                    source.path);
-        return 1;
-    }
-
-    // validate that the source repo exists and is a valid repo
-    if (auto status = v1::validate_repository(source.path);
-        !(status == readonly || status == readwrite)) {
-        term::error("source repo {} is not a valid repo", source);
-        return 1;
-    }
-
-    // validate the destination repo either does not exist,
-    // or is writable if the sync option is enabled.
-    const auto dest_status = v1::validate_repository(destination.path);
-    if (args.sync && !(dest_status == no_exist || dest_status == readwrite)) {
-        term::error("destination repo {} can not be synced because it is {}.",
-                    destination,
-                    (dest_status == readonly ? "read only" : "invalid"));
-        return 1;
-    }
-    if (!args.sync && dest_status != no_exist) {
-        if (dest_status == readwrite) {
-            term::error("destination repo {} can not be migrated to because it "
-                        "already exists: use the --sync flag if you are trying "
-                        "to update the destination.",
-                        destination);
-        } else {
-            term::error("destination repo {} can not updated because it is {}.",
-                        destination,
-                        (dest_status == readonly ? "read only" : "invalid"));
-        }
-        return 1;
-    }
-
-    if (const auto src_store = uenv::v1::open_repository(
-            source.path, uenv::v1::repo_open_mode::readonly);
-        !src_store) {
-        term::error("the repo {} could not be opened {}", source,
-                    src_store.error());
-    } else {
-        // check that the source repo does not contain DB entries without
-        // correspnding images.
-        if (!impl::check_repo_consistency(*src_store)) {
-            term::error("the repo {} is inconsistent: fisrt run {}", source,
-                        color::cyan(fmt::format(
-                            "uenv repo update --no-lustre {}", source)));
-            return 1;
-        }
-
-        // create/open the destination repo
-        auto dst_store =
-            dest_status == no_exist
-                ? v1::create_repository(destination.path)
-                : v1::open_repository(destination.path,
-                                      v1::repo_open_mode::readwrite);
-
-        if (!dst_store) {
-            term::error("unable to open destination repo for migration: {}",
-                        dst_store.error());
-            return 1;
-        }
-
-        // create the images path inside the target repo
-        std::error_code ec;
-        const fs::path dst_img_path = dst_store->path().value() / "images";
-        if (fs::create_directories(dst_img_path, ec); ec) {
-            term::error("unable to create path {}: {}", dst_img_path,
-                        ec.message());
-            return 1;
-        }
-
-        const auto record_map = impl::get_record_map(*src_store);
-        int num_copies{0};
-        for (const auto& [digest, _] : record_map) {
-            const auto match =
-                dst_store->query(uenv_label{.name = digest.string()});
-            if (match->empty()) {
-                spdlog::debug("mark {} for migration", digest);
-                ++num_copies;
-            }
-        }
-
-        term::msg("migrate repo from {} to {} (copying {} images)", source,
-                  destination, num_copies);
-
-        // create a simple progress bar
-        namespace bk = barkeep;
-        using namespace std::chrono_literals;
-        int files_copied{0u};
-        auto bar = bk::ProgressBar(
-            &files_copied,
-            {
-                .total = std::max(1, num_copies), // avoid divide-by-zero
-                .style = bk::Rich,
-                .no_tty = !isatty(fileno(stdout)),
-                .show = false,
-            });
-        // only show the bar if there are squashfs files to migrate
-        if (num_copies > 0) {
-            bar->show();
-        }
-
-        // iterate over the contents of the source repo
-        for (const auto& [digest, records] : record_map) {
-            using enum std::filesystem::copy_options;
-
-            const auto src_paths = src_store->uenv_paths(digest);
-            const auto dst_paths = dst_store->uenv_paths(digest);
-
-            const auto matches =
-                dst_store->query(uenv_label{.name = digest.string()});
-
-            // copy the underlying image if it is not in the target
-            if (matches->empty()) {
-                spdlog::debug("copying {} to {}", src_paths.store,
-                              dst_paths.store);
-
-                // overwrite_existing is required to ensure that whole files are
-                // transfered when a previous migration was interrupted while
-                // copying a squashfs file
-                fs::copy(src_paths.store, dst_paths.store,
-                         recursive | overwrite_existing, ec);
-                if (ec) {
-                    term::error("unable to copy {}: {}", src_paths.store,
-                                ec.message());
-                    return 1;
-                }
-                ++files_copied;
-            }
-            // update the destination database.
-            // Perform after the file copy is complete to ensure that uenv imges
-            // exist before they are recorded in the database: important for
-            // interrupted migrations.
-            for (auto r : records) {
-                spdlog::debug("adding record {}", r);
-                // add every record unconditionally.
-                // Records already in the destination DB are a noop, and it
-                // is possible that new records can added to images that
-                // already exist in the destination.
-                if (auto result = dst_store->add(r); !result) {
-                    term::error("unable to add record {}", r);
-                    return 1;
-                }
-            }
-        }
-    }
-    term::msg("migration finished sucessfully");
-
     return 0;
 }
 
@@ -693,8 +393,8 @@ std::string repo_footer() {
         block{none, "Create, query and update uenv image repositories."},
         linebreak{},
         block{none, "Uenv repositories (repos) are a directory on the file system that contains"},
-        block{none, "an sqlite database with information about uenv in the repo and the squashfs"},
-        block{none, "files for each uenv in the repo."},
+        block{none, "an sqlite database with information about uenv in the repo and the files"},
+        block{none, "of each uenv in the repo."},
         linebreak{},
         block{note, "The default uenv repository is the repository named 'default' in the uenv"},
         block{none, "configuration files. If none is configured, it is $SCRATCH/.uenv-images if SCRATCH"},
@@ -708,11 +408,10 @@ std::string repo_footer() {
         linebreak{},
         block{note, "The 'repo status' command provides information including whether"},
         block{none, "  - it is read-only or read-write."},
-        block{none, "  - it is on a lustre file system."},
         block{none, "  - image files have been deleted without updating the database,"},
         block{none, "    e.g. by scratch cleanup policies."},
-        block{none, "  - lustre striping has been applied to its contents."},
-        block{none, "See the repo update command to synchronise the database or apply striping on lustre."},
+        block{none, "  - it has files that no image uses."},
+        block{none, "See the repo update command to synchronise the database and delete unused files."},
         linebreak{},
         block{xmpl, "The --json flag returns output in JSON format for integration into tools and scripts"},
         block{code,   "uenv repo status --json"},
@@ -724,29 +423,21 @@ std::string repo_footer() {
         block{note, "The path argument is optional: if it is not passed uenv will attempt to create"},
         block{none, "a repo in the default location."},
         linebreak{},
-        block{xmpl, "The 'repo update' sub-command applies updates and upgrades to a repository:"},
+        block{xmpl, "The 'repo update' sub-command applies updates to a repository:"},
         block{code,   "uenv repo update default"},
         block{none, "will update the default repo."},
         linebreak{},
         block{code,   "uenv repo update $HOME/my-repo"},
         block{none, "will update the repository at the custom location ~/my-repo."},
         linebreak{},
-        block{note, "Updates are used to upgrade or update a repository, when needed. Currently two upgrades"},
-        block{none, "are applied:"},
-        block{none, "  - apply Lustre striping if the repo is on a Lustre file system and no striping"},
-        block{none, "    has already been applied. Disable this option with the --no-lustre flag."},
-        block{none, "  - remove uenv from the database if their squashfs file does not exist"},
-        block{none, "    which can occur to repos on non-default locations that are subject to"},
-        block{none, "    clean up policies."},
-        linebreak{},
-        block{xmpl, "The 'repo migrate' sub-command copies a repo to a new location:"},
-        block{code,   "uenv repo migrate $SCRATCH/.uenv-images $HOME/uenv-repo"},
-        block{none, "will copy from $SCRATCH/.uenv-images to $HOME/uenv-repo."},
-        linebreak{},
-        block{note, "'repo migrate' will accept an existing repository as the destination."},
-        block{none, "In the example above, the repo $HOME/uenv-repo can already exist, in which case"},
-        block{none, "only images from the source repo that are not in the destination will be copied."},
-        block{none, "The destination repo will be created if it does not already exist."},
+        block{note, "An update:"},
+        block{none, "  - removes uenv from the database if their files do not exist, which can"},
+        block{none, "    occur to repos on non-default locations that are subject to clean up"},
+        block{none, "    policies."},
+        block{none, "  - deletes the files that no uenv uses. A file that changed in the last"},
+        block{none, "    24 hours is kept, because an image add or pull can be writing it: the"},
+        block{none, "    --force flag also deletes these. Use it only when nothing writes to"},
+        block{none, "    the repository."},
         // clang-format on
     };
 

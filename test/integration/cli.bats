@@ -82,6 +82,122 @@ EOF
     assert_line "  label:       @cluster %uarch"
 }
 
+@test "repo create" {
+    RP=$(mktemp -d $TMP/create-XXXXXX)
+    rmdir $RP
+    run uenv repo create $RP
+    assert_success
+    assert_output --partial "the repository $RP has been created"
+    assert [ -e $RP/v2/index.db ]
+    run uenv repo status $RP
+    assert_line --index 0 "cli:$RP is readwrite"
+
+    # create a repo in the same location: this is an error
+    run uenv repo create $RP
+    assert_failure
+    assert_line --partial "unable to create repository"
+
+    RP=$TMP/ro
+    mkdir --mode=-w $RP
+    run uenv repo create $RP/test
+    assert_failure
+    assert_line --partial "error: unable to create repository"
+    if [ "$(id -u)" -ne 0 ]; then
+        assert_line --partial "Permission denied"
+    fi
+}
+
+@test "repo status" {
+    local RP=$TMP/apptool
+    uenv repo create $RP > /dev/null
+
+    # using --repo flag to uenv: name is derived from the path basename
+    run uenv --repo=$RP repo status
+    assert_success
+    assert_line --index 0 "apptool:$RP is readwrite"
+
+    # as a positional argument to the repo status command itself
+    run uenv repo status $RP
+    assert_success
+    assert_line --index 0 "cli:$RP is readwrite"
+
+    # no error for a path that does not exist
+    run uenv repo status /wombat
+    assert_success
+    assert_line --index 0 "cli:/wombat is not a repository"
+
+    # a repository of uenv 10
+    run uenv repo status $REPOS/apptool
+    assert_success
+    assert_line --index 0 "cli:$REPOS/apptool is out of date"
+
+    # a --repo flag that can't be parsed is reported with the reason
+    run uenv --repo='a=b=c' repo status
+    assert_failure
+    assert_output --partial "invalid --repo argument: expected a path"
+
+    run uenv repo status --json $RP
+    assert_success
+    [ "$(echo "$output" | jq -r '.repos[0].status')" = readwrite ]
+    [ "$(echo "$output" | jq -r '.repos[0].name')" = cli ]
+    [ "$(echo "$output" | jq -c '.repos[0].updates')" = '[]' ]
+
+    if [ "$(id -u)" -ne 0 ]; then
+        chmod -w $RP
+        run uenv repo status $RP
+        chmod +w $RP
+        assert_success
+        assert_line --index 0 "cli:$RP is readonly"
+
+        chmod -w $RP
+        run uenv repo update $RP
+        chmod +w $RP
+        assert_failure
+        assert_output --partial "is read only"
+    fi
+}
+
+@test "repo update deletes unused files" {
+    local RP=$TMP/prune
+    uenv repo create $RP > /dev/null
+    # a blob that no image uses, and a download that did not complete
+    local blob=$RP/v2/blobs/sha256/$(printf 'a%.0s' {1..64})
+    head -c 5000 /dev/zero > $blob
+    mkdir -p $RP/v2/tmp
+    touch $RP/v2/tmp/x.part
+
+    # new files are kept: an add or a pull can be writing them
+    run uenv repo status $RP
+    assert_success
+    assert_output --partial "has 2 unused files that changed in the last 24 hours"
+    run uenv repo update $RP
+    assert_success
+    assert_output --partial "kept 2 unused files"
+    [ -e $blob ]
+    [ -e $RP/v2/tmp/x.part ]
+
+    # files that did not change in the last 24 hours are deleted
+    touch -d '2 days ago' $blob
+    run uenv repo status --json $RP
+    [ "$(echo "$output" | jq -c '.repos[0].updates')" = '["prune"]' ]
+    [ "$(echo "$output" | jq -c '.repos[0].prune')" = '{"bytes":5000,"files":1,"recent":1}' ]
+    run uenv repo update $RP
+    assert_success
+    assert_output --partial "deleted 1 unused files"
+    [ ! -e $blob ]
+    [ -e $RP/v2/tmp/x.part ]
+
+    # --force also deletes the new files
+    run uenv repo update --force $RP
+    assert_success
+    assert_output --partial "deleted 1 unused files"
+    [ ! -e $RP/v2/tmp/x.part ]
+
+    run uenv repo update /wombat
+    assert_failure
+    assert_output --partial "there is no repository at /wombat"
+}
+
 @test "user config that can't be examined is not fatal" {
     [ "$(id -u)" -ne 0 ] || skip "root ignores file permissions"
 

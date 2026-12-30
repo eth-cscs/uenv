@@ -247,6 +247,7 @@ if uenv_cli
             'src/cli/config.cpp',
             'src/cli/help.cpp',
             'src/cli/licenses.cpp',
+            'src/cli/repo.cpp',
             'src/cli/uenv.cpp',
     ]
 

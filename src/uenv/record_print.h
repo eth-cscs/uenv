@@ -84,6 +84,9 @@ struct table_options {
     record_time time = record_time::added;
 };
 
+// a size for people: kB, MB or GB, as the column size shows it
+std::string size_string(std::uint64_t bytes);
+
 // the columns uenv, meta, id and size, and for a registry the date of the
 // push. With a header, each group with a repository has the heading
 // "repo <name>:<path>"; with no header the output is one list.
