@@ -133,6 +133,7 @@ lib_uenv_src = [
         'src/oci/parse.cpp',
         'src/oci/pull.cpp',
         'src/oci/push.cpp',
+        'src/oci/put_tag.cpp',
         'src/oci/reference.cpp',
         'src/oci/repository.cpp',
         'src/oci/tag.cpp',
