@@ -53,16 +53,6 @@ json name_json(const std::optional<uenv::name>& name) {
     return name ? json(name->string()) : json(nullptr);
 }
 
-std::string size_string(std::uint64_t bytes) {
-    if (bytes > (1u << 30)) {
-        return fmt::format("{:.1f}GB", double(bytes) / (1u << 30));
-    }
-    if (bytes > (1u << 20)) {
-        return fmt::format("{:.1f}MB", double(bytes) / (1u << 20));
-    }
-    return fmt::format("{}kB", (bytes + 1023) / 1024);
-}
-
 // "yyyy-mm-ddThh:mm:ssZ": the times of the database are UTC
 std::string stamp_string(const uenv_date& d) {
     return fmt::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", d.year, d.month,
@@ -149,6 +139,16 @@ std::set<std::string> template_meta_keys(const std::vector<record_group>& g) {
 }
 
 } // namespace
+
+std::string size_string(std::uint64_t bytes) {
+    if (bytes > (1u << 30)) {
+        return fmt::format("{:.1f}GB", double(bytes) / (1u << 30));
+    }
+    if (bytes > (1u << 20)) {
+        return fmt::format("{:.1f}MB", double(bytes) / (1u << 20));
+    }
+    return fmt::format("{}kB", (bytes + 1023) / 1024);
+}
 
 object_record object_record_of(const image_record& r) {
     std::vector<object_record::layer_t> layers;
