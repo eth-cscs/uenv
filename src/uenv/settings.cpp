@@ -7,6 +7,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <span>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -695,7 +696,50 @@ parse_registries(const toml::node& input) {
     return out;
 }
 
+// The value of the key of a rule of a referrer that is a list of strings, each
+// one of the choices: for example subjects = ['image', 'layer'].
+template <typename E>
+util::expected<std::set<E>, config_error>
+parse_choices(std::string_view key, const toml::node& v,
+              std::span<const std::pair<std::string_view, E>> choices) {
+    const auto line = v.source().begin.line;
+    const auto values = v.as_array();
+    if (!values) {
+        return make_config_error(
+            fmt::format("referrers.{} must be an array of strings", key), line);
+    }
+    std::set<E> out;
+    for (const auto& e : *values) {
+        auto text = e.value<std::string>();
+        if (!text) {
+            return make_config_error(
+                fmt::format("referrers.{} must be an array of strings", key),
+                line);
+        }
+        auto it = std::ranges::find_if(
+            choices, [&](const auto& c) { return c.first == *text; });
+        if (it == choices.end()) {
+            std::vector<std::string_view> names;
+            for (const auto& c : choices) {
+                names.push_back(c.first);
+            }
+            return make_config_error(
+                fmt::format("referrers.{}: '{}' is not one of {}", key, *text,
+                            fmt::join(names, ", ")),
+                line);
+        }
+        out.insert(it->second);
+    }
+    return out;
+}
+
+constexpr std::pair<std::string_view, referrer_subject> subject_choices[] = {
+    {"image", referrer_subject::image}, {"layer", referrer_subject::layer}};
+constexpr std::pair<std::string_view, referrer_op> op_choices[] = {
+    {"copy", referrer_op::copy}, {"compose", referrer_op::compose}};
+
 // [[referrers]]: a list of tables, each the rule of one kind of referrer.
+// Each key is required.
 util::expected<std::vector<referrer_rule>, config_error>
 parse_referrers(const toml::node& input) {
     const auto arr = input.as_array();
@@ -703,49 +747,6 @@ parse_referrers(const toml::node& input) {
         return make_config_error("referrers must be an array of tables",
                                  input.source().begin.line);
     }
-    // a list of strings, each one of the choices
-    auto parse_set = [](std::string_view key, const toml::node& v,
-                        const auto& choices)
-        -> util::expected<std::set<std::decay_t<decltype(choices[0].second)>>,
-                          config_error> {
-        const auto line = v.source().begin.line;
-        const auto values = v.as_array();
-        if (!values) {
-            return make_config_error(
-                fmt::format("referrers.{} must be an array of strings", key),
-                line);
-        }
-        std::set<std::decay_t<decltype(choices[0].second)>> out;
-        for (const auto& e : *values) {
-            auto text = e.value<std::string>();
-            if (!text) {
-                return make_config_error(
-                    fmt::format("referrers.{} must be an array of strings",
-                                key),
-                    line);
-            }
-            auto it = std::ranges::find_if(
-                choices, [&](const auto& c) { return c.first == *text; });
-            if (it == std::end(choices)) {
-                std::vector<std::string_view> names;
-                for (const auto& c : choices) {
-                    names.push_back(c.first);
-                }
-                return make_config_error(
-                    fmt::format("referrers.{}: '{}' is not one of {}", key,
-                                *text, fmt::join(names, ", ")),
-                    line);
-            }
-            out.insert(it->second);
-        }
-        return out;
-    };
-    static constexpr std::pair<std::string_view, referrer_subject> subjects[] =
-        {{"image", referrer_subject::image},
-         {"layer", referrer_subject::layer}};
-    static constexpr std::pair<std::string_view, referrer_op> ops[] = {
-        {"copy", referrer_op::copy}, {"compose", referrer_op::compose}};
-
     std::vector<referrer_rule> out;
     for (const auto& node : *arr) {
         const auto line = node.source().begin.line;
@@ -754,12 +755,14 @@ parse_referrers(const toml::node& input) {
             return make_config_error("each entry of referrers must be a table",
                                      line);
         }
-        referrer_rule rule;
-        std::set<std::string> seen;
+        std::optional<std::string> name;
+        std::optional<std::string> artifact_type;
+        std::optional<std::set<referrer_subject>> subjects;
+        std::optional<std::set<referrer_op>> travel;
+        std::optional<bool> fan_out;
         for (const auto& [k, v] : *tbl) {
             const auto key = k.str();
             const auto vline = v.source().begin.line;
-            seen.insert(std::string{key});
             if (key == "name" || key == "artifact_type") {
                 auto text = v.value<std::string>();
                 if (!text) {
@@ -767,77 +770,81 @@ parse_referrers(const toml::node& input) {
                         fmt::format("referrers.{} must be a string", key),
                         vline);
                 }
-                if (key == "name") {
-                    if (auto r = parse_referrer_name(*text); !r) {
-                        return make_config_error(
-                            fmt::format("referrers.name '{}' is not valid: {}",
-                                        *text, r.error().detail),
-                            vline);
-                    }
-                    rule.name = std::move(*text);
-                } else {
-                    if (auto r = oci::parse_media_type(*text); !r) {
-                        return make_config_error(
-                            fmt::format("referrers.artifact_type '{}' is not a "
-                                        "valid media type: {}",
-                                        *text, r.error().detail),
-                            vline);
-                    }
-                    rule.artifact_type = std::move(*text);
-                }
+                (key == "name" ? name : artifact_type) = std::move(*text);
             } else if (key == "subjects") {
-                auto r = parse_set(key, v, subjects);
+                auto r =
+                    parse_choices<referrer_subject>(key, v, subject_choices);
                 if (!r) {
                     return util::unexpected{std::move(r.error())};
                 }
-                rule.subjects = std::move(*r);
+                subjects = std::move(*r);
             } else if (key == "travel") {
-                auto r = parse_set(key, v, ops);
+                auto r = parse_choices<referrer_op>(key, v, op_choices);
                 if (!r) {
                     return util::unexpected{std::move(r.error())};
                 }
-                rule.travel = std::move(*r);
+                travel = std::move(*r);
             } else if (key == "fan_out") {
-                auto b = v.value<bool>();
-                if (!b) {
+                fan_out = v.value<bool>();
+                if (!fan_out) {
                     return make_config_error(
                         "referrers.fan_out must be boolean (true/false)",
                         vline);
                 }
-                rule.fan_out = *b;
             } else {
                 return make_config_error(
                     fmt::format("unexpected key 'referrers.{}'", key), vline);
             }
         }
-        for (const auto* key :
-             {"name", "artifact_type", "subjects", "travel", "fan_out"}) {
-            if (!seen.contains(key)) {
+        for (const auto& [key, set] :
+             {std::pair{"name", name.has_value()},
+              std::pair{"artifact_type", artifact_type.has_value()},
+              std::pair{"subjects", subjects.has_value()},
+              std::pair{"travel", travel.has_value()},
+              std::pair{"fan_out", fan_out.has_value()}}) {
+            if (!set) {
                 return make_config_error(
                     fmt::format("referrers.{} is not defined", key), line);
             }
         }
-        if (rule.subjects.empty()) {
+        if (auto r = parse_referrer_name(*name); !r) {
             return make_config_error(
-                fmt::format("referrers.subjects of '{}' is empty", rule.name),
+                fmt::format("referrers.name '{}' is not valid: {}", *name,
+                            r.error().detail),
+                line);
+        }
+        if (auto r = oci::parse_media_type(*artifact_type); !r) {
+            return make_config_error(
+                fmt::format("referrers.artifact_type '{}' is not a valid "
+                            "media type: {}",
+                            *artifact_type, r.error().detail),
+                line);
+        }
+        if (subjects->empty()) {
+            return make_config_error(
+                fmt::format("referrers.subjects of '{}' is empty", *name),
                 line);
         }
         for (const auto& r : out) {
-            if (r.name == rule.name) {
+            if (r.name == *name) {
                 return make_config_error(
                     fmt::format("the referrer '{}' is defined two times",
-                                rule.name),
+                                *name),
                     line);
             }
-            if (r.artifact_type == rule.artifact_type) {
+            if (r.artifact_type == *artifact_type) {
                 return make_config_error(
                     fmt::format("the referrers '{}' and '{}' have the same "
                                 "artifact_type '{}'",
-                                r.name, rule.name, rule.artifact_type),
+                                r.name, *name, *artifact_type),
                     line);
             }
         }
-        out.push_back(std::move(rule));
+        out.push_back({.name = std::move(*name),
+                       .artifact_type = std::move(*artifact_type),
+                       .subjects = std::move(*subjects),
+                       .travel = std::move(*travel),
+                       .fan_out = *fan_out});
     }
     return out;
 }
