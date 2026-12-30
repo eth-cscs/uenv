@@ -69,6 +69,11 @@ class client {
     // does a blob exist? HEAD; 200 -> true, 404 -> false.
     util::expected<bool, client_error> blob_exists(const digest& d);
 
+    // get a small blob, for example a config, into memory, and check it
+    // against d. A file system image is never read with this: use
+    // get_blob_to_file.
+    util::expected<std::string, client_error> get_blob(const digest& d);
+
     // stream a blob straight to a file, never holding it in memory (for the
     // multi-GB squashfs layer). follows the 307 redirect to backing storage.
     // an optional progress callback receives (bytes_downloaded, bytes_total);

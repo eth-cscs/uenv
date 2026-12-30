@@ -52,6 +52,8 @@ class client_impl {
     // does a blob exist? HEAD; 200 -> true, 404 -> false.
     util::expected<bool, client_error> blob_exists(const digest& d);
 
+    util::expected<std::string, client_error> get_blob(const digest& d);
+
     util::expected<void, client_error>
     get_blob_to_file(const digest& d, const std::filesystem::path& file,
                      std::function<void(std::uint64_t, std::uint64_t)> progress,
@@ -258,6 +260,39 @@ util::expected<bool, client_error> client_impl::blob_exists(const digest& d) {
         client_error{fmt::format("unexpected status {} for HEAD {}",
                                  resp->status, d.string()),
                      resp->status}};
+}
+
+util::expected<std::string, client_error>
+client_impl::get_blob(const digest& d) {
+    // a blob whose digest cannot be computed cannot be verified
+    if (d.algorithm() != "sha256") {
+        return util::unexpected{client_error{fmt::format(
+            "unable to verify blob {}: unsupported digest algorithm '{}'",
+            d.string(), d.algorithm())}};
+    }
+    util::curl::request req;
+    req.url = registry_url_
+                  .resolve(detail::blob_path(repository_.string(), d.string()))
+                  .string();
+    req.follow_redirects = true;
+
+    auto resp = authed_perform(req, false);
+    if (!resp) {
+        return util::unexpected{resp.error()};
+    }
+    if (resp->status != 200) {
+        return util::unexpected{client_error{
+            fmt::format("failed to fetch blob {} (status {}): {}", d.string(),
+                        resp->status, util::curl::http_message(resp->status)),
+            resp->status}};
+    }
+    if (const auto got = digest::sha256(util::sha256_string(resp->body));
+        got != d) {
+        return util::unexpected{client_error{
+            fmt::format("downloaded blob digest mismatch: expected {}, got {}",
+                        d.string(), got.string())}};
+    }
+    return std::move(resp->body);
 }
 
 util::expected<void, client_error> client_impl::get_blob_to_file(
@@ -699,6 +734,10 @@ client& client::operator=(client&&) noexcept = default;
 
 util::expected<bool, client_error> client::blob_exists(const digest& d) {
     return impl_->blob_exists(d);
+}
+
+util::expected<std::string, client_error> client::get_blob(const digest& d) {
+    return impl_->get_blob(d);
 }
 
 util::expected<void, client_error> client::get_blob_to_file(

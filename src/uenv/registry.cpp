@@ -256,23 +256,15 @@ progress_of(const transfer& t, transfer_progress::step what,
     };
 }
 
-// The bytes of the blob d of src, through a file in dir: the client checks
-// them against d.
-util::expected<std::string, std::string>
-read_blob(repo& src, const oci::digest& d, const std::filesystem::path& dir,
-          const transfer& t) {
-    const auto file = dir / d.hex();
-    if (auto r = src.client.get_blob_to_file(d, file, {}, t.should_abort); !r) {
-        if (aborted(t)) {
-            return unexpected{stopped};
-        }
+// The bytes of the blob d of src: the client checks them against d.
+util::expected<std::string, std::string> read_blob(repo& src,
+                                                   const oci::digest& d) {
+    auto bytes = src.client.get_blob(d);
+    if (!bytes) {
         return unexpected{fmt::format("unable to read the blob {} of {}: {}", d,
-                                      src.name, r.error())};
+                                      src.name, bytes.error())};
     }
-    auto bytes = util::read_file(file);
-    std::error_code ec;
-    std::filesystem::remove(file, ec);
-    return bytes;
+    return std::move(*bytes);
 }
 
 // Make sure that dst has the blob of the descriptor d. In order: dst has it; a
@@ -441,8 +433,7 @@ struct source_object {
 // and the object against the label that found it.
 util::expected<source_object, std::string>
 read_source(const endpoint& from,
-            const std::variant<label_query, exact_object>& what,
-            const std::filesystem::path& dir, const transfer& t) {
+            const std::variant<label_query, exact_object>& what) {
     auto loc = locate(from, what);
     if (!loc) {
         return unexpected{std::move(loc.error())};
@@ -486,7 +477,7 @@ read_source(const endpoint& from,
             if (auto it = known.find(d); it != known.end()) {
                 return it->second;
             }
-            return read_blob(*src, d, dir, t);
+            return read_blob(*src, d);
         },
         [](const oci::digest&) { return std::nullopt; });
     if (!loaded) {
@@ -635,7 +626,7 @@ copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
     if (!dir) {
         return unexpected{std::move(dir.error())};
     }
-    auto src = read_source(from, what, *dir, t);
+    auto src = read_source(from, what);
     if (!src) {
         return unexpected{std::move(src.error())};
     }
