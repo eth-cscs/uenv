@@ -144,6 +144,25 @@ Same discipline as `digest`: only obtainable by parsing, so a `tag` value always
 satisfies the OCI tag grammar. Rejects an empty value, a leading `.` or `-`, an
 out-of-grammar character, and anything over 128 characters.
 
+### `repository.h` — repository names
+
+```cpp
+class repository {
+    static util::expected<repository, util::parse_error> parse(std::string_view);
+    util::expected<repository, util::parse_error> append(std::string_view) const;
+    const std::string& string() const;
+};
+```
+
+Same discipline again: a `repository` always satisfies the grammar of the
+distribution spec, components separated by `/`, each
+`[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`, at most 255 characters. Lowercase only,
+no empty component, and no separator at the start or end of a component.
+`append("tools")` on `me/deploy` gives `me/deploy/tools`, and parses the
+result. The client takes a `repository` wherever it names one (`create`,
+`mount_blob`, `add_pull_scope`), so a name that the registry would refuse is
+an error before any request.
+
 ### `reference.h` — "tag or digest"
 
 ```cpp
@@ -278,7 +297,7 @@ requests and the token cache — sits behind a pimpl, so this header stays free 
 
 ```cpp
 static util::expected<client, client_error>
-client::create(std::string registry_url, std::string repository,
+client::create(util::url registry_url, oci::repository repository,
                std::optional<credentials> creds = std::nullopt);
 ```
 
@@ -490,8 +509,8 @@ attach(client&, const reference& subject, std::string_view artifact_type,
        const std::filesystem::path& payload);
 
 util::expected<void, std::string>
-copy_image(const std::string& registry_base, const std::string& src_repo,
-           const std::string& dst_repo, const digest& src_manifest,
+copy_image(const util::url& registry_base, const repository& src_repo,
+           const repository& dst_repo, const digest& src_manifest,
            const std::string& dst_tag, std::optional<credentials> creds);
 ```
 
@@ -525,8 +544,10 @@ Lexer-based parsers for the character-level string types, following the same
 idiom as `src/uenv/parse.*` and sharing the `util::parse_error` / `PARSE` /
 `util::parse_string` scaffolding from `src/util/parse.h`:
 
-- `parse_digest`, `parse_tag`, `parse_reference` — the primitives behind the
-  `parse` static members of `digest`, `tag` and `reference`.
+- `parse_digest`, `parse_tag`, `parse_reference`, `parse_repository` — the
+  primitives behind the `parse` static members of `digest`, `tag`,
+  `reference` and `repository`. `parse_repository` reads characters, not
+  tokens: the lexer joins `.`, `_` and `-` with the letters around them.
 - `parse_url` → `struct url` with the RFC-3986 components. Accepts a bare
   `host/prefix` with no scheme, as registry configs are written.
 - `parse_bearer_challenge` — parses a `WWW-Authenticate: Bearer …` header.

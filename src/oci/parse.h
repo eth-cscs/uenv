@@ -11,6 +11,7 @@
 #include <oci/auth.h>
 #include <oci/digest.h>
 #include <oci/reference.h>
+#include <oci/repository.h>
 #include <oci/tag.h>
 #include <util/expected.h>
 #include <util/parse.h>
@@ -31,6 +32,12 @@ util::expected<digest, util::parse_error> parse_digest(std::string_view text);
 // ([a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}). rejects a leading '.' or '-', an empty
 // value, an out-of-grammar character, and a value longer than 128 characters.
 util::expected<tag, util::parse_error> parse_tag(std::string_view text);
+
+// parse an OCI repository name: components separated by '/', each matching
+// [a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*, at most 255 characters in all. See
+// oci::repository.
+util::expected<repository, util::parse_error>
+parse_repository(std::string_view text);
 
 // parse a manifest reference: a valid "<algo>:<hex>" becomes a digest
 // reference, otherwise the text is validated against the OCI tag grammar and

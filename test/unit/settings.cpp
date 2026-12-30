@@ -177,13 +177,11 @@ url = 'http://127.0.0.1:5000')"sv;
         REQUIRE(deploy.name.string() == "deploy");
         // a url with no scheme, as the CSCS deployment writes it, is https
         REQUIRE(deploy.url.string() == "https://jfrog.svc.cscs.ch/uenv");
-        REQUIRE(deploy.namespace_parts.size() == 2u);
-        REQUIRE(deploy.namespace_parts[0].string() == "production");
-        REQUIRE(deploy.namespace_parts[1].string() == "deploy");
+        REQUIRE(deploy.namespace_path->string() == "production/deploy");
         const auto& local = result->registries[1];
         // an explicit http:// is kept, so that a local registry can be used
         REQUIRE(local.url.string() == "http://127.0.0.1:5000");
-        REQUIRE(local.namespace_parts.empty());
+        REQUIRE(!local.namespace_path);
         REQUIRE(result->default_registry);
         REQUIRE(result->default_registry->string() == "deploy");
     }
@@ -225,6 +223,11 @@ percent = 'gpu')"sv;
                   "registries.namespace"},
                  {"[[registries]]\nname='a'\nurl='a.b'\nnamespace='x y'\n",
                   "registries.namespace"},
+                 // the namespace and the path of the url are repository names
+                 {"[[registries]]\nname='a'\nurl='a.b'\nnamespace='Deploy'\n",
+                  "lowercase"},
+                 {"[[registries]]\nname='a'\nurl='ghcr.io/Lab'\n",
+                  "the path 'Lab'"},
                  {"[[registries]]\nname='a b'\nurl='a.b'\n", "registries.name"},
                  {"[[registries]]\nname='a'\nurl='a.b'\ncatalogue='c'\n",
                   "registries.catalogue"},
@@ -590,7 +593,7 @@ url = 'localhost:5000')");
     // the entry of the user replaces the entry of the site, with its
     // namespace
     REQUIRE(find("build").url.string() == "https://ghcr.io/lab");
-    REQUIRE(find("build").namespace_parts.empty());
+    REQUIRE(!find("build").namespace_path);
     // a loopback host with no scheme is http
     REQUIRE(find("mine").url.string() == "http://localhost:5000");
     REQUIRE(merged.default_registry->string() == "deploy");

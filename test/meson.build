@@ -132,6 +132,7 @@ unit_src = [
         'unit/oci_manifest.cpp',
         'unit/oci_parse.cpp',
         'unit/oci_registry.cpp',
+        'unit/oci_repository.cpp',
         'unit/oci_tag.cpp',
         'unit/parse.cpp',
         'unit/privilege.cpp',

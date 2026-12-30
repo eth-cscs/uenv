@@ -13,6 +13,8 @@
 #include <spdlog/spdlog.h>
 #include <toml++/toml.hpp>
 
+#include <oci/repository.h>
+#include <oci/types.h>
 #include <site/site.h>
 #include <uenv/parse.h>
 #include <uenv/registry.h>
@@ -659,24 +661,31 @@ parse_registries(const toml::node& input) {
             return make_config_error(
                 fmt::format("registries.url: {}", parsed_url.error()), line);
         }
-        std::vector<uenv::name> parts;
-        if (nspace) {
-            for (const auto& part : util::split(*nspace, '/')) {
-                auto p = uenv::name::parse(part);
-                if (!p) {
-                    return make_config_error(
-                        fmt::format(
-                            "registries.namespace '{}' is not valid: each "
-                            "part between '/' must be a name",
-                            *nspace),
-                        line);
-                }
-                parts.push_back(std::move(*p));
+        if (auto path = oci::split_registry(*parsed_url).prefix;
+            !path.empty()) {
+            if (auto r = oci::repository::parse(path); !r) {
+                return make_config_error(
+                    fmt::format("registries.url: the path '{}' is not a valid "
+                                "repository name: {}",
+                                path, r.error().detail),
+                    line);
             }
+        }
+        std::optional<oci::repository> namespace_path;
+        if (nspace) {
+            auto r = oci::repository::parse(*nspace);
+            if (!r) {
+                return make_config_error(
+                    fmt::format("registries.namespace '{}' is not a valid "
+                                "repository name: {}",
+                                *nspace, r.error().detail),
+                    line);
+            }
+            namespace_path = std::move(*r);
         }
         out.push_back({.name = std::move(*parsed_name),
                        .url = std::move(*parsed_url),
-                       .namespace_parts = std::move(parts)});
+                       .namespace_path = std::move(namespace_path)});
     }
     return out;
 }

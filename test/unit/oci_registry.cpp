@@ -190,6 +190,13 @@ void write_file(const std::filesystem::path& path, std::string_view content) {
     f << content;
 }
 
+// a repository name that the test knows is valid
+oci::repository repo(std::string_view text) {
+    auto r = oci::repository::parse(text);
+    REQUIRE(r);
+    return *r;
+}
+
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream f{path, std::ios::binary};
     return std::string{std::istreambuf_iterator<char>(f),
@@ -209,7 +216,7 @@ TEST_CASE("oci registry push/pull round-trip", "[registry]") {
     const std::string payload = "squashfs-bytes-round-trip";
     write_file(sqfs, payload);
 
-    auto c = oci::client::create(registry_url(), "test/app/1.0");
+    auto c = oci::client::create(registry_url(), repo("test/app/1.0"));
     REQUIRE(c.has_value());
 
     auto pushed = oci::push_squashfs(
@@ -248,7 +255,7 @@ TEST_CASE("oci registry failed blob download leaves no file", "[registry]") {
         SKIP("no zot binary available for the registry tests");
     }
 
-    auto c = oci::client::create(registry_url(), "test/app/1.0");
+    auto c = oci::client::create(registry_url(), repo("test/app/1.0"));
     REQUIRE(c.has_value());
 
     // a valid digest that no blob in the registry has: the download must
@@ -279,7 +286,7 @@ TEST_CASE("oci registry attach + referrers + pull_meta", "[registry]") {
     std::filesystem::create_directories(meta);
     write_file(meta / "env.json", R"({"views":{}})");
 
-    auto c = oci::client::create(registry_url(), "test/meta-app/1.0");
+    auto c = oci::client::create(registry_url(), repo("test/meta-app/1.0"));
     REQUIRE(c.has_value());
 
     auto pushed = oci::push_squashfs(
@@ -351,8 +358,8 @@ TEST_CASE("oci registry copy preserves digest", "[registry]") {
     const auto sqfs = dir / "store.squashfs";
     write_file(sqfs, "copy-me");
 
-    const std::string src_repo = "test/copy-src/1.0";
-    const std::string dst_repo = "test/copy-dst/1.0";
+    const auto src_repo = repo("test/copy-src/1.0");
+    const auto dst_repo = repo("test/copy-dst/1.0");
 
     auto src = oci::client::create(registry_url(), src_repo);
     REQUIRE(src.has_value());
@@ -414,7 +421,7 @@ TEST_CASE("oci registry push_squashfs with a precomputed digest",
     const std::string payload = "squashfs-bytes-precomputed-digest";
     write_file(sqfs, payload);
 
-    auto c = oci::client::create(registry_url(), "test/precomputed/1.0");
+    auto c = oci::client::create(registry_url(), repo("test/precomputed/1.0"));
     REQUIRE(c.has_value());
 
     // supplying the layer digest spares push_squashfs a full read of the file.
@@ -452,13 +459,13 @@ TEST_CASE("oci registry a manifest is rejected unless it hashes to the "
         SKIP("no python3 available to serve the static registry");
     }
 
-    const std::string repo = "test/lying/1.0";
+    const auto lying = repo("test/lying/1.0");
     const std::string body = R"({"schemaVersion":2,"layers":[]})";
     const auto dir =
-        reg.root / "v2" / std::filesystem::path{repo} / "manifests";
+        reg.root / "v2" / std::filesystem::path{lying.string()} / "manifests";
     REQUIRE(util::ensure_directory(dir).has_value());
 
-    auto c = oci::client::create(*util::parse_url(reg.base), repo);
+    auto c = oci::client::create(*util::parse_url(reg.base), lying);
     REQUIRE(c.has_value());
 
     // the caller pins a digest; the registry answers with different bytes.
@@ -504,7 +511,7 @@ TEST_CASE("oci registry deleting a tag leaves its siblings", "[registry]") {
     const auto sqfs = dir / "store.squashfs";
     write_file(sqfs, "squashfs-bytes-delete-tag");
 
-    auto c = oci::client::create(registry_url(), "test/deltag/1.0");
+    auto c = oci::client::create(registry_url(), repo("test/deltag/1.0"));
     REQUIRE(c.has_value());
 
     const auto v1 = oci::reference::tag(oci::tag::parse("v1").value());
@@ -547,7 +554,7 @@ TEST_CASE("oci registry deleting an absent tag reports 404", "[registry]") {
     const auto sqfs = dir / "store.squashfs";
     write_file(sqfs, "squashfs-bytes-delete-missing");
 
-    auto c = oci::client::create(registry_url(), "test/delmissing/1.0");
+    auto c = oci::client::create(registry_url(), repo("test/delmissing/1.0"));
     REQUIRE(c.has_value());
 
     // the repository has to exist first: a registry asked to delete from a

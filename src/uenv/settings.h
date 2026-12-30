@@ -10,6 +10,7 @@
 
 #include <fmt/format.h>
 
+#include <oci/repository.h>
 #include <uenv/label_config.h>
 #include <uenv/name.h>
 #include <uenv/repo_config.h>
@@ -26,15 +27,16 @@ namespace uenv {
 //   url       = 'jfrog.svc.cscs.ch/uenv'
 //   namespace = 'deploy'
 //
-// The url is parsed when the configuration is read, so that a bad url is an
-// error at start-up, with the name of the key. It has an http or an https
-// scheme: https when the configuration gives none.
+// The url and the namespace are parsed when the configuration is read, so
+// that a bad value is an error at start-up, with the name of the key. The url
+// has an http or an https scheme (see registry::parse_registry_url), and its
+// path and the namespace are valid OCI repository names.
 struct named_registry {
     uenv::name name;
     util::url url;
-    // the path between the url and the name of an image: each part a name.
-    // Empty: no namespace.
-    std::vector<uenv::name> namespace_parts;
+    // the path between the url and the name of an image, for example
+    // "production/deploy"
+    std::optional<oci::repository> namespace_path;
 
     friend bool operator==(const named_registry&,
                            const named_registry&) = default;

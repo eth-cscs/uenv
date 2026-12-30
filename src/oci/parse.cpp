@@ -155,6 +155,86 @@ util::expected<tag, util::parse_error> parse_tag(std::string_view text) {
     return tag{std::move(*value)};
 }
 
+util::expected<repository, util::parse_error>
+parse_repository(std::string_view text) {
+    // The grammar is on characters, and the lexer joins '.', '_' and '-' with
+    // the letters around them: so this parser reads characters.
+    const auto n = text.size();
+    auto fail = [&](std::string why, std::size_t at) {
+        return util::unexpected(parse_error{
+            text, std::move(why), static_cast<unsigned>(at), at < n ? 1u : 0u});
+    };
+    auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+    };
+    auto is_separator = [](char c) { return c == '.' || c == '_' || c == '-'; };
+
+    // Each pass of the loop reads a run of letters and digits, then a '/', a
+    // separator or the end. after_separator: the run follows a separator.
+    std::size_t i = 0;
+    bool after_separator = false;
+    while (true) {
+        if (i == n || text[i] == '/') {
+            if (after_separator) {
+                return fail("a separator must be followed by a letter or a "
+                            "digit",
+                            i);
+            }
+            return fail(n == 0 ? "a repository name can not be empty"
+                               : "a component of a repository name is empty",
+                        i);
+        }
+        if (!alnum(text[i])) {
+            const char c = text[i];
+            if (c >= 'A' && c <= 'Z') {
+                return fail("a repository name must be lowercase", i);
+            }
+            if (is_separator(c)) {
+                return fail(after_separator
+                                ? "a separator must be followed by a letter "
+                                  "or a digit"
+                                : fmt::format("a component can not start "
+                                              "with '{}'",
+                                              c),
+                            i);
+            }
+            return fail(
+                fmt::format("'{}' is not allowed in a repository name", c), i);
+        }
+        while (i < n && alnum(text[i])) {
+            ++i;
+        }
+        after_separator = false;
+        if (i == n) {
+            break;
+        }
+        if (text[i] == '/') {
+            ++i;
+        } else if (text[i] == '.') {
+            ++i;
+            after_separator = true;
+        } else if (text[i] == '_') {
+            ++i;
+            if (i < n && text[i] == '_') {
+                ++i;
+            }
+            after_separator = true;
+        } else if (text[i] == '-') {
+            while (i < n && text[i] == '-') {
+                ++i;
+            }
+            after_separator = true;
+        }
+        // else: the next pass reports the character
+    }
+    if (n > 255) {
+        return fail("a repository name can have at most 255 characters", 255);
+    }
+    // parse_repository is a friend of repository, so it can use the private
+    // constructor.
+    return repository{std::string(text)};
+}
+
 util::expected<reference, util::parse_error>
 parse_reference(std::string_view text) {
     // a digest is unambiguous (it contains ':'); try it first.

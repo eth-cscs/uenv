@@ -53,12 +53,20 @@ url       = 'localhost:5000'
     return uenv::generate_configuration(*base);
 }
 
-// the repository of the image foo at an address
+// the repository of the image foo at an address, or of the exact object
 std::string repo_of(const uenv::registry::address& a) {
-    if (auto* ref = std::get_if<uenv::registry::full_reference>(&a.what)) {
-        return a.where.repository(ref->repository);
+    if (auto* obj = std::get_if<uenv::registry::exact_object>(&a.what)) {
+        REQUIRE(!a.where.prefix);
+        return obj->repository.string();
     }
-    return a.where.repository("foo");
+    auto r = a.where.repository(*uenv::name::parse("foo"));
+    REQUIRE(r);
+    return r->string();
+}
+
+// the prefix of a target, "" if it has none
+std::string prefix_of(const uenv::registry::target& t) {
+    return t.prefix ? t.prefix->string() : std::string{};
 }
 
 uenv::registry::address
@@ -115,12 +123,13 @@ TEST_CASE("registry: the repository of an address", "[address]") {
     REQUIRE(repo_of(parse("local::foo")) == "foo");
 
     // the base of each
-    REQUIRE(parse("foo").where.base.string() == "https://jfrog.svc.cscs.ch");
+    REQUIRE(parse("foo").where.origin.string() == "https://jfrog.svc.cscs.ch");
     REQUIRE(parse("foo").where.name == "deploy");
-    REQUIRE(parse("community::foo").where.base.string() == "https://ghcr.io");
+    REQUIRE(parse("community::foo").where.origin.string() == "https://ghcr.io");
     REQUIRE(parse("community::foo").where.name == "community");
-    REQUIRE(parse("local::foo").where.base.string() == "http://localhost:5000");
-    REQUIRE(parse("localhost:5000/foo:v1").where.base.string() ==
+    REQUIRE(parse("local::foo").where.origin.string() ==
+            "http://localhost:5000");
+    REQUIRE(parse("localhost:5000/foo:v1").where.origin.string() ==
             "http://localhost:5000");
 }
 
@@ -167,27 +176,27 @@ TEST_CASE("registry: the label of an address", "[address]") {
 }
 
 TEST_CASE("registry: a full reference", "[address]") {
-    using uenv::registry::full_reference;
+    using uenv::registry::exact_object;
     {
         auto a = parse("ghcr.io/lab/foo:26.3-v2");
-        const auto& ref = std::get<full_reference>(a.what);
-        REQUIRE(a.where.prefix.empty());
+        const auto& ref = std::get<exact_object>(a.what);
+        REQUIRE(!a.where.prefix);
         REQUIRE(a.where.name == "ghcr.io");
-        REQUIRE(ref.repository == "lab/foo");
+        REQUIRE(ref.repository.string() == "lab/foo");
         REQUIRE(ref.reference.is_tag());
         REQUIRE(ref.reference.string() == "26.3-v2");
     }
     {
         const std::string digest = "sha256:" + std::string(64, 'b');
         auto a = parse("ghcr.io/lab/foo@" + digest);
-        const auto& ref = std::get<full_reference>(a.what);
+        const auto& ref = std::get<exact_object>(a.what);
         REQUIRE(ref.reference.is_digest());
         REQUIRE(ref.reference.string() == digest);
     }
     {
         // --registry does not change a full reference
         auto a = parse("ghcr.io/lab/foo:v1", "build");
-        REQUIRE(a.where.base.string() == "https://ghcr.io");
+        REQUIRE(a.where.origin.string() == "https://ghcr.io");
     }
 }
 
@@ -200,16 +209,17 @@ TEST_CASE("registry: resolve_target", "[address]") {
         return *t;
     };
     REQUIRE(target(std::nullopt).name == "deploy");
-    REQUIRE(target(std::nullopt).prefix == "uenv/deploy");
-    REQUIRE(target("build").prefix == "uenv/build");
+    REQUIRE(prefix_of(target(std::nullopt)) == "uenv/deploy");
+    REQUIRE(prefix_of(target("build")) == "uenv/build");
     // a host or a url is a registry with no namespace
-    REQUIRE(target("ghcr.io/lab").prefix == "lab");
-    REQUIRE(target("ghcr.io/lab").base.string() == "https://ghcr.io");
-    REQUIRE(target("localhost:5000").base.string() == "http://localhost:5000");
-    REQUIRE(target("localhost").base.string() == "http://localhost");
+    REQUIRE(prefix_of(target("ghcr.io/lab")) == "lab");
+    REQUIRE(target("ghcr.io/lab").origin.string() == "https://ghcr.io");
+    REQUIRE(target("localhost:5000").origin.string() ==
+            "http://localhost:5000");
+    REQUIRE(target("localhost").origin.string() == "http://localhost");
     // a port makes a host, with no '.'
-    REQUIRE(target("myhost:5000").base.string() == "https://myhost:5000");
-    REQUIRE(target("https://jfrog/uenv").prefix == "uenv");
+    REQUIRE(target("myhost:5000").origin.string() == "https://myhost:5000");
+    REQUIRE(prefix_of(target("https://jfrog/uenv")) == "uenv");
 
     // a name that is not a registry lists the registries
     auto unknown = resolve_target(cfg, "wombat");
@@ -241,6 +251,11 @@ TEST_CASE("registry: invalid addresses", "[address]") {
              {"ghcr.io/lab/foo@sha256:abc", "not a valid digest"},
              {"ghcr.io/lab/foo:-x", "not a valid tag"},
              {"ghcr.io/l b/foo:v1", "the repository"},
+             // a repository name is lowercase
+             {"ghcr.io/Lab/foo:v1", "lowercase"},
+             {"ghcr.io/lab/foo-:v1", "followed by"},
+             {"deploy/Wombat::foo", "the namespace"},
+             {"deploy/wom-::foo", "the namespace"},
              {"deploy::foo/1.0:v1@@x", ""},
          }) {
         INFO(text);
@@ -248,4 +263,27 @@ TEST_CASE("registry: invalid addresses", "[address]") {
         REQUIRE(!a);
         REQUIRE(a.error().find(why) != std::string::npos);
     }
+}
+
+TEST_CASE("registry: the repository of an image", "[address]") {
+    const auto cfg = example_config();
+    auto t = uenv::registry::resolve_target(cfg, std::nullopt);
+    REQUIRE(t);
+    REQUIRE(t->repository(*uenv::name::parse("prgenv-gnu"))->string() ==
+            "uenv/deploy/prgenv-gnu");
+    // a uenv name can have uppercase letters and a leading '_', and a
+    // repository name can not
+    for (auto bad : {"Foo", "_foo", "foo.", "foo-"}) {
+        INFO(bad);
+        REQUIRE(!t->repository(*uenv::name::parse(bad)));
+    }
+    // with no prefix, the name is the repository
+    auto local = uenv::registry::resolve_target(cfg, "local");
+    REQUIRE(local);
+    REQUIRE(!local->prefix);
+    REQUIRE(local->repository(*uenv::name::parse("foo"))->string() == "foo");
+    // --registry with a path that is not a repository name
+    auto upper = uenv::registry::resolve_target(cfg, "ghcr.io/Lab");
+    REQUIRE(!upper);
+    REQUIRE(upper.error().find("ghcr.io/Lab") != std::string::npos);
 }

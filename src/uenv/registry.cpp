@@ -10,6 +10,7 @@
 
 #include <oci/digest.h>
 #include <oci/reference.h>
+#include <oci/repository.h>
 #include <oci/tag.h>
 #include <oci/types.h>
 #include <uenv/name.h>
@@ -22,11 +23,12 @@ namespace uenv::registry {
 
 using util::unexpected;
 
-std::string target::repository(std::string_view name) const {
-    if (prefix.empty()) {
-        return std::string(name);
+util::expected<oci::repository, util::parse_error>
+target::repository(const uenv::name& image) const {
+    if (prefix) {
+        return prefix->append(image.string());
     }
-    return fmt::format("{}/{}", prefix, name);
+    return oci::repository::parse(image.string());
 }
 
 namespace {
@@ -36,33 +38,47 @@ bool is_loopback(const util::url& u) {
     return h == "localhost" || h.starts_with("127.") || h == "[::1]";
 }
 
-// The target of a url, with the parts of a namespace after its path.
-target make_target(std::string name, const util::url& url,
-                   const std::vector<std::string>& ns) {
+// The target of a url, with a namespace after its path.
+util::expected<target, std::string>
+make_target(std::string name, const util::url& url,
+            const std::optional<oci::repository>& ns) {
     auto loc = oci::split_registry(url);
-    std::vector<std::string> parts;
+    std::optional<oci::repository> prefix;
     if (!loc.prefix.empty()) {
-        parts.push_back(std::move(loc.prefix));
+        auto p = oci::repository::parse(loc.prefix);
+        if (!p) {
+            return unexpected{
+                fmt::format("the path of the registry '{}' is not a valid "
+                            "repository name: {}",
+                            name, p.error().message())};
+        }
+        prefix = std::move(*p);
     }
-    parts.insert(parts.end(), ns.begin(), ns.end());
+    if (ns) {
+        if (prefix) {
+            // two valid names joined with '/' are a valid name, unless the
+            // result is too long
+            auto joined = prefix->append(ns->string());
+            if (!joined) {
+                return unexpected{
+                    fmt::format("the repository of the registry '{}': {}", name,
+                                joined.error().message())};
+            }
+            prefix = std::move(*joined);
+        } else {
+            prefix = ns;
+        }
+    }
     return target{.name = std::move(name),
-                  .base = std::move(loc.base),
-                  .prefix = fmt::format("{}", fmt::join(parts, "/"))};
-}
-
-std::vector<std::string> strings_of(const std::vector<uenv::name>& names) {
-    std::vector<std::string> out;
-    for (const auto& n : names) {
-        out.push_back(n.string());
-    }
-    return out;
+                  .origin = std::move(loc.base),
+                  .prefix = std::move(prefix)};
 }
 
 // The registry with this name in the configuration. ns, if given, replaces
 // its namespace.
 util::expected<target, std::string>
 named_target(const configuration& cfg, std::string_view name,
-             const std::optional<std::vector<std::string>>& ns) {
+             const std::optional<oci::repository>& ns) {
     auto it = std::ranges::find_if(
         cfg.registries, [&](const auto& r) { return r.name.string() == name; });
     if (it == cfg.registries.end()) {
@@ -76,7 +92,7 @@ named_target(const configuration& cfg, std::string_view name,
                           : fmt::format("{}", fmt::join(names, ", ")))};
     }
     return make_target(it->name.string(), it->url,
-                       ns ? *ns : strings_of(it->namespace_parts));
+                       ns ? ns : it->namespace_path);
 }
 
 } // namespace
@@ -123,7 +139,7 @@ resolve_target(const configuration& cfg,
             if (!url) {
                 return unexpected{std::move(url.error())};
             }
-            return make_target(option, *url, {});
+            return make_target(option, *url, std::nullopt);
         }
     }
     return named_target(cfg, option, std::nullopt);
@@ -156,16 +172,15 @@ parse_address(std::string_view text, const configuration& cfg,
         return with_label(std::move(*t), form->label);
     }
     case address_text::form::named: {
-        std::optional<std::vector<std::string>> ns;
+        std::optional<oci::repository> ns;
         if (!form->ns.empty()) {
-            for (const auto& part : form->ns) {
-                if (auto n = uenv::name::parse(part); !n) {
-                    return unexpected{fmt::format(
-                        "the namespace of '{}': '{}' is not a valid name", text,
-                        part)};
-                }
+            auto r = oci::repository::parse(
+                fmt::format("{}", fmt::join(form->ns, "/")));
+            if (!r) {
+                return unexpected{fmt::format("the namespace of '{}': {}", text,
+                                              r.error().message())};
             }
-            ns = form->ns;
+            ns = std::move(*r);
         }
         auto t = named_target(cfg, form->registry, ns);
         if (!t) {
@@ -178,12 +193,11 @@ parse_address(std::string_view text, const configuration& cfg,
     }
 
     // a full reference
-    for (const auto& part : form->repository) {
-        if (auto n = uenv::name::parse(part); !n) {
-            return unexpected{
-                fmt::format("the repository of '{}': '{}' is not a valid name",
-                            text, part)};
-        }
+    auto repository = oci::repository::parse(
+        fmt::format("{}", fmt::join(form->repository, "/")));
+    if (!repository) {
+        return unexpected{fmt::format("the repository of '{}': {}", text,
+                                      repository.error().message())};
     }
     std::optional<oci::reference> ref;
     if (form->by_digest) {
@@ -205,11 +219,14 @@ parse_address(std::string_view text, const configuration& cfg,
     if (!url) {
         return unexpected{std::move(url.error())};
     }
-    return address{
-        .where = make_target(form->host, *url, {}),
-        .what = full_reference{
-            .repository = fmt::format("{}", fmt::join(form->repository, "/")),
-            .reference = std::move(*ref)}};
+    // the url is only a host, so the target has no prefix
+    auto where = make_target(form->host, *url, std::nullopt);
+    if (!where) {
+        return unexpected{std::move(where.error())};
+    }
+    return address{.where = std::move(*where),
+                   .what = exact_object{.repository = std::move(*repository),
+                                        .reference = std::move(*ref)}};
 }
 
 } // namespace uenv::registry
