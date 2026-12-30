@@ -290,6 +290,14 @@ open_squashfs(const std::filesystem::path& path, int flags = 0);
 util::expected<util::unique_fd, std::string>
 open_mount_point(const std::filesystem::path& dst);
 
+// open_mount_point(dst), for a step of a plan. `provider` is the destination of
+// the mount that provides the mount point, if there is one: the error also
+// names it, because the path can be a directory on the host and still be
+// missing inside that mount.
+util::expected<util::unique_fd, std::string>
+open_mount_point(const std::filesystem::path& dst,
+                 const std::optional<std::filesystem::path>& provider);
+
 // A mount that has been made, and the directory that its destination showed
 // directly afterwards: the root of the mount.
 struct made_mount {

@@ -1040,6 +1040,19 @@ hello app"
     assert_output --partial "$TMP/sqfs-missing/not-in-image"
 }
 
+@test "a mount point missing inside an image of an --sqfs is an error" {
+    SQFS_PATH=$SQFS_LIB/apptool/standalone
+
+    mkdir -p $TMP/sqfs-in-sqfs
+
+    # app42.squashfs has no directory not-in-image, and the image is read only
+    run squashfs-mount \
+        --sqfs=$SQFS_PATH/app42.squashfs:$TMP/sqfs-in-sqfs,$SQFS_PATH/tool.squashfs:$TMP/sqfs-in-sqfs/not-in-image \
+        -- true
+    assert_failure
+    assert_output --partial "mount failed: the mount point $TMP/sqfs-in-sqfs/not-in-image does not exist (inside the mount on $TMP/sqfs-in-sqfs)"
+}
+
 @test "--tmpfs above an --sqfs mount point is fine" {
     require_fuse_backend
     SQFS_PATH=$SQFS_LIB/apptool/standalone

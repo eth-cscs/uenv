@@ -845,17 +845,13 @@ apply_mounts(const mount_job& req, const captured_sources& sources,
         const auto& entry = s.step.entry;
         const auto& dst = uenv::destination_of(entry);
 
-        const auto mount_point = uenv::open_mount_point(dst);
+        std::optional<std::filesystem::path> provider;
+        if (s.step.provider) {
+            provider = uenv::destination_of(*s.step.provider);
+        }
+        const auto mount_point = uenv::open_mount_point(dst, provider);
         if (!mount_point) {
-            // the path can be a directory on the host and still be missing
-            // inside the mount that covers it
-            const auto& provider = s.step.provider;
-            return fail(
-                provider
-                    ? fmt::format(
-                          "{} (inside the mount on {})", mount_point.error(),
-                          uenv::destination_of(provider.value()).string())
-                    : mount_point.error());
+            return fail(mount_point.error());
         }
 
         switch (uenv::kind_of(entry)) {
