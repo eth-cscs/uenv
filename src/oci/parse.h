@@ -39,6 +39,12 @@ util::expected<tag, util::parse_error> parse_tag(std::string_view text);
 util::expected<repository, util::parse_error>
 parse_repository(std::string_view text);
 
+// parse a media type, as an artifactType or a mediaType holds it:
+// type "/" subtype, each a restricted name of RFC 6838 (a letter or a digit,
+// then at most 126 letters, digits and !#$&-^_.+). There are no parameters.
+util::expected<std::string, util::parse_error>
+parse_media_type(std::string_view text);
+
 // parse a manifest reference: a valid "<algo>:<hex>" becomes a digest
 // reference, otherwise the text is validated against the OCI tag grammar and
 // becomes a tag.

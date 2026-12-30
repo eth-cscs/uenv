@@ -185,3 +185,36 @@ TEST_CASE("oci parse_tag and parse_digest reject invalid bytes",
     REQUIRE_FALSE(parse_digest("sha256:" + hex + "\0"s).has_value());
     REQUIRE_FALSE(parse_reference("v1\0"s).has_value());
 }
+
+TEST_CASE("oci parse_media_type", "[oci][parse]") {
+    for (std::string_view text :
+         {"application/spdx+json", "application/vnd.uenv.status.v1+json",
+          "application/vnd.dev.sigstore.bundle.v0.3+json", "text/plain", "A/B",
+          "a/b!#$&-^_.+"}) {
+        CAPTURE(text);
+        auto t = oci::parse_media_type(text);
+        REQUIRE(t);
+        REQUIRE(*t == text);
+    }
+    REQUIRE(oci::parse_media_type(std::string(127, 'a') + "/b"));
+
+    // the text, and the column of the error
+    for (auto [text, at] : std::initializer_list<std::pair<const char*, int>>{
+             {"", 0},
+             {"application", 11},
+             {"/json", 0},
+             {"application/", 12},
+             {"application/+json", 12},
+             {".a/b", 0},
+             {"a b/c", 1},
+             {"a/b c", 3},
+             {"a/b/c", 3},
+             {"a/b;charset=utf-8", 3}}) {
+        CAPTURE(text);
+        auto t = oci::parse_media_type(text);
+        REQUIRE_FALSE(t);
+        REQUIRE(t.error().loc == static_cast<unsigned>(at));
+    }
+    REQUIRE_FALSE(oci::parse_media_type(std::string(128, 'a') + "/b"));
+    REQUIRE_FALSE(oci::parse_media_type("a/" + std::string(128, 'b')));
+}

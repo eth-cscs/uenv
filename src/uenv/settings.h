@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,38 @@ struct named_registry {
                            const named_registry&) = default;
 };
 
+// What a rule of a referrer applies to, and the operations that copy it.
+enum class referrer_subject { image, layer };
+enum class referrer_op { copy, compose };
+
+// The rule of one kind of referrer:
+//
+//   [[referrers]]
+//   name          = 'uenv/sbom'
+//   artifact_type = 'application/spdx+json'
+//   subjects      = ['layer']
+//   travel        = ['copy', 'compose']
+//   fan_out       = true
+//
+// The rules are a policy of the site: only the system configuration sets them.
+// Each key is required, and no two rules have the same name or the same
+// artifact type.
+struct referrer_rule {
+    // the name of the kind on the command line: names separated by '/'
+    std::string name;
+    // the artifactType of the referrer manifest, which finds the rule
+    std::string artifact_type;
+    // the objects that a referrer of this kind can be attached to
+    std::set<referrer_subject> subjects;
+    // the operations that copy a referrer of this kind with its subject
+    std::set<referrer_op> travel;
+    // an attach writes the referrer to each copy of the subject
+    bool fan_out = false;
+
+    friend bool operator==(const referrer_rule&,
+                           const referrer_rule&) = default;
+};
+
 struct config_base {
     repo_list repos;
     std::optional<bool> color;
@@ -54,6 +87,8 @@ struct config_base {
     // the [label] table: the meta keys of '@' and '%' in a label
     std::optional<uenv::name> label_at;
     std::optional<uenv::name> label_percent;
+    // the [[referrers]] of the system configuration
+    std::vector<referrer_rule> referrers;
 
     std::vector<std::string> warnings;
 };
@@ -100,6 +135,7 @@ struct configuration {
     std::vector<named_registry> registries;
     std::optional<uenv::name> default_registry;
     label_keys label;
+    std::vector<referrer_rule> referrers;
     std::optional<repo_description> default_repo;
     configuration& operator=(const configuration&) = default;
 

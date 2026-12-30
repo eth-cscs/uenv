@@ -235,6 +235,63 @@ parse_repository(std::string_view text) {
     return repository{std::string(text)};
 }
 
+util::expected<std::string, util::parse_error>
+parse_media_type(std::string_view text) {
+    const auto n = text.size();
+    auto fail = [&](std::string why, std::size_t at) {
+        return util::unexpected(parse_error{
+            text, std::move(why), static_cast<unsigned>(at), at < n ? 1u : 0u});
+    };
+    auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9');
+    };
+    auto name_char = [&](char c) {
+        return alnum(c) ||
+               std::string_view{"!#$&-^_.+"}.find(c) != std::string_view::npos;
+    };
+    // the type, then the subtype: each is a restricted name
+    std::size_t i = 0;
+    for (const auto* part : {"type", "subtype"}) {
+        const auto start = i;
+        if (i == n || !alnum(text[i])) {
+            if (i == n || text[i] == '/') {
+                return fail(
+                    fmt::format("the {} of a media type is empty", part), i);
+            }
+            return fail(fmt::format("the {} of a media type must start with "
+                                    "a letter or a digit",
+                                    part),
+                        i);
+        }
+        while (i < n && name_char(text[i])) {
+            ++i;
+        }
+        if (i - start > 127) {
+            return fail(fmt::format("the {} of a media type has more than 127 "
+                                    "characters",
+                                    part),
+                        start);
+        }
+        if (part == std::string_view{"type"}) {
+            if (i == n) {
+                return fail("a media type has the form type/subtype", i);
+            }
+            if (text[i] != '/') {
+                return fail(
+                    fmt::format("'{}' is not allowed in a media type", text[i]),
+                    i);
+            }
+            ++i;
+        }
+    }
+    if (i < n) {
+        return fail(fmt::format("'{}' is not allowed in a media type", text[i]),
+                    i);
+    }
+    return std::string{text};
+}
+
 util::expected<reference, util::parse_error>
 parse_reference(std::string_view text) {
     // a digest is unambiguous (it contains ':'); try it first.

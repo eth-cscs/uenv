@@ -102,6 +102,11 @@ util::expected<std::string, parse_error> parse_name(std::string_view in);
 
 util::expected<uenv_label, parse_error> parse_uenv_label(std::string_view in);
 
+// the name of a kind of referrer: names separated by '/', for example
+// uenv/sbom
+util::expected<std::string, parse_error>
+parse_referrer_name(std::string_view in);
+
 // a reference to a layer view, "alias:view", as an image view includes it: the
 // whole input
 util::expected<layer_view_ref, parse_error>
