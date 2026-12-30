@@ -21,7 +21,6 @@
 #include <site/site.h>
 #include <uenv/parse.h>
 #include <uenv/repo_config.h>
-#include <uenv/repository.h>
 #include <uenv/settings.h>
 #include <uenv/store.h>
 #include <util/color.h>
@@ -54,7 +53,7 @@ util::unexpected<config_error> make_config_error(std::string message,
         config_error{.message = std::move(message), .line = line}};
 }
 
-util::expected<v1::repository, std::string>
+util::expected<store, std::string>
 concretise_user_repo(const configuration& config) {
     const auto description = config.user_repo();
     if (!description) {
@@ -63,8 +62,7 @@ concretise_user_repo(const configuration& config) {
             "flag or configuration file."};
     }
 
-    return v1::create_repository(description->path,
-                                 v1::repo_create_mode::existsokay);
+    return store::create(description->path);
 }
 
 std::optional<uenv::repo_description> configuration::user_repo() const {
