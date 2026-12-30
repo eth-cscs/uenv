@@ -448,6 +448,15 @@ TEST_CASE("lookup: find_unique_record", "[lookup]") {
     REQUIRE(by_id);
     REQUIRE(by_id->digest == digest('b'));
 
+    // a name that is also the id of its record: found once
+    const auto own_id = uenv::oci_format::id_of(digest('d')).string();
+    auto own = record('d', "v1", false);
+    own.label = {.name = n(own_id.c_str())};
+    state.state->records.push_back(own);
+    auto by_both = uenv::find_unique_record(l, q(own_id.c_str()));
+    REQUIRE(by_both);
+    REQUIRE(by_both->digest == digest('d'));
+
     auto none = uenv::find_unique_record(l, q("app/3.0"));
     REQUIRE_FALSE(none);
     REQUIRE(none.error() == "no image matches 'app/3.0'");

@@ -376,6 +376,31 @@ TEST_CASE("registry copy: a new release and a new system", "[registry][copy]") {
     REQUIRE(s.dst_state->calls.at(4) == "prepare:other");
 }
 
+TEST_CASE("registry copy: a new image has each of its blobs",
+          "[registry][copy]") {
+    REQUIRE_REGISTRY();
+    const auto& base = fixtures::registry_base();
+    // no referrers, which would also write the empty blob
+    copy_setup s(base, "copy-blobs", base);
+    auto r = reg::copy(s.from, query("app/2.0:v1"), s.to, {.release = n("v2")},
+                       rules);
+    REQUIRE(r);
+    auto dst = s.dst_client("app");
+    auto index = dst.get_manifest(oci::reference::digest(r->digest)).value();
+    auto entries = uenv::oci_format::parse_image_index(index.body).value();
+    auto wrapper =
+        dst.get_manifest(oci::reference::digest(entries.wrapper.digest))
+            .value();
+    auto w = uenv::oci_format::parse_wrapper_manifest(wrapper.body).value();
+    std::vector<oci::digest> blobs{
+        w.config.digest, oci::empty_config_descriptor().digest,
+        *s.base_layer.store.digest, *s.tools_layer.store.digest};
+    for (const auto& d : blobs) {
+        INFO(d.string());
+        REQUIRE(dst.blob_exists(d).value());
+    }
+}
+
 TEST_CASE("registry copy: a building block", "[registry][copy]") {
     REQUIRE_REGISTRY();
     const auto& base = fixtures::registry_base();
@@ -533,6 +558,10 @@ TEST_CASE("registry copy: between two registries", "[registry][copy]") {
             REQUIRE(steps.contains(
                 {static_cast<int>(reg::transfer_progress::step::upload), d}));
         }
+        // a second copy finds each blob in the destination
+        steps.clear();
+        REQUIRE(reg::copy(s.from, query("app/2.0:v1"), s.to, {}, rules, t));
+        REQUIRE(steps.empty());
     }
     SECTION("a copy that is stopped") {
         copy_setup s(base, "copy-stopped", other);
