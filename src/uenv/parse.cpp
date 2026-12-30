@@ -1354,9 +1354,12 @@ parse_address_text(std::string_view in) {
         if (toks[i].kind == lex::tok::colon &&
             toks[i + 1].kind == lex::tok::colon) {
             const auto colons = loc_of(i);
-            const auto slash = in.substr(0, colons).find('/');
-            const auto reg_end =
-                slash == std::string_view::npos ? colons : unsigned(slash);
+            // the registry ends at the first '/', if it is before the colons
+            std::size_t slash = 0;
+            while (slash < i && toks[slash].kind != lex::tok::slash) {
+                ++slash;
+            }
+            const auto reg_end = loc_of(slash);
             auto reg = uenv::name::parse(text_of(0, reg_end));
             if (!reg) {
                 return util::unexpected{
