@@ -14,17 +14,14 @@
 #include <uenv/config.h>
 #include <uenv/log.h>
 #include <uenv/parse.h>
-#include <uenv/repository.h>
 #include <uenv/settings.h>
 #include <util/color.h>
 #include <util/curl.h>
 #include <util/envvars.h>
 #include <util/expected.h>
 #include <util/fs.h>
-#include <util/lustre.h>
 
 #include "cli.h"
-#include "complete.h"
 #include "terminal.h"
 #include "uenv.h"
 
@@ -34,13 +31,6 @@ uenv::global_settings::global_settings() : calling_environment(environ) {
 int main(int argc, char** argv) {
     uenv::global_settings settings;
     const auto cli = uenv::make_cli(settings);
-
-    // the shell completion scripts call `uenv __complete ...`, which must not
-    // print anything but the completions
-    if (argc > 1 && std::string_view(argv[1]) == "__complete") {
-        return uenv::complete_main(
-            cli, settings, std::span<const char* const>(argv + 2, argc - 2));
-    }
 
     if (auto valid = cli.validate(); !valid) {
         term::error("internal error in the command line interface: {}",

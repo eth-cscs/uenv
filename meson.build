@@ -240,29 +240,14 @@ subdir('src/uenv')
 
 # the uenv executable
 if uenv_cli
+    # the commands that use the composable library. The other files in
+    # src/cli are not built, until each group of commands is written again.
     cli_src = [
-            'src/cli/add_remove.cpp',
-            'src/cli/config.cpp',
-            'src/cli/copy.cpp',
-            'src/cli/delete.cpp',
-            'src/cli/find.cpp',
-            'src/cli/help.cpp',
-            'src/cli/image.cpp',
-            'src/cli/inspect.cpp',
-            'src/cli/licenses.cpp',
-            'src/cli/ls.cpp',
-            'src/cli/pull.cpp',
-            'src/cli/push.cpp',
-            'src/cli/repo.cpp',
-            'src/cli/run.cpp',
-            'src/cli/start.cpp',
-            'src/cli/status.cpp',
-            'src/cli/uenv.cpp',
-            'src/cli/util.cpp',
-            'src/cli/build.cpp',
             'src/cli/cli.cpp',
-            'src/cli/complete.cpp',
-            'src/cli/completion.cpp',
+            'src/cli/config.cpp',
+            'src/cli/help.cpp',
+            'src/cli/licenses.cpp',
+            'src/cli/uenv.cpp',
     ]
 
     # the shell completion scripts are installed, and are also compiled into
