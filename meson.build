@@ -243,12 +243,17 @@ if uenv_cli
     # the commands that use the composable library. The other files in
     # src/cli are not built, until each group of commands is written again.
     cli_src = [
+            'src/cli/add_remove.cpp',
             'src/cli/cli.cpp',
             'src/cli/config.cpp',
             'src/cli/help.cpp',
+            'src/cli/image.cpp',
+            'src/cli/inspect.cpp',
             'src/cli/licenses.cpp',
+            'src/cli/ls.cpp',
             'src/cli/repo.cpp',
             'src/cli/uenv.cpp',
+            'src/cli/util.cpp',
     ]
 
     # the shell completion scripts are installed, and are also compiled into

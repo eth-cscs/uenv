@@ -181,3 +181,16 @@ function remove_root_only_image() {
     local dir="$1"
     sudo -n rm -rf "$dir" 2>/dev/null || true
 }
+
+# make_apptool_repo DIR
+# A repository at DIR with the images of the test repository apptool, which
+# is a repository of uenv v1: app/42.0:v1, app/43.0:v1 and tool/17.3.2:v1, on
+# arapiles%zen3.
+function make_apptool_repo() {
+    local repo="$1"
+    local sqfs=$SQFS_LIB/apptool/standalone
+    uenv repo create $repo > /dev/null
+    uenv --repo=$repo image add app/42.0:v1@arapiles%zen3 $sqfs/app42.squashfs > /dev/null
+    uenv --repo=$repo image add app/43.0:v1@arapiles%zen3 $sqfs/app43.squashfs > /dev/null
+    uenv --repo=$repo image add tool/17.3.2:v1@arapiles%zen3 $sqfs/tool.squashfs > /dev/null
+}
