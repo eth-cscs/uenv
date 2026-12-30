@@ -421,11 +421,6 @@ locate(const endpoint& from,
                    .reference = oci::reference::digest(rec->digest)};
 }
 
-std::string text_of(const oci::blob& b) {
-    const auto bytes = b.bytes();
-    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-}
-
 uenv_date now_utc() {
     const std::time_t now = std::time(nullptr);
     std::tm tm{};
@@ -438,7 +433,7 @@ struct source_object {
     repo client;
     oci::digest digest;
     // the manifests, and each blob that the copy has in memory, by digest
-    std::map<std::string, std::string> known;
+    std::map<oci::digest, std::string> known;
     oci_format::loaded_object loaded;
 };
 
@@ -466,16 +461,14 @@ read_source(const endpoint& from,
 
     // the manifests, read first: load_object reads each object by its digest,
     // and a registry gives a manifest and a blob with different requests
-    std::map<std::string, std::string> known{
-        {digest.string(), std::move(top->body)}};
-    if (auto entries =
-            oci_format::parse_image_index(known.at(digest.string()))) {
+    std::map<oci::digest, std::string> known{{digest, std::move(top->body)}};
+    if (auto entries = oci_format::parse_image_index(known.at(digest))) {
         std::vector<oci::digest> manifests{entries->wrapper.digest};
         for (const auto& e : entries->layers) {
             manifests.push_back(e.manifest.digest);
         }
         for (const auto& d : manifests) {
-            if (known.contains(d.string())) {
+            if (known.contains(d)) {
                 continue;
             }
             auto m = src->client.get_manifest(oci::reference::digest(d));
@@ -484,13 +477,13 @@ read_source(const endpoint& from,
                     fmt::format("unable to read the manifest {} of {}: {}", d,
                                 digest, m.error())};
             }
-            known.emplace(d.string(), std::move(m->body));
+            known.emplace(d, std::move(m->body));
         }
     }
     auto loaded = oci_format::load_object(
         digest,
         [&](const oci::digest& d) -> util::expected<std::string, std::string> {
-            if (auto it = known.find(d.string()); it != known.end()) {
+            if (auto it = known.find(d); it != known.end()) {
                 return it->second;
             }
             return read_blob(*src, d, dir, t);
@@ -530,8 +523,7 @@ util::expected<copy_plan, std::string> plan_copy(source_object& src,
                                                  const label_fields& relabel) {
     const auto& object = src.loaded.object;
     const auto empty = oci::empty_config_descriptor();
-    src.known.emplace(empty.digest.string(),
-                      std::string{oci::empty_config_body});
+    src.known.emplace(empty.digest, std::string{oci::empty_config_body});
     copy_plan same{.object = object,
                    .digest = src.digest,
                    .objects = src.loaded.descriptors};
@@ -557,11 +549,11 @@ util::expected<copy_plan, std::string> plan_copy(source_object& src,
     }
     // the old image has objects that are not objects of a layer: the index,
     // the wrapper manifest and the image config. The new image has its own.
-    const auto& index = src.known.at(src.digest.string());
+    const auto& index = src.known.at(src.digest);
     const auto entries = oci_format::parse_image_index(index).value();
-    const auto wrapper = oci_format::parse_wrapper_manifest(
-                             src.known.at(entries.wrapper.digest.string()))
-                             .value();
+    const auto wrapper =
+        oci_format::parse_wrapper_manifest(src.known.at(entries.wrapper.digest))
+            .value();
     copy_plan plan{.object = *relabeled,
                    .digest = made->index.digest(),
                    .objects = src.loaded.descriptors,
@@ -578,7 +570,7 @@ util::expected<copy_plan, std::string> plan_copy(source_object& src,
     plan.objects.push_back(made->config.descriptor_of(
         std::string{oci_format::media_type_image_config}));
     for (const auto* b : {&made->index, &made->wrapper, &made->config}) {
-        src.known.insert_or_assign(b->digest().string(), text_of(*b));
+        src.known.insert_or_assign(b->digest(), std::string{b->text()});
     }
     return plan;
 }
@@ -593,7 +585,7 @@ write_plan(repo& dst, source_object& src, bool same_registry,
         if (is_manifest(d)) {
             continue;
         }
-        const auto it = src.known.find(d.digest.string());
+        const auto it = src.known.find(d.digest);
         if (auto r = ensure_blob(dst, src.client, same_registry, d,
                                  it == src.known.end() ? nullptr : &it->second,
                                  dir, t);
@@ -605,16 +597,16 @@ write_plan(repo& dst, source_object& src, bool same_registry,
         if (!is_manifest(d) || d.digest == plan.digest) {
             continue;
         }
-        if (auto r = dst.client.put_manifest(oci::reference::digest(d.digest),
-                                             src.known.at(d.digest.string()),
-                                             d.media_type);
+        if (auto r =
+                dst.client.put_manifest(oci::reference::digest(d.digest),
+                                        src.known.at(d.digest), d.media_type);
             !r) {
             return unexpected{fmt::format("unable to write the manifest {} to "
                                           "{}: {}",
                                           d.digest, dst.name, r.error())};
         }
     }
-    auto state = dst.client.put_tag(tag, src.known.at(plan.digest.string()),
+    auto state = dst.client.put_tag(tag, src.known.at(plan.digest),
                                     plan.objects.front().media_type);
     if (!state) {
         return unexpected{fmt::format("unable to write the tag {} to {}: {}",

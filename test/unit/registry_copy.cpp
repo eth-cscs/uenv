@@ -46,11 +46,6 @@ oci::repository repo(std::string_view text) {
     return *r;
 }
 
-std::string text_of(const oci::blob& b) {
-    const auto bytes = b.bytes();
-    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-}
-
 oci::client client_of(const util::url& origin, const oci::repository& r) {
     auto c = oci::client::create(origin, r);
     REQUIRE(c);
@@ -78,9 +73,9 @@ uenv::layer push_layer(oci::client& c, const std::filesystem::path& dir,
     const auto cfg = fixtures::layer_config(name, mount);
     const auto o = uenv::oci_format::make_layer_objects(cfg, st).value();
     REQUIRE(c.put_blob(*st.digest, file));
-    REQUIRE(c.put_blob_bytes(o.config.digest(), text_of(o.config)));
+    REQUIRE(c.put_blob_bytes(o.config.digest(), std::string{o.config.text()}));
     REQUIRE(c.put_manifest(oci::reference::digest(o.manifest.digest()),
-                           text_of(o.manifest)));
+                           std::string{o.manifest.text()}));
     return uenv::layer::make(cfg, st,
                              uenv::oci_format::layer_descriptor(o.manifest))
         .value();
@@ -125,14 +120,14 @@ pushed_image push_image(oci::client& c, const char* name,
             .value();
     const auto o = uenv::oci_format::make_image_objects(img).value();
     for (const auto* b : {&o.config, &o.empty}) {
-        REQUIRE(c.put_blob_bytes(b->digest(), text_of(*b)));
+        REQUIRE(c.put_blob_bytes(b->digest(), std::string{b->text()}));
     }
     REQUIRE(c.put_manifest(oci::reference::digest(o.wrapper.digest()),
-                           text_of(o.wrapper)));
+                           std::string{o.wrapper.text()}));
     auto tag =
         uenv::oci_format::make_tag(img.label(), o.index.digest()).value();
-    REQUIRE(c.put_manifest(oci::reference::tag(tag), text_of(o.index),
-                           oci::media_type_index));
+    REQUIRE(c.put_manifest(oci::reference::tag(tag),
+                           std::string{o.index.text()}, oci::media_type_index));
     return {.image = std::move(img),
             .digest = o.index.digest(),
             .tag = std::move(tag),

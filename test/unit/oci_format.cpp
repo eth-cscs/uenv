@@ -33,11 +33,6 @@ namespace of = uenv::oci_format;
 
 namespace {
 
-std::string text_of(const oci::blob& b) {
-    const auto bytes = b.bytes();
-    return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-}
-
 oci::digest sha256(std::string_view hex) {
     return oci::digest::parse(fmt::format("sha256:{}", hex)).value();
 }
@@ -151,7 +146,7 @@ std::string image_with_views(json views) {
 TEST_CASE("oci_format: the layer config of prgenv-gnu", "[oci_format]") {
     const auto b = encoded(prgenv_gnu_config());
     REQUIRE(
-        text_of(b) ==
+        b.text() ==
         R"({"default_view":"prgenv","description":"GNU compiler, MPI and common libraries","meta":{"built-on":"eiger","uarch":"zen2"},"mount":"/user-environment","name":"prgenv-gnu","overlay":false,"release":"v1","relocatable":false,"version":"25.6","views":{"modules":{"env":{"list":{"MODULEPATH":[{"op":"prepend","value":["/user-environment/modules"]}]}}},"prgenv":{"env":{"list":{"PATH":[{"op":"prepend","value":["/user-environment/env/prgenv/bin"]}]}}}}})");
     REQUIRE(b.digest() == sha256("6d324ce6f875044302014f880215ff63"
                                  "0464b968cec8bed84646a259f365cbd1"));
@@ -160,7 +155,7 @@ TEST_CASE("oci_format: the layer config of prgenv-gnu", "[oci_format]") {
 TEST_CASE("oci_format: the layer config of tools", "[oci_format]") {
     const auto b = encoded(tools_config());
     REQUIRE(
-        text_of(b) ==
+        b.text() ==
         R"({"default_view":"tools","description":"uv-based Python tools","meta":{"built-on":"eiger","uarch":"zen2"},"mount":"/user-environment/tools","name":"tools","overlay":false,"release":"v1","relocatable":true,"version":"1.0","views":{"tools":{"env":{"list":{"PATH":[{"op":"prepend","value":["@uenv-root@/bin"]}]}}}}})");
     REQUIRE(b.digest() == sha256("f75f71b889bb52d058cec12c72a3a09a"
                                  "5dab98d69d8fc27205c72633712a8993"));
@@ -169,7 +164,7 @@ TEST_CASE("oci_format: the layer config of tools", "[oci_format]") {
 TEST_CASE("oci_format: the image config of my-env", "[oci_format]") {
     const auto b = encoded(my_env_config());
     REQUIRE(
-        text_of(b) ==
+        b.text() ==
         R"({"default_view":"dev","description":"compilers and my tools","meta":{"system":"eiger","uarch":"zen2"},"name":"my-env","release":"v1","version":"1.0","views":{"dev":{"env":{"scalar":{"MY_TOOLS_ROOT":"/user-environment/tools"}},"include":["prgenv-gnu:prgenv","tools:tools"]},"modules":{"include":["prgenv-gnu:modules"]}}})");
     REQUIRE(b.digest() == sha256("cc0a815f1750c9c32c44fbfa4989451a"
                                  "f1eddb5325a8a8dc2dc07e5eb259a815"));
@@ -229,7 +224,7 @@ template <typename T, typename F> std::string changed(const T& object, F&& f) {
 TEST_CASE("oci_format: the layer manifests of the example", "[oci_format]") {
     const auto l1 = prgenv_gnu_manifest();
     REQUIRE(
-        text_of(l1) ==
+        l1.text() ==
         R"({"artifactType":"application/vnd.uenv.layer.v1","config":{"digest":"sha256:6d324ce6f875044302014f880215ff630464b968cec8bed84646a259f365cbd1","mediaType":"application/vnd.uenv.layer-config.v1+json","size":447},"layers":[{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","mediaType":"application/vnd.uenv.squashfs.v1","size":1048576}],"mediaType":"application/vnd.oci.image.manifest.v1+json","schemaVersion":2})");
     REQUIRE(l1.digest() == sha256("e3fa87c61fe9f5cfbe31bcc87312474f"
                                   "ef759cf8eb0862f7e1c2cc888c6ef11e"));
@@ -243,14 +238,14 @@ TEST_CASE("oci_format: the wrapper manifest and the index of the example",
           "[oci_format]") {
     const auto w = my_env_wrapper();
     REQUIRE(
-        text_of(w) ==
+        w.text() ==
         R"({"artifactType":"application/vnd.uenv.image-config.v1","config":{"digest":"sha256:cc0a815f1750c9c32c44fbfa4989451af1eddb5325a8a8dc2dc07e5eb259a815","mediaType":"application/vnd.uenv.image-config.v1+json","size":319},"layers":[{"data":"e30=","digest":"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","mediaType":"application/vnd.oci.empty.v1+json","size":2}],"mediaType":"application/vnd.oci.image.manifest.v1+json","schemaVersion":2})");
     REQUIRE(w.digest() == sha256("519804977c0511a2801a243542e9f5e2"
                                  "72e4302f4bf71b6d53876bf1b3788b66"));
 
     const auto i = of::encode(my_env_index()).value();
     REQUIRE(
-        text_of(i) ==
+        i.text() ==
         R"({"artifactType":"application/vnd.uenv.image.v1","manifests":[{"artifactType":"application/vnd.uenv.image-config.v1","digest":"sha256:519804977c0511a2801a243542e9f5e272e4302f4bf71b6d53876bf1b3788b66","mediaType":"application/vnd.oci.image.manifest.v1+json","size":458},{"annotations":{"vnd.uenv.layer":"prgenv-gnu","vnd.uenv.mount":"/user-environment"},"artifactType":"application/vnd.uenv.layer.v1","digest":"sha256:e3fa87c61fe9f5cfbe31bcc87312474fef759cf8eb0862f7e1c2cc888c6ef11e","mediaType":"application/vnd.oci.image.manifest.v1+json","size":442},{"annotations":{"vnd.uenv.layer":"tools","vnd.uenv.mount":"/user-environment/tools"},"artifactType":"application/vnd.uenv.layer.v1","digest":"sha256:be3735aa1d04f0d24a4b666801de3fddf3dc3af7f30409ead0cd31ad9af708fb","mediaType":"application/vnd.oci.image.manifest.v1+json","size":440}],"mediaType":"application/vnd.oci.image.index.v1+json","schemaVersion":2})");
     REQUIRE(i.digest() == sha256("54c4c27e707bff53e096fcc5b93b780e"
                                  "2be5680ca0f93c6229adf6035dfe5a0b"));
@@ -292,7 +287,7 @@ TEST_CASE("oci_format: make_index sorts the layers by mount point",
 TEST_CASE("oci_format: the manifests and the index round-trip",
           "[oci_format]") {
     {
-        const auto l = of::parse_layer_manifest(text_of(prgenv_gnu_manifest()));
+        const auto l = of::parse_layer_manifest(prgenv_gnu_manifest().text());
         REQUIRE(l);
         REQUIRE(l->config ==
                 encoded(prgenv_gnu_config())
@@ -301,7 +296,7 @@ TEST_CASE("oci_format: the manifests and the index round-trip",
         REQUIRE(l->squashfs.size == 1048576u);
     }
     {
-        const auto w = of::parse_wrapper_manifest(text_of(my_env_wrapper()));
+        const auto w = of::parse_wrapper_manifest(my_env_wrapper().text());
         REQUIRE(w);
         REQUIRE(w->config ==
                 encoded(my_env_config())
@@ -309,7 +304,7 @@ TEST_CASE("oci_format: the manifests and the index round-trip",
     }
     {
         const auto i = of::encode(my_env_index()).value();
-        const auto e = of::parse_image_index(text_of(i));
+        const auto e = of::parse_image_index(i.text());
         REQUIRE(e);
         REQUIRE(e->wrapper.digest == my_env_wrapper().digest());
         REQUIRE(e->layers.size() == 2u);
@@ -391,7 +386,7 @@ TEST_CASE("oci_format: a wrapper manifest is read strictly", "[oci_format]") {
     }));
     REQUIRE(fails([](json& j) { j["config"]["size"] = 0; }));
     // a layer manifest is not a wrapper
-    REQUIRE_FALSE(of::parse_wrapper_manifest(text_of(prgenv_gnu_manifest())));
+    REQUIRE_FALSE(of::parse_wrapper_manifest(prgenv_gnu_manifest().text()));
 }
 
 TEST_CASE("oci_format: an index is read strictly", "[oci_format]") {
@@ -403,7 +398,7 @@ TEST_CASE("oci_format: an index is read strictly", "[oci_format]") {
     REQUIRE(error([](json&) {}).empty());
     REQUIRE_FALSE(of::parse_image_index("not json"));
     // a manifest is not an index
-    REQUIRE_FALSE(of::parse_image_index(text_of(prgenv_gnu_manifest())));
+    REQUIRE_FALSE(of::parse_image_index(prgenv_gnu_manifest().text()));
     REQUIRE_FALSE(error([](json& j) { j.erase("artifactType"); }).empty());
     REQUIRE_FALSE(error([](json& j) {
                       j["artifactType"] = std::string{of::artifact_type_layer};
@@ -530,7 +525,7 @@ TEST_CASE("oci_format: the objects of an image", "[oci_format]") {
                 std::nullopt)
                 .value();
         auto e = of::parse_image_index(
-            text_of(of::make_image_objects(moved).value().index));
+            of::make_image_objects(moved).value().index.text());
         REQUIRE(e);
         REQUIRE(e->layers[0].alias == n("my-tools"));
         REQUIRE(e->layers[0].mount == mp("/opt/tools"));
@@ -605,7 +600,7 @@ TEST_CASE("oci_format: the objects of a file system image that is added",
         }
         REQUIRE(digests(a->blobs) == expected);
         // the meta of the image
-        const auto cfg = of::parse_image_config(text_of(io.config));
+        const auto cfg = of::parse_image_config(io.config.text());
         REQUIRE(cfg);
         REQUIRE(cfg->label.meta.at(n("system")) == "daint");
     }
@@ -669,7 +664,7 @@ TEST_CASE("oci_format: make_tag", "[oci_format]") {
 TEST_CASE("oci_format: a layer config round-trips", "[oci_format]") {
     for (const auto& c : {prgenv_gnu_config(), tools_config()}) {
         const auto b = encoded(c);
-        auto parsed = of::parse_layer_config(text_of(b));
+        auto parsed = of::parse_layer_config(b.text());
         REQUIRE(parsed);
         REQUIRE(parsed->label == c.label);
         REQUIRE(parsed->mount == c.mount);
@@ -682,7 +677,7 @@ TEST_CASE("oci_format: a layer config round-trips", "[oci_format]") {
 
 TEST_CASE("oci_format: an image config round-trips", "[oci_format]") {
     const auto b = encoded(my_env_config());
-    auto parsed = of::parse_image_config(text_of(b));
+    auto parsed = of::parse_image_config(b.text());
     REQUIRE(parsed);
     REQUIRE(parsed->label == my_env_config().label);
     REQUIRE(parsed->default_view == n("dev"));
@@ -919,7 +914,7 @@ TEST_CASE("oci_format: check_media_type", "[oci_format]") {
 TEST_CASE("oci_format: encode", "[oci_format]") {
     const auto b = of::encode(json::parse(R"({"b": [1, true], "a": null})"));
     REQUIRE(b);
-    REQUIRE(text_of(*b) == R"({"a":null,"b":[1,true]})");
+    REQUIRE(b->text() == R"({"a":null,"b":[1,true]})");
     REQUIRE(b->digest() ==
             oci::blob::make(R"({"a":null,"b":[1,true]})").digest());
     // what JCS can not encode
@@ -935,19 +930,19 @@ namespace {
 
 // a blob store in memory
 struct memory_blobs {
-    std::map<std::string, std::string> blobs;
+    std::map<oci::digest, std::string> blobs;
     // the digests that were read, in order
     std::shared_ptr<std::vector<oci::digest>> reads =
         std::make_shared<std::vector<oci::digest>>();
 
     void add(const oci::blob& b) {
-        blobs[b.digest().string()] = text_of(b);
+        blobs[b.digest()] = std::string{b.text()};
     }
     of::blob_reader reader() const {
         return [this](const oci::digest& d)
                    -> util::expected<std::string, std::string> {
             reads->push_back(d);
-            auto it = blobs.find(d.string());
+            auto it = blobs.find(d);
             if (it == blobs.end()) {
                 return util::unexpected{std::string{"it is not in the store"}};
             }
@@ -1140,7 +1135,7 @@ TEST_CASE("oci_format: what load_object refuses", "[oci_format]") {
     // a blob that is not in the store
     {
         auto m = my_env_blobs();
-        m.blobs.erase(tools_objects().config.digest().string());
+        m.blobs.erase(tools_objects().config.digest());
         REQUIRE(error(m, index) ==
                 fmt::format("unable to read the layer config {}: it is not in "
                             "the store",
@@ -1153,7 +1148,7 @@ TEST_CASE("oci_format: what load_object refuses", "[oci_format]") {
     // a reader that gives the wrong bytes
     {
         auto m = my_env_blobs();
-        m.blobs[objects.config.digest().string()] = "{}";
+        m.blobs[objects.config.digest()] = "{}";
         REQUIRE(error(m, index) ==
                 fmt::format("the image config {} does not have its digest",
                             objects.config.digest()));

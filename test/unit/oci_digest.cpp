@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <map>
+
 #include <catch2/catch_all.hpp>
 
 #include <oci/digest.h>
@@ -50,6 +52,12 @@ TEST_CASE("digest equality", "[oci][digest]") {
     auto c = digest::parse("sha256:" + std::string(64, 'b')).value();
     REQUIRE(a == b);
     REQUIRE_FALSE(a == c);
+    // an order, so that a digest can be the key of a map
+    REQUIRE(a < c);
+    REQUIRE_FALSE(c < a);
+    REQUIRE_FALSE(a < b);
+    std::map<digest, int> m{{c, 1}, {a, 2}};
+    REQUIRE(m.begin()->first == a);
 }
 
 TEST_CASE("reference tag vs digest", "[oci][reference]") {

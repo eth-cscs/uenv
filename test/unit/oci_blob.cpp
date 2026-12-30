@@ -69,6 +69,9 @@ TEST_CASE("blob: a copy of the content", "[oci][blob]") {
     REQUIRE(b.digest() == oci::blob::make("{\"a\":1}").digest());
     REQUIRE(std::vector<std::byte>(b.bytes().begin(), b.bytes().end()) ==
             bytes_of("{\"a\":1}"));
+    // the text is the bytes
+    REQUIRE(b.text() == "{\"a\":1}");
+    REQUIRE(oci::blob::make(std::string_view{}).text().empty());
 }
 
 TEST_CASE("blob: the descriptor of a blob", "[oci][blob]") {

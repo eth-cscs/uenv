@@ -275,10 +275,10 @@ find_unique_object(std::vector<opened_store>& stores, const label_query& q,
                    std::string_view text) {
     std::vector<found_object> found;
     std::vector<candidate> candidates;
-    std::set<std::string> digests;
+    std::set<oci::digest> digests;
     auto add = [&](std::size_t i, const oci::digest& d,
                    const label_config& label) {
-        if (digests.insert(d.string()).second) {
+        if (digests.insert(d).second) {
             found.push_back({.store_index = i, .digest = d, .label = label});
             candidates.push_back({.digest = d, .label = label});
         }

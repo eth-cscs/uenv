@@ -40,6 +40,10 @@ const oci::digest& blob::digest() const {
     return digest_;
 }
 
+std::string_view blob::text() const {
+    return {reinterpret_cast<const char*>(bytes_.data()), bytes_.size()};
+}
+
 std::size_t blob::size() const {
     return bytes_.size();
 }
