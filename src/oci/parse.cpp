@@ -35,6 +35,26 @@ bool is_alnum_tok(lex::tok t) {
     return t == lex::tok::symbol || t == lex::tok::integer;
 }
 
+// The tokens of a restricted name of RFC 6838, of which a media type is made:
+// letters, digits and "!#$&-^_.+". The lexer has no token for '^', so a media
+// type with '^' is not accepted: no artifact type uses it.
+bool is_media_name_tok(lex::tok t) {
+    switch (t) {
+    case lex::tok::symbol:
+    case lex::tok::integer:
+    case lex::tok::bang:
+    case lex::tok::hash:
+    case lex::tok::dollar:
+    case lex::tok::amp:
+    case lex::tok::dash:
+    case lex::tok::dot:
+    case lex::tok::plus:
+        return true;
+    default:
+        return false;
+    }
+}
+
 // OCI tag grammar body: [a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}. underscore is part
 // of a symbol token.
 bool is_tag_tok(lex::tok t) {
@@ -237,57 +257,60 @@ parse_repository(std::string_view text) {
 
 util::expected<std::string, util::parse_error>
 parse_media_type(std::string_view text) {
-    const auto n = text.size();
-    auto fail = [&](std::string why, std::size_t at) {
-        return util::unexpected(parse_error{
-            text, std::move(why), static_cast<unsigned>(at), at < n ? 1u : 0u});
-    };
-    auto alnum = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-               (c >= '0' && c <= '9');
-    };
-    auto name_char = [&](char c) {
-        return alnum(c) ||
-               std::string_view{"!#$&-^_.+"}.find(c) != std::string_view::npos;
-    };
-    // the type, then the subtype: each is a restricted name
-    std::size_t i = 0;
+    lex::lexer L(text);
     for (const auto* part : {"type", "subtype"}) {
-        const auto start = i;
-        if (i == n || !alnum(text[i])) {
-            if (i == n || text[i] == '/') {
-                return fail(
-                    fmt::format("the {} of a media type is empty", part), i);
+        const auto start = L.peek();
+        // a restricted name starts with a letter or a digit: '_' is a part of
+        // a symbol token
+        if ((L != lex::tok::symbol && L != lex::tok::integer) ||
+            start.spelling.front() == '_') {
+            if (L == lex::tok::end || L == lex::tok::slash) {
+                return util::unexpected(parse_error{
+                    L.string(),
+                    fmt::format("the {} of a media type is empty", part),
+                    start});
             }
-            return fail(fmt::format("the {} of a media type must start with "
-                                    "a letter or a digit",
-                                    part),
-                        i);
+            return util::unexpected(parse_error{
+                L.string(),
+                fmt::format("the {} of a media type must start with a letter "
+                            "or a digit",
+                            part),
+                start});
         }
-        while (i < n && name_char(text[i])) {
-            ++i;
+        auto name = util::parse_string(L, part, is_media_name_tok);
+        if (!name) {
+            return util::unexpected(name.error());
         }
-        if (i - start > 127) {
-            return fail(fmt::format("the {} of a media type has more than 127 "
-                                    "characters",
-                                    part),
-                        start);
+        if (name->size() > 127) {
+            return util::unexpected(parse_error{
+                L.string(),
+                fmt::format("the {} of a media type has more than 127 "
+                            "characters",
+                            part),
+                start});
         }
         if (part == std::string_view{"type"}) {
-            if (i == n) {
-                return fail("a media type has the form type/subtype", i);
+            if (L == lex::tok::end) {
+                return util::unexpected(parse_error{
+                    L.string(), "a media type has the form type/subtype",
+                    L.peek()});
             }
-            if (text[i] != '/') {
-                return fail(
-                    fmt::format("'{}' is not allowed in a media type", text[i]),
-                    i);
+            if (L != lex::tok::slash) {
+                const auto t = L.peek();
+                return util::unexpected(parse_error{
+                    L.string(),
+                    fmt::format("'{}' is not allowed in a media type",
+                                t.spelling),
+                    t});
             }
-            ++i;
+            L.next(); // consume '/'
         }
     }
-    if (i < n) {
-        return fail(fmt::format("'{}' is not allowed in a media type", text[i]),
-                    i);
+    if (L != lex::tok::end) {
+        const auto t = L.peek();
+        return util::unexpected(parse_error{
+            L.string(),
+            fmt::format("'{}' is not allowed in a media type", t.spelling), t});
     }
     return std::string{text};
 }

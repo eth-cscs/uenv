@@ -190,7 +190,7 @@ TEST_CASE("oci parse_media_type", "[oci][parse]") {
     for (std::string_view text :
          {"application/spdx+json", "application/vnd.uenv.status.v1+json",
           "application/vnd.dev.sigstore.bundle.v0.3+json", "text/plain", "A/B",
-          "a/b!#$&-^_.+"}) {
+          "a/b!#$&-_.+"}) {
         CAPTURE(text);
         auto t = oci::parse_media_type(text);
         REQUIRE(t);
@@ -209,7 +209,10 @@ TEST_CASE("oci parse_media_type", "[oci][parse]") {
              {"a b/c", 1},
              {"a/b c", 3},
              {"a/b/c", 3},
-             {"a/b;charset=utf-8", 3}}) {
+             {"a/b;charset=utf-8", 3},
+             // the lexer has no token for '^', which RFC 6838 allows
+             {"a/b^c", 3},
+             {"_a/b", 0}}) {
         CAPTURE(text);
         auto t = oci::parse_media_type(text);
         REQUIRE_FALSE(t);

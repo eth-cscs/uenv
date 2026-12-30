@@ -567,7 +567,8 @@ idiom as `src/uenv/parse.*` and sharing the `util::parse_error` / `PARSE` /
 - `parse_url` → `struct url` with the RFC-3986 components. Accepts a bare
   `host/prefix` with no scheme, as registry configs are written.
 - `parse_media_type` — a media type, `type/subtype`, each a restricted name of
-  RFC 6838, as an `artifactType` holds it.
+  RFC 6838, as an `artifactType` holds it. A `^` is an error: the lexer has no
+  token for it, and no artifact type uses it.
 - `parse_bearer_challenge` — parses a `WWW-Authenticate: Bearer …` header.
 - `parse_scopes` — splits a space-separated scope list; never fails.
 

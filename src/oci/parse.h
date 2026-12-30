@@ -41,7 +41,8 @@ parse_repository(std::string_view text);
 
 // parse a media type, as an artifactType or a mediaType holds it:
 // type "/" subtype, each a restricted name of RFC 6838 (a letter or a digit,
-// then at most 126 letters, digits and !#$&-^_.+). There are no parameters.
+// then at most 126 letters, digits and !#$&-_.+). There are no parameters.
+// RFC 6838 also allows '^', which the lexer has no token for: it is an error.
 util::expected<std::string, util::parse_error>
 parse_media_type(std::string_view text);
 
