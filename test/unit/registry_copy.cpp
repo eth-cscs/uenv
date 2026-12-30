@@ -27,8 +27,8 @@
 #include <uenv/record_print.h>
 #include <uenv/registry.h>
 #include <uenv/settings.h>
+#include <uenv/store.h>
 #include <util/fs.h>
-#include <util/sha.h>
 #include <util/url.h>
 
 #include "listing_fixtures.h"
@@ -58,27 +58,15 @@ reg::target target_of(const std::string& base, std::string_view prefix) {
         .name = base, .origin = *util::parse_url(base), .prefix = repo(prefix)};
 }
 
-// Push the objects of a layer to the repository of c: its file system image, a
-// file with the text content, its layer config and its layer manifest.
-uenv::layer push_layer(oci::client& c, const std::filesystem::path& dir,
-                       const char* name, const char* mount,
-                       const std::string& content) {
-    const auto file = dir / name;
-    fixtures::write(file, content);
-    const auto hex = util::sha256_file(file);
-    REQUIRE(hex);
-    const uenv::storage st{.size = content.size(),
-                           .digest = oci::digest::sha256(*hex),
-                           .file = file};
-    const auto cfg = fixtures::layer_config(name, mount);
-    const auto o = uenv::oci_format::make_layer_objects(cfg, st).value();
-    REQUIRE(c.put_blob(*st.digest, file));
-    REQUIRE(c.put_blob_bytes(o.config.digest(), std::string{o.config.text()}));
-    REQUIRE(c.put_manifest(oci::reference::digest(o.manifest.digest()),
-                           std::string{o.manifest.text()}));
-    return uenv::layer::make(cfg, st,
-                             uenv::oci_format::layer_descriptor(o.manifest))
-        .value();
+// Push the object d of the store s to t, with a listing of its own: the
+// listings of a test see only what the copy does.
+reg::written push_to(uenv::store& s, const oci::digest& d,
+                     const reg::target& t) {
+    fixtures::mock_listing scratch;
+    uenv::listing l{scratch};
+    auto w = reg::push(s, d, {.where = t, .objects = l}, {});
+    REQUIRE(w);
+    return std::move(*w);
 }
 
 // a building block: the layer, with its tag
@@ -87,19 +75,20 @@ struct pushed_layer {
     oci::tag tag;
 };
 
-pushed_layer push_building_block(oci::client& c,
+// A layer in the store s, with a file system image of the text content, that
+// is pushed to t as a building block.
+pushed_layer push_building_block(uenv::store& s,
                                  const std::filesystem::path& dir,
-                                 const char* name, const char* mount,
+                                 const reg::target& t, const char* name,
+                                 const char* mount,
                                  const std::string& content) {
-    auto l = push_layer(c, dir, name, mount, content);
-    const auto d = *l.digest();
-    const auto body = c.get_manifest(oci::reference::digest(d)).value().body;
-    auto tag = uenv::oci_format::make_tag(l.label, d).value();
-    REQUIRE(c.put_manifest(oci::reference::tag(tag), body));
-    return {std::move(l), std::move(tag)};
+    auto l = fixtures::put_layer(s, dir, name, mount, content);
+    REQUIRE(s.add({}, *l.digest()));
+    auto w = push_to(s, *l.digest(), t);
+    return {std::move(l), std::move(w.tag)};
 }
 
-// an image in the repository of c, with its tag
+// an image in a registry, with its tag
 struct pushed_image {
     uenv::composed_image image;
     oci::digest digest;
@@ -108,31 +97,17 @@ struct pushed_image {
     oci::descriptor descriptor;
 };
 
-pushed_image push_image(oci::client& c, const char* name,
+// The image app/2.0:v1@daint of the layers, in the store s, pushed to t.
+pushed_image push_image(uenv::store& s, const reg::target& t,
                         std::vector<uenv::named_layer> layers) {
-    auto img =
-        uenv::make_composed_image(std::nullopt,
-                                  {.name = n(name),
-                                   .version = n("2.0"),
-                                   .release = n("v1"),
-                                   .meta = {{n("system"), "daint"}}},
-                                  "", std::move(layers), {}, std::nullopt)
-            .value();
-    const auto o = uenv::oci_format::make_image_objects(img).value();
-    for (const auto* b : {&o.config, &o.empty}) {
-        REQUIRE(c.put_blob_bytes(b->digest(), std::string{b->text()}));
-    }
-    REQUIRE(c.put_manifest(oci::reference::digest(o.wrapper.digest()),
-                           std::string{o.wrapper.text()}));
-    auto tag =
-        uenv::oci_format::make_tag(img.label(), o.index.digest()).value();
-    REQUIRE(c.put_manifest(oci::reference::tag(tag),
-                           std::string{o.index.text()}, oci::media_type_index));
-    return {.image = std::move(img),
-            .digest = o.index.digest(),
-            .tag = std::move(tag),
-            .descriptor =
-                o.index.descriptor_of(std::string{oci::media_type_index})};
+    const auto d = fixtures::put_image(s, "app", std::move(layers));
+    REQUIRE(s.add({}, d));
+    auto w = push_to(s, d, t);
+    auto loaded = s.load(d).value();
+    return {.image = loaded.object.as_image(),
+            .digest = d,
+            .tag = std::move(w.tag),
+            .descriptor = loaded.descriptors.front()};
 }
 
 // attach a referrer of the artifact type to the subject, in the repository of
@@ -192,7 +167,8 @@ uenv::label_query query(std::string_view text) {
     return *q;
 }
 
-// An image in a source repository, and a destination: each test makes one,
+// An image in a source repository, pushed from a store, and a destination:
+// each test makes one,
 // with repositories of its own. The endpoints refer to the listings of the
 // setup, so it can not be copied or moved.
 struct copy_setup {
@@ -204,11 +180,14 @@ struct copy_setup {
           dst(target_of(dst_base, fmt::format("{}/dst", name))),
           src_client(client_of(src.origin, src.repository(n("app")).value())),
           dir(util::make_temp_dir().value()),
-          base_layer(push_layer(src_client, dir, "base", "/user-environment",
-                                fmt::format("the base of {}", name))),
-          tools_layer(push_layer(src_client, dir, "tools", "/user-tools",
-                                 fmt::format("the tools of {}", name))),
-          image(push_image(src_client, "app",
+          local(uenv::store::create(dir / "store").value()),
+          base_layer(fixtures::put_layer(local, dir, "base",
+                                         "/user-environment",
+                                         fmt::format("the base of {}", name))),
+          tools_layer(
+              fixtures::put_layer(local, dir, "tools", "/user-tools",
+                                  fmt::format("the tools of {}", name))),
+          image(push_image(local, src,
                            {{.alias = n("base"),
                              .mount = fixtures::mp("/user-environment"),
                              .layer = base_layer},
@@ -231,6 +210,8 @@ struct copy_setup {
     reg::target dst;
     oci::client src_client;
     std::filesystem::path dir;
+    // the store that the image is pushed from
+    uenv::store local;
     uenv::layer base_layer;
     uenv::layer tools_layer;
     pushed_image image;
@@ -408,8 +389,9 @@ TEST_CASE("registry copy: a building block", "[registry][copy]") {
     auto dst = target_of(base, "copy-layer/dst");
     auto c = client_of(src.origin, src.repository(n("netstack")).value());
     auto dir = util::make_temp_dir().value();
-    auto bb =
-        push_building_block(c, dir, "netstack", "/user-tools", "netstack");
+    auto local = uenv::store::create(dir / "store").value();
+    auto bb = push_building_block(local, dir, src, "netstack", "/user-tools",
+                                  "netstack");
     attach(c, *bb.layer.manifest, sbom, "the parts of netstack");
     attach(c, *bb.layer.manifest, status, "ok");
 
