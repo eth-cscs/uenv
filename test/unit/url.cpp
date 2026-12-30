@@ -328,6 +328,7 @@ TEST_CASE("url::is_loopback", "[url]") {
     for (auto text : {// DNS names that look like loopback
                       "127.example.com", "127.0.0.1.example.com",
                       "localhost.example.com", "mylocalhost", "notlocalhost",
+                      "my-localhost", "1localhost", "my_localhost",
                       // not 127.0.0.0/8, or not an IPv4 literal
                       "128.0.0.1", "10.0.0.1", "1.127.0.0", "127.0.0",
                       "127.0.0.1.2", "127.0.0.256", "127.256.0.1", "127..0.1",

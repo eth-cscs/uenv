@@ -188,36 +188,46 @@ std::optional<std::uint32_t> url::port() const {
 }
 
 bool url::is_loopback() const {
-    if (host_ == "localhost" || host_.ends_with(".localhost") ||
-        host_ == "[::1]") {
+    if (host_ == "[::1]") {
         return true;
     }
-    // an IPv4 literal: four octets of one to three decimal digits, each at
-    // most 255, separated by '.'
-    std::size_t dots = 0;
-    std::size_t digits = 0;
-    unsigned value = 0;
-    std::optional<unsigned> first;
-    for (const char c : host_) {
-        if (c >= '0' && c <= '9') {
-            if (++digits > 3) {
-                return false;
-            }
-            value = value * 10 + unsigned(c - '0');
-        } else if (c == '.') {
-            if (digits == 0 || value > 255 || ++dots > 3) {
-                return false;
-            }
-            if (!first) {
-                first = value;
-            }
-            digits = 0;
-            value = 0;
-        } else {
+    std::vector<lex::token> tokens;
+    lex::lexer L(host_);
+    while (L.current_kind() != lex::tok::end) {
+        tokens.push_back(L.next());
+        if (tokens.back().kind == lex::tok::error) {
             return false;
         }
     }
-    return dots == 3 && digits > 0 && value <= 255 && first == 127u;
+    // localhost, or a name whose last label is localhost
+    const auto n = tokens.size();
+    if (n > 0u && tokens[n - 1].kind == lex::tok::symbol &&
+        tokens[n - 1].spelling == "localhost" &&
+        (n == 1u || tokens[n - 2].kind == lex::tok::dot)) {
+        return true;
+    }
+    // an IPv4 literal: four octets of one to three decimal digits, each at
+    // most 255, separated by '.', the first 127
+    if (n != 7u) {
+        return false;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& t = tokens[i];
+        if (i % 2u == 1u) {
+            if (t.kind != lex::tok::dot) {
+                return false;
+            }
+            continue;
+        }
+        if (t.kind != lex::tok::integer || t.spelling.size() > 3u) {
+            return false;
+        }
+        const auto value = std::stoul(std::string{t.spelling});
+        if (value > 255u || (i == 0u && value != 127u)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 const std::string& url::path() const {
