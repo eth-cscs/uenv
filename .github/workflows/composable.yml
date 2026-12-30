@@ -94,15 +94,15 @@ jobs:
           mv meson/meson.py meson/meson && \
           chmod 755 meson/meson
       - name: Configure
-        # stage 2: the library, squashfs-mount and the unit tests. Later
-        # stages set -Dcli=true (stage 3) and -Dslurm_plugin=true (stage 4).
+        # stage 3: the library, squashfs-mount, uenv with the commands that
+        # are done, and the unit tests. Stage 4 sets -Dslurm_plugin=true.
         run: |
             CC="ccache gcc-12" CXX="ccache g++-12" ./meson/meson setup \
               --buildtype ${{ matrix.build.buildtype }} \
               -Db_sanitize=${{ matrix.build.sanitizer }} \
               -Dtests=enabled \
               -Dmount_backend=${{ matrix.mount_backend }} \
-              -Dcli=false \
+              -Dcli=true \
               -Dslurm_plugin=false \
               -Dsquashfs_mount=true \
               --warnlevel 3 \
@@ -113,8 +113,7 @@ jobs:
         # data and download zot
         run: ./meson/meson compile -Cbuild
       - name: verify the binary has no unexpected runtime dependencies
-        # off until stage 3: it examines the uenv binary
-        if: false && matrix.build.sanitizer == 'none'
+        if: matrix.build.sanitizer == 'none'
         run: |
           set -euo pipefail
           ldd build/uenv
@@ -129,9 +128,7 @@ jobs:
             exit 1
           fi
       - name: verify the linked OpenSSL version
-        # off until stage 3: it examines the uenv binary.
         # Update together with subprojects/openssl.wrap.
-        if: false
         run: |
           set -euo pipefail
           strings build/uenv | grep -E '^OpenSSL 3\.5\.7 ' \
@@ -180,8 +177,6 @@ jobs:
       - name: unit tests
         run: sudo -u citest ./meson/meson test -Cbuild --verbose unit
       - name: cli integration tests
-        # off until stage 3
-        if: false
         run: |
           sudo -u citest env UENV_BATS_SKIP_START=on STAGING_PATH=$PWD/staging/usr/local ./meson/meson test -Cbuild --verbose cli
       - name: registry integration tests
