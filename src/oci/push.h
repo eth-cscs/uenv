@@ -45,14 +45,4 @@ util::expected<descriptor, std::string>
 attach(client& c, const reference& subject, std::string_view artifact_type,
        const std::filesystem::path& payload);
 
-// Copy an image (and its referrers) from `src_repo` to `dst_repo` within the
-// same registry (the native replacement for `oras cp --recursive`). Blobs are
-// moved by cross-repo mount where the registry allows it, else streamed through
-// local disk. The destination image is tagged `dst_tag`. Manifests are copied
-// byte-for-byte, so the image digest (identity) is preserved.
-util::expected<void, std::string>
-copy_image(const util::url& registry_base, const repository& src_repo,
-           const repository& dst_repo, const digest& src_manifest,
-           const std::string& dst_tag, std::optional<credentials> creds);
-
 } // namespace oci

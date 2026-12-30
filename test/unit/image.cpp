@@ -156,6 +156,47 @@ TEST_CASE("promote: the raise, with more meta", "[image]") {
     REQUIRE_FALSE(uenv::promote(make_layer(pyenv), {}));
 }
 
+TEST_CASE("relabel: the image with new fields in its label", "[image]") {
+    const auto img = my_env();
+    auto r = uenv::relabel(
+        img, {.release = n("v2"), .meta = {{n("system"), "santis"}}});
+    REQUIRE(r);
+    // a new image: no digest
+    REQUIRE_FALSE(r->digest());
+    REQUIRE(r->label().name == n("my-env"));
+    REQUIRE(r->label().version == n("1.0"));
+    REQUIRE(r->label().release == n("v2"));
+    REQUIRE(r->label().meta ==
+            std::map<uenv::name, std::string>{{n("system"), "santis"}});
+    // the rest of the image is the same
+    REQUIRE(aliases(r->layers()) == aliases(img.layers()));
+    REQUIRE(r->views().size() == img.views().size());
+    REQUIRE(r->default_view() == img.default_view());
+    REQUIRE(r->description() == img.description());
+    // no fields: the same label
+    REQUIRE(uenv::relabel(img, {})->label() == img.label());
+
+    // with_fields: a key of meta is replaced or added, never removed
+    const uenv::label_config c{
+        .name = n("a"),
+        .version = n("1"),
+        .release = n("v1"),
+        .meta = {{n("system"), "daint"}, {n("uarch"), "gh200"}}};
+    const auto w = uenv::with_fields(
+        c, {.name = n("b"),
+            .version = n("2"),
+            .meta = {{n("system"), "eiger"}, {n("site"), "cscs"}}});
+    REQUIRE(w.name == n("b"));
+    REQUIRE(w.version == n("2"));
+    REQUIRE(w.release == n("v1"));
+    REQUIRE(w.meta == std::map<uenv::name, std::string>{{n("site"), "cscs"},
+                                                        {n("system"), "eiger"},
+                                                        {n("uarch"), "gh200"}});
+    REQUIRE(uenv::label_fields{}.empty());
+    REQUIRE_FALSE(uenv::label_fields{.release = n("v1")}.empty());
+    REQUIRE_FALSE(uenv::label_fields{.meta = {{n("system"), "x"}}}.empty());
+}
+
 TEST_CASE("image_or_layer", "[image]") {
     const uenv::image_or_layer layer = make_layer(tools);
     const uenv::image_or_layer image =

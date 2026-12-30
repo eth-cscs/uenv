@@ -184,6 +184,24 @@ object_record object_record_of(const layer_record& r) {
             .layers = self_of(r)};
 }
 
+object_record object_record_of(const image_or_layer& object,
+                               const oci::digest& d) {
+    std::vector<object_record::layer_t> layers;
+    for (const auto& l : object.layers()) {
+        // a layer of an image that was loaded has a layer manifest
+        layers.push_back({.alias = l.alias,
+                          .mount = l.mount,
+                          .digest = *l.layer.digest(),
+                          .label = l.layer.label});
+    }
+    return {.kind = object.is_layer() ? object_record::kind_t::layer
+                                      : object_record::kind_t::image,
+            .digest = d,
+            .label = object.label(),
+            .layers = std::move(layers),
+            .building_block = object.is_layer()};
+}
+
 json meta_json(const std::map<uenv::name, std::string>& meta) {
     json out = json::object();
     for (const auto& [key, value] : meta) {

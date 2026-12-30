@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <string>
@@ -60,31 +61,90 @@ std::optional<object_id> id_of_label(const uenv_label& label) {
     return std::nullopt;
 }
 
+// a field of a label: the label parser reads each field with the grammar of
+// a name
+util::expected<std::optional<uenv::name>, std::string>
+label_field(const std::optional<std::string>& text, std::string_view what) {
+    if (!text) {
+        return std::nullopt;
+    }
+    auto n = uenv::name::parse(*text);
+    if (!n) {
+        return unexpected{fmt::format("the {} {}", what, n.error().message())};
+    }
+    return *n;
+}
+
+// an object that a lookup found, for the error of more than one match
+struct candidate {
+    oci::digest digest;
+    label_config label;
+};
+
+// the one candidate, or the error of no match or of more than one
+util::expected<std::size_t, std::string>
+unique_candidate(const std::vector<candidate>& found, bool layer,
+                 std::string_view text) {
+    const auto* kind = layer ? "layer" : "image";
+    if (found.empty()) {
+        return unexpected{fmt::format("no {} matches '{}'", kind, text)};
+    }
+    if (found.size() > 1u) {
+        std::vector<std::string> lines;
+        for (const auto& f : found) {
+            std::vector<std::string> meta;
+            for (const auto& [k, v] : f.label.meta) {
+                meta.push_back(fmt::format("{}={}", k, v));
+            }
+            lines.push_back(fmt::format("  {} {} id={}", f.label,
+                                        fmt::join(meta, ","),
+                                        oci_format::id_of(f.digest)));
+        }
+        return unexpected{
+            fmt::format("'{}' matches more than one {}: give the id\n{}", text,
+                        kind, fmt::join(lines, "\n"))};
+    }
+    return 0u;
+}
+
+bool fields_match(const label_config& label, const record_query& q,
+                  const oci::digest& d) {
+    if (q.name && label.name != *q.name) {
+        return false;
+    }
+    if (q.version && label.version != q.version) {
+        return false;
+    }
+    if (q.release && label.release != q.release) {
+        return false;
+    }
+    for (const auto& [key, value] : q.meta) {
+        // a label that does not have a key matches each value of the key
+        if (auto it = label.meta.find(key);
+            it != label.meta.end() && it->second != value) {
+            return false;
+        }
+    }
+    if (q.id) {
+        if (const auto* digest = std::get_if<oci::digest>(&*q.id)) {
+            return d == *digest;
+        }
+        return oci_format::id_of(d) == std::get<util::uenv_id>(*q.id);
+    }
+    return true;
+}
+
 } // namespace
 
 util::expected<label_query, std::string>
 query_of_label(bool layer, const uenv_label& label, const label_keys& keys,
                const std::optional<std::string>& default_system) {
-    // the label parser reads each field with the grammar of a name
-    auto field = [](const std::optional<std::string>& text,
-                    std::string_view what)
-        -> util::expected<std::optional<uenv::name>, std::string> {
-        if (!text) {
-            return std::nullopt;
-        }
-        auto n = uenv::name::parse(*text);
-        if (!n) {
-            return unexpected{
-                fmt::format("the {} {}", what, n.error().message())};
-        }
-        return *n;
-    };
     label_query q{.layer = layer};
     for (auto [text, value, what] :
          {std::tuple{&label.name, &q.query.name, "name"},
           std::tuple{&label.version, &q.query.version, "version"},
           std::tuple{&label.tag, &q.query.release, "release"}}) {
-        auto n = field(*text, what);
+        auto n = label_field(*text, what);
         if (!n) {
             return unexpected{std::move(n.error())};
         }
@@ -116,7 +176,76 @@ parse_label_query(std::string_view text, const label_keys& keys,
         return unexpected{
             fmt::format("invalid label '{}': {}", text, q.error())};
     }
+    q->text = std::string{text};
     return q;
+}
+
+util::expected<label_fields, std::string>
+label_fields_of(const uenv_label& label, const label_keys& keys) {
+    label_fields f;
+    for (auto [text, value, what] :
+         {std::tuple{&label.name, &f.name, "name"},
+          std::tuple{&label.version, &f.version, "version"},
+          std::tuple{&label.tag, &f.release, "release"}}) {
+        auto n = label_field(*text, what);
+        if (!n) {
+            return unexpected{std::move(n.error())};
+        }
+        *value = std::move(*n);
+    }
+    if (label.system) {
+        if (*label.system == "*") {
+            return unexpected{
+                std::string{"the system '*' matches each system: give one"}};
+        }
+        f.meta[keys.at] = *label.system;
+    }
+    if (label.uarch) {
+        f.meta[keys.percent] = *label.uarch;
+    }
+    return f;
+}
+
+bool matches(const label_query& q, bool layer, const label_config& label,
+             const oci::digest& d) {
+    if (layer != q.layer) {
+        return false;
+    }
+    return fields_match(label, q.query, d) ||
+           (q.by_id && fields_match(label, *q.by_id, d));
+}
+
+util::expected<object_record, std::string>
+find_unique_record(listing& l, const label_query& q) {
+    const auto kind =
+        q.layer ? object_record::kind_t::layer : object_record::kind_t::image;
+    std::vector<object_record> records;
+    std::vector<candidate> found;
+    std::vector<const record_query*> queries{&q.query};
+    if (q.by_id) {
+        queries.push_back(&*q.by_id);
+    }
+    for (const auto* query : queries) {
+        auto r = l.find(*query);
+        if (!r) {
+            return unexpected{std::move(r.error())};
+        }
+        for (auto& rec : *r) {
+            if (rec.kind != kind ||
+                std::ranges::any_of(found, [&](const candidate& c) {
+                    return c.digest == rec.digest;
+                })) {
+                continue;
+            }
+            found.push_back({.digest = rec.digest, .label = rec.label});
+            records.push_back(std::move(rec));
+        }
+    }
+    auto i = unique_candidate(found, q.layer, q.text);
+    if (!i) {
+        return unexpected{std::move(i.error())};
+    }
+    return std::move(records[*i]);
 }
 
 util::expected<std::vector<opened_store>, std::string>
@@ -145,11 +274,13 @@ util::expected<found_object, std::string>
 find_unique_object(std::vector<opened_store>& stores, const label_query& q,
                    std::string_view text) {
     std::vector<found_object> found;
+    std::vector<candidate> candidates;
     std::set<std::string> digests;
     auto add = [&](std::size_t i, const oci::digest& d,
                    const label_config& label) {
         if (digests.insert(d.string()).second) {
             found.push_back({.store_index = i, .digest = d, .label = label});
+            candidates.push_back({.digest = d, .label = label});
         }
     };
     std::vector<const record_query*> queries{&q.query};
@@ -178,26 +309,11 @@ find_unique_object(std::vector<opened_store>& stores, const label_query& q,
             }
         }
     }
-    const auto* kind = q.layer ? "layer" : "image";
-    if (found.empty()) {
-        return unexpected{fmt::format("no {} matches '{}'", kind, text)};
+    auto i = unique_candidate(candidates, q.layer, text);
+    if (!i) {
+        return unexpected{std::move(i.error())};
     }
-    if (found.size() > 1u) {
-        std::vector<std::string> lines;
-        for (const auto& f : found) {
-            std::vector<std::string> meta;
-            for (const auto& [k, v] : f.label.meta) {
-                meta.push_back(fmt::format("{}={}", k, v));
-            }
-            lines.push_back(fmt::format("  {} {} id={}", f.label,
-                                        fmt::join(meta, ","),
-                                        oci_format::id_of(f.digest)));
-        }
-        return unexpected{
-            fmt::format("'{}' matches more than one {}: give the id\n{}", text,
-                        kind, fmt::join(lines, "\n"))};
-    }
-    return found.front();
+    return found[*i];
 }
 
 } // namespace uenv

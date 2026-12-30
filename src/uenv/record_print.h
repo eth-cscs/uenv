@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include <oci/digest.h>
+#include <uenv/image.h>
 #include <uenv/label_config.h>
 #include <uenv/mount_point.h>
 #include <uenv/name.h>
@@ -65,6 +66,11 @@ object_record object_record_of(const image_record& r);
 object_record object_record_of(const standalone_layer& r);
 // a layer that is only a part of images
 object_record object_record_of(const layer_record& r);
+// an image, or a layer on its own (a building block), whose index or layer
+// manifest has the digest d: the size, the time, the repository and the tag
+// are not set
+object_record object_record_of(const image_or_layer& object,
+                               const oci::digest& d);
 
 // the records of one repository, or of a registry (no repository)
 struct record_group {
