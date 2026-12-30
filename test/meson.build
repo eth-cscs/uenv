@@ -102,6 +102,7 @@ setup_suite = custom_target (
 unit_src = [
         'unit/archive.cpp',
         'unit/argparse.cpp',
+        'unit/backoff.cpp',
         'unit/cgroup.cpp',
         'unit/complete.cpp',
         'unit/curl.cpp',
@@ -131,7 +132,6 @@ unit_src = [
         'unit/oci_format.cpp',
         'unit/oci_manifest.cpp',
         'unit/oci_parse.cpp',
-        'unit/oci_put_tag.cpp',
         'unit/oci_registry.cpp',
         'unit/oci_repository.cpp',
         'unit/oci_tag.cpp',

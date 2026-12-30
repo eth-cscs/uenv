@@ -16,7 +16,9 @@
 #include <oci/digest.h>
 #include <oci/reference.h>
 #include <oci/repository.h>
+#include <oci/tag.h>
 #include <oci/types.h>
+#include <util/backoff.h>
 #include <util/expected.h>
 #include <util/url.h>
 
@@ -34,6 +36,13 @@ struct client_error {
     std::string message;
     std::optional<long> http_status = std::nullopt;
 };
+
+// What client::put_tag found:
+//  listed:   a list of the tags shows the tag
+//  unlisted: the registry has the tag, but no list showed it
+//  gone:     the registry does not have the tag: a different client deleted it
+//            after the first put
+enum class tag_state { listed, unlisted, gone };
 
 // forward-declared pimpl implementation of client
 class client_impl;
@@ -107,6 +116,23 @@ class client {
     util::expected<void, client_error>
     put_manifest(const reference& ref, const std::string& body,
                  std::string_view media_type = media_type_manifest);
+
+    // PUT a manifest under the tag t, and check that the list of tags shows
+    // it. This is the one way that uenv writes a tag. If the list does not
+    // show it, wait with the policy, and put the same bytes again: a registry
+    // can store a tag and not list it, and a second put makes the list
+    // complete. Before each new put, get the tag: if it is gone, a different
+    // client deleted it, and put_tag does not put it again, so that it does
+    // not bring back an image that was deleted.
+    //
+    // An error is a request that failed, or a tag that points at a different
+    // manifest before a new put. The caller decides what each tag_state means.
+    // When no list shows the tag, the default policy waits 8 to 23 seconds in
+    // total.
+    util::expected<tag_state, client_error>
+    put_tag(const tag& t, const std::string& body,
+            std::string_view media_type = media_type_manifest,
+            util::backoff policy = util::backoff{});
 
     // DELETE the manifest addressed by `ref`.
     //

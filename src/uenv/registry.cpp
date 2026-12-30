@@ -16,7 +16,6 @@
 
 #include <oci/client.h>
 #include <oci/manifest.h>
-#include <oci/put_tag.h>
 #include <oci/reference.h>
 #include <oci/repository.h>
 #include <oci/types.h>
@@ -615,9 +614,8 @@ write_plan(repo& dst, source_object& src, bool same_registry,
                                           d.digest, dst.name, r.error())};
         }
     }
-    auto state =
-        oci::put_tag(dst.client, tag, src.known.at(plan.digest.string()),
-                     plan.objects.front().media_type);
+    auto state = dst.client.put_tag(tag, src.known.at(plan.digest.string()),
+                                    plan.objects.front().media_type);
     if (!state) {
         return unexpected{fmt::format("unable to write the tag {} to {}: {}",
                                       tag, dst.name, state.error())};

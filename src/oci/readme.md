@@ -381,6 +381,31 @@ Two consequences worth knowing:
   the push side maintains, and the squashfs layer itself are all left for the
   registry's garbage collector. uenv does not chase them, and never has.
 
+#### Writing a tag
+
+```cpp
+util::expected<tag_state, client_error>
+put_tag(const tag&, const std::string& body,
+        std::string_view media_type = media_type_manifest,
+        util::backoff policy = util::backoff{});
+```
+
+`put_tag` is the one way that uenv writes a tag. It puts a manifest under the
+tag, and then checks that `tags/list` shows the tag. If the list does not show
+it, `put_tag` waits with the policy, gets the tag, and puts the same bytes
+again. JFrog can store a tag and not list it, and a second put of the same
+bytes makes the list complete.
+
+- `tag_state::listed`: a list shows the tag.
+- `tag_state::unlisted`: the registry has the tag, but no list showed it when
+  the policy had no tries left.
+- `tag_state::gone`: the tag is not in the registry, because a different client
+  deleted it. `put_tag` does not put it again.
+
+A tag that points at a different manifest before a new put is an error. The
+caller decides what each state means. `util::backoff` owns the count of tries
+and the waits, with jitter.
+
 ### `manifest.h` — the image document
 
 `manifest` models an OCI image manifest, and `image_index` an OCI image
@@ -528,32 +553,6 @@ without the Referrers API.
 
 A copy between repositories, `uenv::registry::copy`, is not in `src/oci`: it
 needs the uenv format, and the site rules of which referrers travel.
-
-### `put_tag.h` — the one function that creates a tag
-
-```cpp
-template <tag_repository C>
-util::expected<tag_state, client_error>
-put_tag(C&, const tag&, const std::string& body, std::string_view media_type,
-        const tag_policy& policy = {},
-        const std::function<void(std::chrono::milliseconds)>& sleep = {});
-```
-
-`put_tag` puts a manifest under a tag, and then checks that `tags/list` shows
-the tag. If the list does not show it, `put_tag` waits, gets the tag, and puts
-the same bytes again. JFrog can store a tag and not list it, and a second put
-of the same bytes makes the list complete.
-
-- `tag_state::listed`: a list shows the tag.
-- `tag_state::unlisted`: the registry has the tag, but no list showed it after
-  `policy.tries` reads.
-- `tag_state::gone`: the tag is not in the registry, because a different client
-  deleted it. `put_tag` does not put it again.
-
-A tag that points at a different manifest before a new put is an error. The
-caller decides what each state means. `tag_repository` is the concept of the
-three operations that `put_tag` uses: `oci::client` has them, and the tests use
-a repository in memory. `sleep` is the wait, so that a test does not wait.
 
 ### `parse.h` — string parsers
 

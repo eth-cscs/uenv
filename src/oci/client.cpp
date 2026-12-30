@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -19,6 +21,7 @@
 #include <oci/client.h>
 #include <oci/parse.h>
 #include <oci/util.h>
+#include <util/backoff.h>
 #include <util/curl.h>
 #include <util/expected.h>
 #include <util/fs.h>
@@ -740,6 +743,58 @@ util::expected<void, client_error>
 client::put_manifest(const reference& ref, const std::string& body,
                      std::string_view media_type) {
     return impl_->put_manifest(ref, body, media_type);
+}
+
+util::expected<tag_state, client_error>
+client::put_tag(const tag& t, const std::string& body,
+                std::string_view media_type, util::backoff policy) {
+    const auto ref = reference::tag(t);
+    const auto d = blob::make(body).digest();
+    auto listed = [&]() -> util::expected<bool, client_error> {
+        auto tags = list_tags();
+        if (!tags) {
+            return util::unexpected{std::move(tags.error())};
+        }
+        return std::ranges::find(*tags, t.string()) != tags->end();
+    };
+
+    if (auto r = put_manifest(ref, body, media_type); !r) {
+        return util::unexpected{std::move(r.error())};
+    }
+    auto shown = listed();
+    if (!shown) {
+        return util::unexpected{std::move(shown.error())};
+    }
+    if (*shown) {
+        return tag_state::listed;
+    }
+    while (policy) {
+        policy.wait();
+        auto current = get_manifest(ref);
+        if (!current) {
+            if (current.error().http_status == 404) {
+                return tag_state::gone;
+            }
+            return util::unexpected{std::move(current.error())};
+        }
+        if (current->digest != d) {
+            return util::unexpected{client_error{fmt::format(
+                "the tag {} points at {}, not at {}: a different client "
+                "changed it",
+                t, current->digest, d)}};
+        }
+        if (auto r = put_manifest(ref, body, media_type); !r) {
+            return util::unexpected{std::move(r.error())};
+        }
+        shown = listed();
+        if (!shown) {
+            return util::unexpected{std::move(shown.error())};
+        }
+        if (*shown) {
+            return tag_state::listed;
+        }
+    }
+    return tag_state::unlisted;
 }
 
 util::expected<void, client_error>

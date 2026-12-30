@@ -32,6 +32,7 @@
 #include <oci/push.h>
 #include <oci/reference.h>
 #include <oci/util.h>
+#include <util/backoff.h>
 #include <util/curl.h>
 #include <util/fs.h>
 #include <util/sha.h>
@@ -395,6 +396,39 @@ TEST_CASE("oci registry deleting a tag leaves its siblings", "[registry]") {
     auto gone = c->get_manifest(v1);
     REQUIRE(!gone.has_value());
     REQUIRE(gone.error().http_status == 404);
+}
+
+TEST_CASE("oci registry put_tag writes a tag that the list shows",
+          "[registry]") {
+    const auto base = registry_base();
+    if (base.empty()) {
+        SKIP("no zot binary available for the registry tests");
+    }
+
+    auto dir = util::make_temp_dir().value();
+    const auto sqfs = dir / "store.squashfs";
+    write_file(sqfs, "squashfs-bytes-put-tag");
+
+    auto c = oci::client::create(registry_url(), repo("test/puttag/1.0"));
+    REQUIRE(c.has_value());
+
+    const auto v1 = oci::tag::parse("v1").value();
+    const auto v2 = oci::tag::parse("v2").value();
+    auto pushed = oci::push_squashfs(*c, sqfs, oci::reference::tag(v1));
+    REQUIRE(pushed.has_value());
+    const auto body = c->get_manifest(oci::reference::tag(v1)).value().body;
+
+    // a policy that fails the test if put_tag waits: zot lists a tag at once
+    util::backoff no_wait{{}, [](auto) { FAIL("put_tag waited"); }};
+    auto r = c->put_tag(v2, body, oci::media_type_manifest, no_wait);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == oci::tag_state::listed);
+    REQUIRE(c->get_manifest(oci::reference::tag(v2)).value().digest == *pushed);
+
+    // the same bytes again: the tag does not change
+    r = c->put_tag(v2, body);
+    REQUIRE(r.has_value());
+    REQUIRE(*r == oci::tag_state::listed);
 }
 
 // The case a stale listing produces: the repository is there, the tag is not.
