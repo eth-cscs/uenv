@@ -137,6 +137,17 @@ class store {
     link_file(const std::filesystem::path& src,
               std::function<void(std::uint64_t)> progress = {});
 
+    // Store the file system image with the digest d, which write puts in the
+    // file that it is given, for example a download. write must check the
+    // bytes against d: the store does not read them again. The file is in
+    // tmp/ until write is done, and is then renamed to the blob, so that a
+    // reader sees the whole blob or none. A blob with the digest that is in
+    // the store is replaced.
+    util::expected<storage, std::string>
+    put_download(const oci::digest& d,
+                 const std::function<util::expected<void, std::string>(
+                     const std::filesystem::path&)>& write);
+
     // The file system image whose blob is the file src, if link_file stored
     // it before, also in a different process. src is not read: the blob is
     // found by its inode.

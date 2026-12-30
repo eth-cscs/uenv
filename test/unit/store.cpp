@@ -219,6 +219,62 @@ TEST_CASE("store: put_file", "[store]") {
     REQUIRE(files_in(dir / "repo" / "v2" / "tmp").empty());
 }
 
+TEST_CASE("store: put_download", "[store]") {
+    const auto dir = util::make_temp_dir().value();
+    auto s = store::create(dir / "repo").value();
+    const std::string content(1u << 20, 'd');
+    const auto d = oci::digest::sha256(util::sha256_string(content));
+    const auto tmp = dir / "repo" / "v2" / "tmp";
+
+    // write is given a file in tmp/, and the file becomes the blob
+    fs::path given;
+    auto st = s.put_download(
+        d, [&](const fs::path& part) -> util::expected<void, std::string> {
+            given = part;
+            REQUIRE(part.parent_path() == tmp);
+            REQUIRE_FALSE(s.has_blob(d));
+            write(part, content);
+            return {};
+        });
+    REQUIRE(st);
+    REQUIRE(st->kind == uenv::storage::kind_t::squashfs);
+    REQUIRE(st->size == content.size());
+    REQUIRE(st->digest == d);
+    REQUIRE(st->file == s.blob_file(d));
+    REQUIRE(util::read_file(*st->file).value() == content);
+    REQUIRE_FALSE(fs::exists(given));
+    REQUIRE(files_in(tmp).empty());
+
+    // a blob that is in the store is replaced
+    write(*st->file, "cut");
+    REQUIRE(s.put_download(
+        d, [&](const fs::path& part) -> util::expected<void, std::string> {
+            write(part, content);
+            return {};
+        }));
+    REQUIRE(util::read_file(*s.blob_file(d)).value() == content);
+
+    // an error of write: no blob, and no file in tmp/
+    const auto other = oci::digest::sha256(util::sha256_string("other"));
+    auto r = s.put_download(
+        other, [&](const fs::path& part) -> util::expected<void, std::string> {
+            write(part, "half");
+            return util::unexpected{std::string{"the download failed"}};
+        });
+    REQUIRE_FALSE(r);
+    REQUIRE(r.error() == "the download failed");
+    REQUIRE_FALSE(s.has_blob(other));
+    REQUIRE(files_in(tmp).empty());
+
+    // a write that makes no file
+    r = s.put_download(
+        other, [](const fs::path&) -> util::expected<void, std::string> {
+            return {};
+        });
+    REQUIRE_FALSE(r);
+    REQUIRE_FALSE(s.has_blob(other));
+}
+
 TEST_CASE("store: link_file and find_link", "[store]") {
     const auto dir = util::make_temp_dir().value();
     const std::string content(3u << 20, 'l');
@@ -552,6 +608,13 @@ TEST_CASE("store: a repository opened to read is not written", "[store]") {
     REQUIRE(s.put_bytes(b).error() == message);
     write(dir / "file", "new");
     REQUIRE(s.put_file(dir / "file").error() == message);
+    REQUIRE(s.put_download(
+                 b.digest(),
+                 [](const fs::path&) -> util::expected<void, std::string> {
+                     FAIL("put_download wrote");
+                     return {};
+                 })
+                .error() == message);
     REQUIRE(s.add({}, index).error() == message);
     REQUIRE(s.add({b}, index).error() == message);
     REQUIRE(s.remove(index).error() == message);
