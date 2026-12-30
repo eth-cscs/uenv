@@ -145,7 +145,7 @@ class client {
     // matters: a tag is a pointer to a manifest digest, and several tags can
     // point at the same manifest. Deleting a *digest* removes the manifest and
     // takes every tag pointing at it with it; deleting a *tag* removes only
-    // that pointer. uenv deletes labels, so it always passes a tag.
+    // that pointer.
     //
     // Deletion is OPTIONAL in the distribution spec, and tag deletion is
     // optional separately from digest deletion: a registry that does not

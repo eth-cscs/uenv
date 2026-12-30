@@ -1,10 +1,10 @@
 # `src/oci` — a native OCI registry client
 
-This module talks to an OCI container registry over HTTP: it pulls, pushes,
-copies and inspects the artifacts that uenv stores there. It is the native
-replacement for the external `oras` binary that uenv used to shell out to, and
-it produces artifacts that are byte-for-byte compatible with what `oras` wrote,
-so images pushed by either tool are readable by the other.
+This module talks to an OCI container registry over HTTP: it reads and writes
+the blobs, the manifests, the tags and the referrers of a repository. It is the
+native replacement for the external `oras` binary that uenv used to shell out
+to. The operations of uenv on a registry (push, pull, copy, delete, attach) are
+in `uenv::registry` (`src/uenv/registry.h`), which uses this client.
 
 The module is deliberately self-contained. It depends only on `src/util/` and on
 external libraries (fmt, nlohmann_json, libcurl, spdlog, zlib), and it must
@@ -30,19 +30,19 @@ cannot be mixed up, so it is worth pinning down what each one means.
 
 **Registry** — the server that stores artifacts, e.g.
 `https://jfrog.svc.cscs.ch`. It speaks the OCI distribution API under the `/v2/`
-path. In uenv's config this is the `registry.url` setting, which may include a
-path prefix (`jfrog.svc.cscs.ch/uenv`); `split_registry` separates the two parts.
+path. In uenv's config this is the `url` of a `[[registries]]` entry, which may
+include a path prefix (`jfrog.svc.cscs.ch/uenv`): the prefix is the start of
+each repository name.
 
 **Repository** — a named collection of artifacts on one registry, e.g.
-`uenv/deploy/todi/gh200/prgenv-gnu/24.11`. uenv derives the repository path from
-the uenv label with `repository_path`: `<prefix>/<namespace>/<system>/<uarch>/
-<name>/<version>`. Everything in the distribution API is scoped to a repository:
+`uenv/deploy/prgenv-gnu`. uenv puts an image or a layer in the repository of
+its name: `<prefix>/<namespace>/<name>` (`uenv::registry::target::repository`).
+Everything in the distribution API is scoped to a repository:
 blobs, manifests, tags and auth tokens all live under one.
 
 **Blob** — an opaque byte payload stored in a repository and addressed only by
-its digest. The squashfs image is a blob; so is the gzipped tar of the metadata,
-and so is the (tiny) config object. Blobs are content-addressed, which means a
-registry can dedupe them and can serve a blob from backing storage via a
+its digest. A squashfs file system image is a blob; so is each config. Blobs
+are content-addressed, which means a registry can dedupe them and can serve a blob from backing storage via a
 redirect.
 
 **Digest** — the content address of a blob or manifest: an algorithm plus a
@@ -73,23 +73,24 @@ canonical identity — this is the sha uenv stores in its repository database an
 displays as the image id.
 
 **Layer** — one entry in a manifest's `layers` array: a blob descriptor, with
-its annotations. uenv images carry a single layer, the squashfs, annotated with the
-title `store.squashfs`.
+its annotations. The objects of a uenv image and their layers are in
+`uenv::oci_format` (`src/uenv/oci_format.h`).
 
 **Artifact type** — a manifest-level label saying what kind of thing this is,
-analogous to a file extension. uenv uses `application/x-squashfs` for images and
-`uenv/meta` for attached metadata.
+analogous to a file extension. Each kind of referrer has one, for example
+`application/spdx+json` for an SBOM.
 
 **Referrer / attachment** — a manifest whose `subject` field points at another
-manifest, i.e. side-data attached to an image. uenv attaches its `meta/`
-directory to an image this way. Listing the referrers of an image is how you
-discover its metadata (the equivalent of `oras discover`).
+manifest, i.e. side-data attached to an image or a layer, for example an SBOM
+or a signature. Listing the referrers of an object is the equivalent of `oras
+discover`.
 
 **Referrers tag schema** — the fallback for registries that do not implement the
-OCI 1.1 Referrers API. Instead of asking the registry to index attachments, the
-pushing client maintains an index manifest under the tag `<algo>-<hex>` naming
-the subject. `client::referrers` reads the API first and falls back to this tag;
-the push side maintains it. Callers never see the difference.
+OCI 1.1 Referrers API: an index manifest under the tag `<algo>-<hex>` naming
+the subject, which the client that writes a referrer keeps. `client::referrers`
+reads the API first and falls back to this tag. uenv needs the Referrers API,
+and does not write the tag: the fallback reads the referrers that other tools
+wrote.
 
 **Bearer challenge** — the `WWW-Authenticate` header a registry returns with a
 401, naming a token endpoint (`realm`), a `service`, and the `scopes` at issue.
@@ -101,7 +102,7 @@ token is scoped to specific repositories and actions, which is why copying
 between two repositories needs a token carrying scopes for both.
 
 **Empty config** — OCI requires every manifest to have a config descriptor, but
-an artifact like a squashfs image has no meaningful config. The convention
+an artifact like a referrer has no meaningful config. The convention
 (followed by oras) is a canonical descriptor for the two-byte body `{}`, which
 this module exposes as `empty_config_descriptor()`.
 
@@ -179,7 +180,7 @@ class reference {
 `reference::parse` resolves the ambiguity by trying the digest grammar first:
 text that parses as `<algo>:<hex>` becomes a digest reference, anything else is
 validated as a tag. Client operations that address a manifest
-(`get_manifest`, `put_manifest`, `attach`'s subject) take a `reference`, so a
+(`get_manifest`, `put_manifest`, `delete_manifest`) take a `reference`, so a
 caller can supply whichever it holds.
 
 ### URLs — `util::url`
@@ -212,15 +213,13 @@ parameters of its own.
 
 **Where urls are parsed.** At the boundaries they enter:
 
-- *configuration* — `registry.url` and `listing_url` are parsed in
+- *configuration* — the `url` of each `[[registries]]` entry is parsed in
   `uenv::parse_config_toml`, so a malformed url fails at startup with the
   offending key named, rather than half way through a push. Each is guaranteed
   http or https, with https assumed when the config omits a scheme (the form the
-  CSCS deployment uses). (`registry.artifactory_url` has been removed: `uenv image delete`
-  used to reach JFrog Artifactory's REST API directly, and now deletes through
-  `registry.url` like every other registry operation. The key is still accepted
-  and its contents ignored, with a `spdlog::warn`, so that a build can run on a
-  system whose deployed config still sets it.)
+  CSCS deployment uses). The `[registry]` table of uenv 10 is accepted and
+  ignored, with a `spdlog::warn`, so that a build can run on a system whose
+  deployed config still sets it.
 - *response headers* — a Bearer challenge `realm` is parsed by
   `parse_bearer_challenge`; an upload `Location` by `detail::resolve_upload_url`.
 
@@ -238,7 +237,7 @@ redirect to blob storage.
 ### `types.h` — the connection-independent vocabulary
 
 The OCI types that mean something without a registry connection: the media-type
-constants, `descriptor`, the registry addressing helpers, and the raw result of a
+constants, `descriptor`, and the raw result of a
 manifest fetch. They live apart from `client.h` so that a consumer which only
 speaks about OCI *content* — `manifest.h`, the response parsers in `util.h` —
 does not have to see the client, and through it libcurl.
@@ -262,24 +261,12 @@ class blob {                           // content in memory, with its digest
     descriptor descriptor_of(std::string media_type) const;
 };
 
-struct registry_location { util::url base; std::string prefix; };
-
-registry_location split_registry(const util::url& configured_url);
-
-std::string repository_path(prefix, nspace, system, uarch, name, version);
-
 struct manifest_response {
     std::string body;
     oci::digest digest;                  // computed over body, never a header
     std::string media_type;
 };
 ```
-
-`split_registry` turns a configured `registry.url` into `{base, prefix}` — its
-origin (`scheme://host[:port]`) and the repository prefix taken from its path.
-It cannot fail: the url was already parsed when the configuration was read (see
-"URLs" below). `repository_path` then builds the repository name from a uenv
-label, matching the address `oras` used. Both are pure functions.
 
 `manifest_response` keeps the raw bytes alongside their digest, which
 `get_manifest` computes over those bytes. The `Docker-Content-Digest` header is
@@ -353,7 +340,7 @@ distinguish "not found" (often an expected outcome) from a transient failure
 branch on `http_status`; everyone else just prints `message`, for which a `fmt`
 formatter is provided.
 
-#### Deletion is tag-scoped
+#### Deletion by tag or by digest
 
 `delete_manifest` takes a `reference`, and the two forms do materially different
 things:
@@ -363,11 +350,11 @@ things:
 | a **tag** | removes that tag only; the manifest and every other tag pointing at it survive |
 | a **digest** | removes the manifest, and with it *every* tag that points at it |
 
-A tag is only a pointer to a manifest digest, and several tags routinely share
-one manifest — re-tagging a build in place produces exactly that. uenv deletes a
-*label*, which is a tag, so `uenv image delete` always passes
-`reference::tag(...)` and never a digest. Deleting by digest there would silently
-take a user's other tags with it.
+A tag is only a pointer to a manifest digest, and several tags can share one
+manifest. `uenv::registry::remove` deletes an image or a building block by
+digest: the tag that uenv writes has the id of the digest in it, so it names
+one object, and the delete of the object takes each of its tags with it, also
+on JFrog.
 
 Two consequences worth knowing:
 
@@ -376,10 +363,9 @@ Two consequences worth knowing:
   while zot accepts both. A registry that does not implement it answers `405` or
   `501`, which callers read off `client_error::http_status`. A `404` means the
   reference was already absent.
-- **Blobs are not touched.** After the last tag on a manifest goes, that manifest,
-  any `uenv/meta` artifact attached to it, the `<algo>-<hex>` referrers-index tag
-  the push side maintains, and the squashfs layer itself are all left for the
-  registry's garbage collector. uenv does not chase them, and never has.
+- **Blobs are not touched.** After the last tag on a manifest goes, that
+  manifest, its referrers and its blobs are all left for the registry's garbage
+  collector. uenv does not chase them, and never has.
 
 #### Writing a tag
 
@@ -418,15 +404,13 @@ nlohmann::ordered_json to_json(const image_index&);
 std::string serialize_manifest(const manifest&);   // to_json(m).dump()
 util::expected<manifest, std::string> parse_manifest(std::string_view body);
 util::expected<image_index, std::string> parse_index(std::string_view body);
-std::string serialize_index(const std::vector<descriptor>&);
 ```
 
 `to_json` puts the keys in the order of the OCI image specification, which is
 the order that oras writes. So `serialize_manifest` emits the same byte shape
 oras produces (annotations live in a sorted `std::map` so serialization is
 deterministic and matches Go's sorted-key map output) — which matters, because
-the manifest bytes *are* the image identity. `serialize_index` writes an image
-index, used for the referrers tag fallback. A writer that needs the canonical
+the manifest bytes *are* the image identity. A writer that needs the canonical
 form instead (RFC 8785) gives the same value to `util::jcs`.
 
 `parse_manifest` refuses an image index, and `parse_index` refuses an image
@@ -434,11 +418,7 @@ manifest. Both fail on a descriptor with an invalid digest, and both use the
 same descriptor parser as `detail::parse_referrers`, which skips such an entry
 instead.
 
-Two lookup helpers save callers from open-coding annotation searches:
-`manifest::find_layer_by_title(title)` and `manifest::find_unpack_layer()`.
-
-The header also carries the constants: media types, artifact types
-(`artifact_type_squashfs`, `artifact_type_meta`), annotation keys, and
+The header also carries the media type of the empty config, its bytes, and
 `empty_config_descriptor()`.
 
 ### `auth.h` — credentials and tokens
@@ -495,65 +475,6 @@ unset, and the caller — which knows what its own flags are called, and where i
 keeps its environment — turns that into actionable advice. Source 3 carries its
 own username and ignores the field.
 
-### `pull.h` — the read workflows
-
-```cpp
-util::expected<void, std::string>
-pull_squashfs(client&, const manifest& image, const std::filesystem::path& store,
-              progress_fn progress = {}, std::function<bool()> should_abort = {});
-
-util::expected<bool, std::string>
-pull_meta(client&, const digest& manifest_digest,
-          const std::filesystem::path& store);
-```
-
-`pull_squashfs` picks the layer titled `store.squashfs` (falling back to the sole
-layer), downloads it to `<store>/store.squashfs`, and verifies it: the file is
-hashed as it streams and checked against the layer digest, so a truncated or
-corrupted download fails locally rather than producing a broken image.
-
-`pull_meta` finds the `uenv/meta` referrer, downloads its gzipped tar and
-unpacks it into `<store>`, reproducing the `meta/` directory. It returns `false`
-(not an error) when the image simply has no attached metadata, which lets the
-caller decide whether that is fatal. The archive is staged in a private temp
-directory and digest-verified before it is unpacked (in-process via
-`util::extract_targz`, which also rejects any entry that would escape the
-destination) — the extracted `env.json` and views are later sourced into user
-environments, so they are not taken on trust.
-
-### `push.h` — the write workflows
-
-```cpp
-util::expected<digest, std::string>
-push_squashfs(client&, const std::filesystem::path& squashfs, const reference&,
-              std::optional<digest> layer_digest = std::nullopt,
-              progress_fn progress = {});
-
-util::expected<descriptor, std::string>
-attach(client&, const reference& subject, std::string_view artifact_type,
-       const std::filesystem::path& payload);
-```
-
-`push_squashfs` replaces `oras push --artifact-type application/x-squashfs`: it
-uploads the blob and the empty config, builds the manifest with the layer titled
-`store.squashfs`, PUTs it under `ref`, and returns the **manifest digest** — the
-canonical image id, which is what the caller records in the uenv database. Pass
-`layer_digest` when the sha is already known; otherwise `push_squashfs` reads the
-whole file to compute it, which for a multi-GB image is minutes of work done
-twice.
-
-`attach` replaces `oras attach`. A directory payload is packed as a
-deterministic gzipped tar in-process via `util::pack_directory_targz` (sorted
-names, zeroed mtimes and ownership, `gzip -n`, and — crucially for oras
-compatibility — no record padding past the tar EOF marker), so the layer digest
-is stable across runs — this is what makes re-pushing the same metadata a no-op
-rather than churning blobs. It also maintains the
-referrers tag index, best-effort, so attachments stay discoverable on registries
-without the Referrers API.
-
-A copy between repositories, `uenv::registry::copy`, is not in `src/oci`: it
-needs the uenv format, and the site rules of which referrers travel.
-
 ### `parse.h` — string parsers
 
 Lexer-based parsers for the character-level string types, following the same
@@ -591,26 +512,13 @@ for these rather than `value()` when reading anything off the wire.
 
 ## Use cases
 
-### The common shape
-
-Every workflow, whether reading or writing, follows the same four steps. Only
-step 4 differs.
+### A client of a repository
 
 ```cpp
-// 1. resolve credentials (nullopt == anonymous)
+// credentials: nullopt is anonymous
 auto creds = oci::resolve_credentials(host, sources);
-
-// 2. split the configured registry url into base + repository prefix.
-//    registry_cfg.url is already a util::url — parsed when the config was
-//    read — so this cannot fail.
-const auto loc = oci::split_registry(registry_cfg.url);   // {base, prefix}
-
-// 3. build the repository path and bind a client to it
-auto repository = oci::repository_path(loc.prefix, nspace, system, uarch,
-                                       name, version);
-auto client = oci::client::create(loc.base, repository, creds);
-
-// 4. do the work
+// the origin of the registry, and the repository, both parsed
+auto client = oci::client::create(origin, repository, creds);
 ```
 
 The client is the same object in both directions. It is not a "pull client" or a
@@ -621,148 +529,53 @@ content without ever fetching a write token, and a client created without
 credentials works fine until something needs to write. Callers do not manage any
 of this.
 
-Note that credentials are resolved against the **registry**, while a client is
-bound to a **repository**. One set of credentials typically outlives several
-clients, as a copy between two repositories of one registry shows.
+Credentials are resolved against the **registry**, while a client is bound to a
+**repository**. One set of credentials typically outlives several clients, as a
+copy between two repositories of one registry shows. `uenv::registry::target`
+gives the origin and the repository of an image or a layer.
 
-### Pulling an image
-
-Once the client is bound (steps 1–3 above), pulling is: fetch the manifest by
-digest, then pull the layers described by it. uenv identifies an image by its
-manifest digest — `record.sha` in the local database — so the reference is a
-digest, not a tag:
-
-```cpp
-const auto image_digest = oci::digest::sha256(record.sha);
-
-auto response = client->get_manifest(oci::reference::digest(image_digest));
-if (!response) { /* report response.error() */ }
-
-auto manifest = oci::parse_manifest(response->body);
-if (!manifest) { /* report manifest.error() */ }
-```
-
-Fetching and parsing are separate steps because the raw bytes and the parsed
-model serve different purposes: the bytes carry the image's identity, and the
-parsed manifest is what tells you which layers to fetch. The manifest is fetched
-once and reused by both pulls below.
+### Reading an object
 
 A digest reference is a **pin**, and `get_manifest` enforces it: it hashes the
-response body and fails unless it matches the requested digest, so `response`
+response body and fails unless it matches the requested digest, so the response
 either holds the bytes that were asked for or is an error. This is the trust
-anchor of the whole pull — the layer digests that `get_blob_to_file` verifies
-against are read out of this body, so a manifest taken on trust would make
-every check below it self-referential. `response->digest` is that computed
+anchor of a pull: the digests of the blobs are read out of this body, so a
+manifest taken on trust would make every check below it self-referential.
+`response->digest` is that computed digest.
+
+`get_blob` reads a small blob, such as a config, into memory, and
+`get_blob_to_file` streams a file system image of some GB to a file, with a
+progress callback and an abort predicate. Both check the bytes against the
 digest.
 
-Metadata first, since it is small and its absence may be a reason to stop:
+### Writing an object
+
+A registry refuses a manifest whose blobs it does not have, so the blobs come
+first (`put_blob`, `put_blob_bytes`), then the manifests by digest
+(`put_manifest`), and the tag last (`put_tag`). Each of these is a no-op for
+what the repository has.
+
+A copy needs two clients, one for each repository. `add_pull_scope` tells the
+destination client to request pull scope on the *source* repository as well, so
+that its tokens are acceptable for a cross-repo mount: call it before the first
+operation that fetches a token. `mount_blob` then asks the registry to link the
+blob rather than move bytes, returning `false` when the registry declines, at
+which point the copy falls back to streaming through local disk.
+
+See `uenv::registry` in `src/uenv/registry.cpp` for push, pull, copy, delete
+and attach.
+
+### Discovering what is attached to an object
 
 ```cpp
-auto found = oci::pull_meta(*client, image_digest, paths.store);
-if (!found) { /* a real error */ }
-if (!*found) { /* no metadata attached — warn, or fail if that is all we wanted */ }
-```
-
-Then the squashfs, with a progress bar and Ctrl-C handling:
-
-```cpp
-auto bar = uenv::make_transfer_bar(record.size_byte, "pulling …");
-auto progress = [&bar](std::uint64_t now, std::uint64_t) { bar->update(now); };
-
-bool aborted = false;
-util::set_signal_catcher();
-auto result = oci::pull_squashfs(*client, *manifest, paths.store, progress,
-                                 [&aborted]() {
-                                     aborted = aborted || util::signal_raised();
-                                     return aborted;
-                                 });
-```
-
-Two details in that abort predicate are worth copying rather than rediscovering.
-`util::signal_raised()` *consumes* the flag, so it must be called exactly once —
-latch the result in `aborted` and have the post-download check read the latch, or
-the cleanup will be skipped and a partial download left behind. And the abort
-path must be distinguished from a genuine failure: on abort, `pull.cpp` raises a
-`util::signal_exception` so the surrounding handler removes the partial store
-directory and re-raises the signal, rather than printing a download error.
-
-No digest checking appears in this code because there is none to write:
-`pull_squashfs` hashes the stream as it lands and fails if it does not match the
-layer digest.
-
-See `src/cli/pull.cpp` for the whole flow.
-
-### Pushing an image
-
-Steps 1–3 are identical — same `resolve_credentials`, same `split_registry`,
-same `repository_path`, same `client::create`. The only difference from the pull
-side is that credentials are now mandatory in practice, since the write token
-needs them.
-
-The source image is hashed locally first (`uenv::validate_squashfs_image`), which
-gives both the sha and the location of any metadata directory:
-
-```cpp
-auto push_tag = oci::tag::parse(*label.tag);
-
-auto push_result = oci::push_squashfs(*client, sqfs->sqfs,
-                                      oci::reference::tag(*push_tag),
-                                      oci::digest::sha256(sqfs->hash),
-                                      progress);
-const oci::digest image_digest = *push_result;
-```
-
-The image is pushed under a **tag** but comes back identified by a **digest** —
-the digest of the manifest bytes just written. That returned digest is the
-image's identity from here on.
-
-Passing `oci::digest::sha256(sqfs->hash)` is not an optimisation to skip: the
-image was already hashed during validation, and omitting the argument makes
-`push_squashfs` read the entire multi-GB file a second time.
-
-Metadata is attached to the image by digest, using the just-returned identity:
-
-```cpp
-auto meta_result = oci::attach(*client, oci::reference::digest(image_digest),
-                               oci::artifact_type_meta, *sqfs->meta);
-```
-
-Note the asymmetry with the pull side: pull addresses the image by digest
-because it knows the sha from the database; push addresses it by tag on the way
-in and by digest thereafter. `reference` is what lets both use the same client
-methods.
-
-On interruption, push needs no cleanup handler — the upload session is not
-committed until the manifest is PUT, so a Ctrl-C leaves nothing referencing a
-partial blob. This is why `push.cpp` leaves Ctrl-C at its default behaviour while
-`pull.cpp` installs a catcher.
-
-See `src/cli/push.cpp`.
-
-### Copying between repositories
-
-A copy needs two clients, one for each repository. The client has two features
-for this case. `add_pull_scope` tells the destination client to request pull
-scope on the *source* repository as well, so that its tokens are acceptable for
-a cross-repo mount: call it before the first operation that fetches a token.
-`mount_blob` then asks the registry to link the blob rather than move bytes,
-returning `false` when the registry declines, at which point the copy falls back
-to streaming through local disk. A multi-GB image copy usually transfers nothing
-at all.
-
-See `uenv::registry::copy` in `src/uenv/registry.cpp`.
-
-### Discovering what is attached to an image
-
-```cpp
-auto refs = client->referrers(image_digest);
+auto refs = client->referrers(subject);
 for (const auto& r : *refs) {
-    if (r.artifact_type == oci::artifact_type_meta) { /* … */ }
+    if (r.artifact_type == "application/spdx+json") { /* … */ }
 }
 ```
 
 This replaces `oras discover`. The Referrers API and the tag-schema fallback are
-handled inside `referrers`, and an image with no attachments yields an empty
+handled inside `referrers`, and an object with no referrers yields an empty
 list rather than an error — so any error returned here is a real failure and
 should be surfaced, not swallowed.
 
@@ -771,8 +584,10 @@ should be surfaced, not swallowed.
 ## Tests
 
 - `test/unit/oci_*.cpp` — unit tests for parsers, digests, tags, manifests and
-  auth. `oci_registry.cpp` covers the full OCI round-trip against a real
-  registry by starting its own [zot](https://zotregistry.dev) instance.
+  auth. `oci_registry.cpp` covers the client against a real registry by
+  starting its own [zot](https://zotregistry.dev) instance, and
+  `registry_copy.cpp` and `registry_ops.cpp` the operations of
+  `uenv::registry`.
 - `test/integration/registry.bats` — end-to-end `uenv push`/`pull` against a
   throwaway local zot registry, driven by the `registry_ctl` and `listing_mock`
   helpers. Self-skips when no zot binary is available.

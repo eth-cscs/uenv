@@ -84,7 +84,7 @@ subproject('curl',
             'smtp=disabled', 'telnet=disabled', 'tftp=disabled',
         ])
 curl_dep = dependency('libcurl', required: true)
-# libarchive: used by the native OCI registry client to pack/unpack directories
+# libarchive: packs the recipe directory that uenv build uploads
 libarchive_dep = subproject('libarchive',
         default_options: [
             'warning_level=0', 'werror=false', 'default_library=static',
@@ -131,8 +131,6 @@ lib_uenv_src = [
         'src/oci/digest.cpp',
         'src/oci/manifest.cpp',
         'src/oci/parse.cpp',
-        'src/oci/pull.cpp',
-        'src/oci/push.cpp',
         'src/oci/reference.cpp',
         'src/oci/repository.cpp',
         'src/oci/tag.cpp',

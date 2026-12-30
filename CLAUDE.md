@@ -213,8 +213,9 @@ exported rather than held in `common.bash` helper vars). It writes a user
 `config.toml` whose `[registry]` block sets `url`, `default_namespace`, and
 `listing_url` to point at the local zot + listing_mock. The `[registry]` unit tests
 in `test/unit/oci_registry.cpp` cover the OCI round-trip directly by starting their
-own zot, and those in `test/unit/registry_copy.cpp` cover `registry::copy` on two
-zot instances (`test/unit/zot_fixtures.h`).
+own zot, those in `test/unit/registry_copy.cpp` cover `registry::copy` on two
+zot instances (`test/unit/zot_fixtures.h`), and those in
+`test/unit/registry_ops.cpp` cover push, pull, remove and attach.
 
 ### Testing squashfs-mount
 
@@ -269,7 +270,7 @@ changing that code path, check they are actually running rather than skipping.
   - Logging (`log.h/cpp`, `print.h/cpp`)
   - Settings management (`settings.h/cpp`)
   - Tab completion of labels, uenv lists, views, repos and paths (`complete.h/cpp`)
-- `src/oci/` - Native OCI registry client (container registry interaction: pull, push, delete, manifests, auth); replaces the external `oras` binary. See "Self-contained `src/oci`" below. Deletion is **tag-scoped**: `uenv image delete` removes a tag, never a manifest digest, because other tags may point at the same manifest. It no longer uses JFrog Artifactory's REST API. Registries are configured with `[[registries]]` (`name`, `url`, optional `namespace`) and `default_registry`; the uenv 10 `[registry]` table is accepted-and-ignored (with an `spdlog::warn`) only so a build runs on a system whose deployed config still sets it. Addresses (`label`, `reg[/ns]::label`, full reference) and `--registry` selectors are parsed into typed fields by `parse_address_text` and `parse_registry_selector` (`src/uenv/parse.h`); `src/uenv/registry.h` only looks them up in the configuration. A copy between repositories or registries is `uenv::registry::copy` (`src/uenv/registry.h`): the destination of `uenv image copy` (`parse_destination`) gives the fields of the label that change, and the `[[referrers]]` rules of the system configuration (never of a user's) decide which referrers travel. Each tag that uenv writes goes through `oci::client::put_tag`, which checks that `tags/list` shows it, and puts it again with the waits of a `util::backoff` if not.
+- `src/oci/` - Native OCI registry client (container registry interaction: blobs, manifests, tags, referrers, delete, auth); replaces the external `oras` binary. See "Self-contained `src/oci`" below. The operations of uenv on a registry are in `uenv::registry` (`src/uenv/registry.h`): `push` (from a store, or `push_layout` from an OCI image layout directory), `pull` (into a store, with `store::put_download`), `copy`, `remove` and `attach`. Each takes an `endpoint` (the target, its listing and its credentials), and the ones that transfer blobs a `transfer` (progress and stop). They write through one `writer`: the blobs, then the manifests, then the tag. `remove` deletes the index or the layer manifest by digest, which takes its tags with it, and refuses a layer that an image in its repository uses. It no longer uses JFrog Artifactory's REST API. Registries are configured with `[[registries]]` (`name`, `url`, optional `namespace`) and `default_registry`; the uenv 10 `[registry]` table is accepted-and-ignored (with an `spdlog::warn`) only so a build runs on a system whose deployed config still sets it. Addresses (`label`, `reg[/ns]::label`, full reference) and `--registry` selectors are parsed into typed fields by `parse_address_text` and `parse_registry_selector` (`src/uenv/parse.h`); `src/uenv/registry.h` only looks them up in the configuration. A copy between repositories or registries is `uenv::registry::copy` (`src/uenv/registry.h`): the destination of `uenv image copy` (`parse_destination`) gives the fields of the label that change, and the `[[referrers]]` rules of the system configuration (never of a user's) decide which referrers travel. Each tag that uenv writes goes through `oci::client::put_tag`, which checks that `tags/list` shows it, and puts it again with the waits of a `util::backoff` if not.
 - `src/util/` - Utility libraries (color, curl, envvars, fs, lex, lustre, privilege, semver, shell, signal, strings, subprocess, toml, unique_fd), plus the FUSE backend's IPC/process-coordination primitives (`proc_barrier.h/cpp`, `named_semaphore.h`, `shared_mapping.h`, `robust_mutex.h`, `setns.h/cpp`, `ready_fork.h/cpp`) — see "Multi-task rendezvous and IPC error model" below
 - `src/site/` - Site-specific configuration (CSCS-specific logic)
 - `src/slurm/` - Slurm plugin implementation; `plugin_kernel.cpp` or `plugin_fuse.cpp` is compiled in depending on `mount_backend`
@@ -777,7 +778,7 @@ All dependencies are built as static libraries via meson wrap:
 - sqlite3 - database
 - libcurl - HTTP operations
 - zlib - gzip handling in the native OCI registry client (`src/oci`)
-- libarchive - tar packing/unpacking of the `uenv/meta` artifact, in-process via `src/util/archive.*` (replaces the external `tar`/`gzip` binaries)
+- libarchive - tar packing of the recipe that `uenv build` uploads, in-process via `src/util/archive.*` (replaces the external `tar`/`gzip` binaries)
 - tomlplusplus (toml++) - TOML parsing for the config files; carries a local patch, see "The toml++ subproject is patched" below
 - Catch2 - testing (when tests enabled)
 - barkeep - progress indicators (header-only in `extern/`)

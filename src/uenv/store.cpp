@@ -317,6 +317,39 @@ store::put_file(const fs::path& src,
     return storage{.size = size, .digest = d, .file = path};
 }
 
+util::expected<storage, std::string> store::put_download(
+    const oci::digest& d,
+    const std::function<util::expected<void, std::string>(const fs::path&)>&
+        write) {
+    if (auto r = check_writable(); !r) {
+        return unexpected{std::move(r.error())};
+    }
+    const auto part = root_ / "v2" / "tmp" /
+                      fmt::format("{}.{}.part", d.hex(), process_hash());
+    std::error_code ec;
+    fs::remove(part, ec);
+    auto fail = [&part](std::string why) {
+        std::error_code e;
+        fs::remove(part, e);
+        return unexpected{std::move(why)};
+    };
+    if (auto r = write(part); !r) {
+        return fail(std::move(r.error()));
+    }
+    const auto size = fs::file_size(part, ec);
+    if (ec) {
+        return fail(
+            fmt::format("unable to read {}: {}", part.string(), ec.message()));
+    }
+    const auto path = blob_path(d);
+    fs::rename(part, path, ec);
+    if (ec) {
+        return fail(fmt::format("unable to move the blob {} into the store: {}",
+                                d, ec.message()));
+    }
+    return storage{.size = size, .digest = d, .file = path};
+}
+
 std::optional<storage> store::find_link(const fs::path& src) {
     struct stat st{};
     // a file with one name is not a blob

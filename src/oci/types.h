@@ -74,25 +74,6 @@ class blob {
     oci::digest digest_;
 };
 
-// A registry address split into a base url and a repository path prefix.
-struct registry_location {
-    util::url base;     // e.g. "https://jfrog.svc.cscs.ch"
-    std::string prefix; // e.g. "uenv" (may be empty)
-};
-
-// Split a configured registry url into the base to address and the repository
-// prefix: the base is its origin (scheme://host[:port]) and the prefix is its
-// path, stripped of the surrounding slashes. Cannot fail - the url was parsed
-// when it was read (see uenv::named_registry).
-registry_location split_registry(const util::url& configured_url);
-
-// Build the OCI repository path for a uenv, e.g.
-// "<prefix>/<nspace>/<system>/<uarch>/<name>/<version>" (the prefix segment is
-// omitted when empty). This mirrors the address oras formed.
-std::string repository_path(std::string_view prefix, std::string_view nspace,
-                            std::string_view system, std::string_view uarch,
-                            std::string_view name, std::string_view version);
-
 // The result of fetching a manifest: the raw bytes plus their locally computed
 // digest and the media type.
 struct manifest_response {

@@ -3,7 +3,7 @@
 
 // Live registry round-trip tests for the native OCI client.
 //
-// These drive push/pull/attach/referrers/copy against a real registry. A zot
+// These drive the client against a real registry. A zot
 // binary is started lazily on the first [registry] case and killed at process
 // exit; each test uses a unique repository path, so OCI's per-repository
 // namespacing keeps them isolated. If no zot binary is found the cases SKIP, so
@@ -28,8 +28,6 @@
 #include <oci/client.h>
 #include <oci/digest.h>
 #include <oci/manifest.h>
-#include <oci/pull.h>
-#include <oci/push.h>
 #include <oci/reference.h>
 #include <oci/util.h>
 #include <util/backoff.h>
@@ -115,6 +113,25 @@ oci::repository repo(std::string_view text) {
     return *r;
 }
 
+// Push the file as the one layer of a manifest, with the reference ref: the
+// blob, the empty config and the manifest. Gives the digest of the manifest.
+oci::digest push_file(oci::client& c, const std::filesystem::path& file,
+                      const oci::reference& ref) {
+    const auto hex = util::sha256_file(file);
+    REQUIRE(hex);
+    const auto d = oci::digest::sha256(*hex);
+    REQUIRE(c.put_blob(d, file));
+    REQUIRE(c.put_blob_bytes(oci::empty_config_descriptor().digest,
+                             std::string{oci::empty_config_body}));
+    const oci::manifest m{
+        .layers = {{.media_type = "application/octet-stream",
+                    .digest = d,
+                    .size = std::filesystem::file_size(file)}}};
+    const auto body = oci::serialize_manifest(m);
+    REQUIRE(c.put_manifest(ref, body));
+    return oci::blob::make(body).digest();
+}
+
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream f{path, std::ios::binary};
     return std::string{std::istreambuf_iterator<char>(f),
@@ -123,7 +140,7 @@ std::string read_file(const std::filesystem::path& path) {
 
 } // namespace
 
-TEST_CASE("oci registry push/pull round-trip", "[registry]") {
+TEST_CASE("oci registry a blob and a manifest round-trip", "[registry]") {
     const auto base = registry_base();
     if (base.empty()) {
         SKIP("no zot binary available for the registry tests");
@@ -137,34 +154,33 @@ TEST_CASE("oci registry push/pull round-trip", "[registry]") {
     auto c = oci::client::create(registry_url(), repo("test/app/1.0"));
     REQUIRE(c.has_value());
 
-    auto pushed = oci::push_squashfs(
-        *c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()));
-    REQUIRE(pushed.has_value());
+    const auto pushed =
+        push_file(*c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()));
 
     // the pushed digest is the sha256 of the manifest the registry stores.
     auto resp =
         c->get_manifest(oci::reference::tag(oci::tag::parse("v1").value()));
     REQUIRE(resp.has_value());
     const auto local = oci::digest::sha256(util::sha256_string(resp->body));
-    REQUIRE(local == *pushed);
+    REQUIRE(local == pushed);
     // get_manifest computes the digest itself rather than reading the
     // registry's Docker-Content-Digest header.
-    REQUIRE(resp->digest == *pushed);
+    REQUIRE(resp->digest == pushed);
 
     // fetching by that digest is a pin: the same bytes come back, and the
     // response reports the digest that was asked for.
-    auto by_digest = c->get_manifest(oci::reference::digest(*pushed));
+    auto by_digest = c->get_manifest(oci::reference::digest(pushed));
     REQUIRE(by_digest.has_value());
     REQUIRE(by_digest->body == resp->body);
-    REQUIRE(by_digest->digest == *pushed);
+    REQUIRE(by_digest->digest == pushed);
 
-    // pull the layer back; pull_squashfs self-verifies its digest internally.
+    // the layer, back into a file: get_blob_to_file checks its digest
     auto image = oci::parse_manifest(resp->body);
     REQUIRE(image.has_value());
-    auto store = util::make_temp_dir().value();
-    auto pulled = oci::pull_squashfs(*c, *image, store);
-    REQUIRE(pulled.has_value());
-    REQUIRE(read_file(store / "store.squashfs") == payload);
+    REQUIRE(image->layers.size() == 1u);
+    const auto pulled = dir / "pulled";
+    REQUIRE(c->get_blob_to_file(image->layers[0].digest, pulled));
+    REQUIRE(read_file(pulled) == payload);
 }
 
 TEST_CASE("oci registry get_blob reads a blob into memory", "[registry]") {
@@ -211,7 +227,7 @@ TEST_CASE("oci registry failed blob download leaves no file", "[registry]") {
     REQUIRE(!std::filesystem::exists(store / "store.squashfs.partial"));
 }
 
-TEST_CASE("oci registry attach + referrers + pull_meta", "[registry]") {
+TEST_CASE("oci registry referrers lists a referrer", "[registry]") {
     const auto base = registry_base();
     if (base.empty()) {
         SKIP("no zot binary available for the registry tests");
@@ -220,108 +236,33 @@ TEST_CASE("oci registry attach + referrers + pull_meta", "[registry]") {
     auto dir = util::make_temp_dir().value();
     const auto sqfs = dir / "store.squashfs";
     write_file(sqfs, "sqfs");
-    const auto meta = dir / "meta";
-    std::filesystem::create_directories(meta);
-    write_file(meta / "env.json", R"({"views":{}})");
-
-    auto c = oci::client::create(registry_url(), repo("test/meta-app/1.0"));
+    auto c = oci::client::create(registry_url(), repo("test/referrers/1.0"));
     REQUIRE(c.has_value());
+    const auto subject =
+        push_file(*c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()));
+    REQUIRE(c->referrers(subject).value().empty());
 
-    auto pushed = oci::push_squashfs(
-        *c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()));
-    REQUIRE(pushed.has_value());
+    // a referrer: a manifest with the subject, and an artifact type
+    const std::string notes = R"({"note":"x"})";
+    const auto b = oci::blob::make(notes);
+    REQUIRE(c->put_blob_bytes(b.digest(), notes));
+    const auto top = c->get_manifest(oci::reference::digest(subject)).value();
+    const oci::manifest m{
+        .artifact_type = "application/vnd.example.notes",
+        .layers = {b.descriptor_of("application/json")},
+        .subject =
+            oci::descriptor{.media_type = std::string{oci::media_type_manifest},
+                            .digest = subject,
+                            .size = top.body.size()}};
+    const auto body = oci::serialize_manifest(m);
+    const auto d = oci::blob::make(body).digest();
+    REQUIRE(c->put_manifest(oci::reference::digest(d), body));
 
-    auto att =
-        oci::attach(*c, oci::reference::digest(*pushed), "uenv/meta", meta);
-    REQUIRE(att.has_value());
-
-    auto refs = c->referrers(*pushed);
+    auto refs = c->referrers(subject);
     REQUIRE(refs.has_value());
-    bool found_meta = false;
-    for (const auto& d : *refs) {
-        if (d.artifact_type && *d.artifact_type == "uenv/meta") {
-            found_meta = true;
-        }
-    }
-    REQUIRE(found_meta);
-
-    // the referrers tag schema (<algo>-<hex>) is the fallback used by
-    // client::referrers on registries without the Referrers API; attach must
-    // maintain it, and its index must list the same referrers as the API.
-    const auto fallback_tag = oci::reference::tag(
-        oci::tag::parse(pushed->algorithm() + "-" + pushed->hex()).value());
-    auto tag_index = c->get_manifest(fallback_tag);
-    REQUIRE(tag_index.has_value());
-    auto tag_refs = oci::detail::parse_referrers(tag_index->body);
-    REQUIRE(tag_refs.has_value());
-    REQUIRE(*tag_refs == *refs);
-
-    // attaching a second artifact must merge into the tag index, not clobber
-    // the entry the first attach wrote.
-    const auto extra = dir / "notes.json";
-    write_file(extra, R"({"note":"x"})");
-    auto att2 =
-        oci::attach(*c, oci::reference::digest(*pushed), "uenv/extra", extra);
-    REQUIRE(att2.has_value());
-
-    auto tag_index2 = c->get_manifest(fallback_tag);
-    REQUIRE(tag_index2.has_value());
-    auto tag_refs2 = oci::detail::parse_referrers(tag_index2->body);
-    REQUIRE(tag_refs2.has_value());
-    REQUIRE(tag_refs2->size() == 2);
-    bool tag_has_meta = false;
-    bool tag_has_extra = false;
-    for (const auto& d : *tag_refs2) {
-        tag_has_meta = tag_has_meta || d.artifact_type == "uenv/meta";
-        tag_has_extra = tag_has_extra || d.artifact_type == "uenv/extra";
-    }
-    REQUIRE(tag_has_meta);
-    REQUIRE(tag_has_extra);
-
-    auto store = util::make_temp_dir().value();
-    auto got = oci::pull_meta(*c, *pushed, store);
-    REQUIRE(got.has_value());
-    REQUIRE(*got);
-    REQUIRE(std::filesystem::exists(store / "meta" / "env.json"));
-    REQUIRE(read_file(store / "meta" / "env.json") == R"({"views":{}})");
-}
-
-TEST_CASE("oci registry push_squashfs with a precomputed digest",
-          "[registry]") {
-    const auto base = registry_base();
-    if (base.empty()) {
-        SKIP("no zot binary available for the registry tests");
-    }
-
-    auto dir = util::make_temp_dir().value();
-    const auto sqfs = dir / "store.squashfs";
-    const std::string payload = "squashfs-bytes-precomputed-digest";
-    write_file(sqfs, payload);
-
-    auto c = oci::client::create(registry_url(), repo("test/precomputed/1.0"));
-    REQUIRE(c.has_value());
-
-    // supplying the layer digest spares push_squashfs a full read of the file.
-    const auto layer = oci::digest::sha256(util::sha256_string(payload));
-    auto pushed = oci::push_squashfs(
-        *c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()), layer);
-    REQUIRE(pushed.has_value());
-
-    // the manifest records the digest we supplied, and the layer is addressable
-    // under it. (The manifest digest itself is not compared against a
-    // hash-it-yourself push: push_squashfs stamps a wall-clock `created`
-    // annotation, so two pushes need not produce identical manifests.)
-    auto resp =
-        c->get_manifest(oci::reference::tag(oci::tag::parse("v1").value()));
-    REQUIRE(resp.has_value());
-    auto image = oci::parse_manifest(resp->body);
-    REQUIRE(image.has_value());
-    REQUIRE(image->layers.size() == 1);
-    REQUIRE(image->layers[0].digest == layer);
-
-    const auto blob = dir / "pulled.squashfs";
-    REQUIRE(c->get_blob_to_file(layer, blob).has_value());
-    REQUIRE(read_file(blob) == payload);
+    REQUIRE(refs->size() == 1u);
+    REQUIRE(refs->at(0).digest == d);
+    REQUIRE(refs->at(0).artifact_type == "application/vnd.example.notes");
 }
 
 // The registry is the one thing a pull cannot take on trust: every layer
@@ -408,23 +349,22 @@ TEST_CASE("oci registry deleting a tag leaves its siblings", "[registry]") {
     const auto v1 = oci::reference::tag(oci::tag::parse("v1").value());
     const auto v2 = oci::reference::tag(oci::tag::parse("v2").value());
 
-    auto pushed = oci::push_squashfs(*c, sqfs, v1);
-    REQUIRE(pushed.has_value());
+    const auto pushed = push_file(*c, sqfs, v1);
 
     // point a second tag at the very same manifest bytes, so both tags share
     // one digest - the situation the tag-scoped rule exists for.
     auto body = c->get_manifest(v1);
     REQUIRE(body.has_value());
     REQUIRE(c->put_manifest(v2, body->body).has_value());
-    REQUIRE(c->get_manifest(v2).value().digest == *pushed);
+    REQUIRE(c->get_manifest(v2).value().digest == pushed);
 
     REQUIRE(c->delete_manifest(v1).has_value());
 
     // the sibling tag, and the manifest itself, survive.
     auto survivor = c->get_manifest(v2);
     REQUIRE(survivor.has_value());
-    REQUIRE(survivor->digest == *pushed);
-    REQUIRE(c->get_manifest(oci::reference::digest(*pushed)).has_value());
+    REQUIRE(survivor->digest == pushed);
+    REQUIRE(c->get_manifest(oci::reference::digest(pushed)).has_value());
 
     // the deleted tag does not.
     auto gone = c->get_manifest(v1);
@@ -448,8 +388,7 @@ TEST_CASE("oci registry put_tag writes a tag that the list shows",
 
     const auto v1 = oci::tag::parse("v1").value();
     const auto v2 = oci::tag::parse("v2").value();
-    auto pushed = oci::push_squashfs(*c, sqfs, oci::reference::tag(v1));
-    REQUIRE(pushed.has_value());
+    const auto pushed = push_file(*c, sqfs, oci::reference::tag(v1));
     const auto body = c->get_manifest(oci::reference::tag(v1)).value().body;
 
     // zot lists a tag at once: put_tag needs no second try
@@ -457,7 +396,7 @@ TEST_CASE("oci registry put_tag writes a tag that the list shows",
                         util::backoff{{.tries = 0}});
     REQUIRE(r.has_value());
     REQUIRE(*r == oci::tag_state::listed);
-    REQUIRE(c->get_manifest(oci::reference::tag(v2)).value().digest == *pushed);
+    REQUIRE(c->get_manifest(oci::reference::tag(v2)).value().digest == pushed);
 
     // the same bytes again: the tag does not change
     r = c->put_tag(v2, body);
@@ -484,9 +423,7 @@ TEST_CASE("oci registry deleting an absent tag reports 404", "[registry]") {
     // the repository has to exist first: a registry asked to delete from a
     // repository it has never heard of answers NAME_UNKNOWN, which zot reports
     // as 400 rather than 404.
-    REQUIRE(oci::push_squashfs(
-                *c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()))
-                .has_value());
+    push_file(*c, sqfs, oci::reference::tag(oci::tag::parse("v1").value()));
 
     auto missing = c->delete_manifest(
         oci::reference::tag(oci::tag::parse("nosuchtag").value()));
