@@ -1267,7 +1267,7 @@ TEST_CASE("parse_registry_selector", "[parse]") {
         auto r = uenv::parse_registry_selector(in);
         INFO(in);
         REQUIRE(r);
-        auto* u = std::get_if<util::url>(&*r);
+        auto* u = std::get_if<uenv::registry_url>(&*r);
         REQUIRE(u);
         return u->string();
     };
@@ -1293,7 +1293,7 @@ TEST_CASE("parse_registry_selector", "[parse]") {
         REQUIRE(r);
         auto a = uenv::parse_address_text(address);
         REQUIRE(a);
-        REQUIRE(std::holds_alternative<util::url>(*r) ==
+        REQUIRE(std::holds_alternative<uenv::registry_url>(*r) ==
                 std::holds_alternative<uenv::address_text::exact>(a->form));
     }
     REQUIRE(std::holds_alternative<uenv::name>(
@@ -1338,8 +1338,29 @@ TEST_CASE("parse_registry_url", "[parse]") {
     REQUIRE(url("127.example.com/uenv") == "https://127.example.com/uenv");
     REQUIRE(url("https://localhost:5000") == "https://localhost:5000");
     REQUIRE(url("http://ghcr.io") == "http://ghcr.io");
-    for (auto bad : {"file://x/uenv", "bad host/uenv", ""}) {
+    for (auto bad : {"file://x/uenv", "bad host/uenv", "", "ghcr.io/lab?x=1",
+                     "ghcr.io/lab#x"}) {
         INFO(bad);
         REQUIRE(!uenv::parse_registry_url(bad));
+    }
+
+    // the origin and the path, without the '/' around it
+    auto u = uenv::parse_registry_url("https://jfrog.svc.cscs.ch/uenv/deploy/");
+    REQUIRE(u);
+    REQUIRE(u->origin.string() == "https://jfrog.svc.cscs.ch");
+    REQUIRE(u->path->string() == "uenv/deploy");
+    REQUIRE(u->string() == "https://jfrog.svc.cscs.ch/uenv/deploy");
+    REQUIRE_FALSE(uenv::parse_registry_url("ghcr.io")->path);
+    REQUIRE_FALSE(uenv::parse_registry_url("ghcr.io/")->path);
+    // the path is a repository name: the error is at its place in the text
+    for (auto [text, at] : std::vector<std::pair<const char*, unsigned>>{
+             {"ghcr.io/Lab", 8},
+             {"https://ghcr.io/lab/Foo", 20},
+             {"ghcr.io//lab", 8},
+             {"ghcr.io/lab//x", 12}}) {
+        INFO(text);
+        auto e = uenv::parse_registry_url(text);
+        REQUIRE(!e);
+        REQUIRE(e.error().loc == at);
     }
 }

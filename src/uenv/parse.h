@@ -14,6 +14,7 @@
 #include <oci/reference.h>
 #include <oci/repository.h>
 #include <uenv/name.h>
+#include <uenv/registry_url.h>
 #include <util/url.h>
 
 #include <uenv/elastic.h>
@@ -141,8 +142,9 @@ util::expected<util::semver, parse_error> parse_semver(std::string_view arg);
 
 // Parse the url of a registry: [scheme://]host[:port][/path]. With no scheme,
 // a loopback host (localhost, 127.x.x.x or [::1]) is http, and each other
-// host is https. A scheme other than http or https is an error.
-util::expected<util::url, parse_error>
+// host is https. A scheme other than http or https is an error, and so is a
+// query, a fragment, or a path that is not a repository name.
+util::expected<registry_url, parse_error>
 parse_registry_url(std::string_view text);
 
 // How the user selects a registry, for example with --registry: the name of
@@ -153,7 +155,7 @@ parse_registry_url(std::string_view text);
 // contains a '.' or a ':', or is localhost. For example "ghcr.io/lab",
 // "localhost:5000", "myhost:5000" and "https://jfrog/uenv". Else it must be a
 // name: "deploy".
-using registry_selector = std::variant<uenv::name, util::url>;
+using registry_selector = std::variant<uenv::name, registry_url>;
 util::expected<registry_selector, parse_error>
 parse_registry_selector(std::string_view text);
 

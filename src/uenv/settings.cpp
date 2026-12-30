@@ -676,16 +676,6 @@ parse_registries(const toml::node& input) {
                             parsed_url.error().detail),
                 line);
         }
-        if (auto path = oci::split_registry(*parsed_url).prefix;
-            !path.empty()) {
-            if (auto r = oci::repository::parse(path); !r) {
-                return make_config_error(
-                    fmt::format("registries.url: the path '{}' is not a valid "
-                                "repository name: {}",
-                                path, r.error().detail),
-                    line);
-            }
-        }
         std::optional<oci::repository> namespace_path;
         if (nspace) {
             auto r = oci::repository::parse(*nspace);

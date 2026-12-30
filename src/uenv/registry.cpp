@@ -43,22 +43,11 @@ target::repository(const uenv::name& image) const {
 
 namespace {
 
-// The target of a url, with a namespace after its path.
+// The target of the url of a registry, with a namespace after its path.
 util::expected<target, std::string>
-make_target(std::string name, const util::url& url,
+make_target(std::string name, const registry_url& url,
             const std::optional<oci::repository>& ns) {
-    auto loc = oci::split_registry(url);
-    std::optional<oci::repository> prefix;
-    if (!loc.prefix.empty()) {
-        auto p = oci::repository::parse(loc.prefix);
-        if (!p) {
-            return unexpected{
-                fmt::format("the path of the registry '{}' is not a valid "
-                            "repository name: {}",
-                            name, p.error().message())};
-        }
-        prefix = std::move(*p);
-    }
+    auto prefix = url.path;
     if (ns) {
         if (prefix) {
             // two valid names joined with '/' are a valid name, unless the
@@ -75,7 +64,7 @@ make_target(std::string name, const util::url& url,
         }
     }
     return target{.name = std::move(name),
-                  .origin = std::move(loc.base),
+                  .origin = url.origin,
                   .prefix = std::move(prefix)};
 }
 
@@ -113,7 +102,7 @@ resolve_target(const configuration& cfg,
         }
         return named_target(cfg, *cfg.default_registry, std::nullopt);
     }
-    if (auto* url = std::get_if<util::url>(&*selector)) {
+    if (auto* url = std::get_if<registry_url>(&*selector)) {
         return make_target(url->string(), *url, std::nullopt);
     }
     return named_target(cfg, std::get<uenv::name>(*selector), std::nullopt);
@@ -148,11 +137,8 @@ parse_address(std::string_view text, const configuration& cfg,
     }
     auto& e = std::get<address_text::exact>(parsed->form);
     // the url is only a host, so the target has no prefix
-    auto where = make_target(e.host.host_port(), e.host, std::nullopt);
-    if (!where) {
-        return unexpected{std::move(where.error())};
-    }
-    return address{.where = std::move(*where),
+    target where{.name = e.host.host_port(), .origin = e.host, .prefix = {}};
+    return address{.where = std::move(where),
                    .what = exact_object{.repository = std::move(e.repository),
                                         .reference = std::move(e.reference)}};
 }

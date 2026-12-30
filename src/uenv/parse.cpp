@@ -1265,7 +1265,7 @@ bool starts_with_host(std::string_view text) {
 
 } // namespace
 
-util::expected<util::url, parse_error>
+util::expected<registry_url, parse_error>
 parse_registry_url(std::string_view text) {
     auto u = util::parse_url(text);
     if (!u) {
@@ -1284,7 +1284,32 @@ parse_registry_url(std::string_view text) {
                         u->scheme_text()),
             0, static_cast<unsigned>(u->scheme_text().size())}};
     }
-    return std::move(*u);
+    if (!u->query().empty() || !u->fragment().empty()) {
+        return util::unexpected{
+            parse_error{text, "a registry url has no query or fragment", 0,
+                        static_cast<unsigned>(text.size())}};
+    }
+    // the path is the end of the text: remove the '/' before it, and the '/'
+    // after it
+    std::string_view path = u->path();
+    auto offset = text.size() - path.size();
+    if (path.starts_with('/')) {
+        path.remove_prefix(1);
+        ++offset;
+    }
+    while (path.ends_with('/')) {
+        path.remove_suffix(1);
+    }
+    registry_url out{.origin = u->origin(), .path = std::nullopt};
+    if (!path.empty()) {
+        auto r = oci::repository::parse(path);
+        if (!r) {
+            return util::unexpected{
+                error_in(text, r.error(), offset, "the path of the url")};
+        }
+        out.path = std::move(*r);
+    }
+    return out;
 }
 
 util::expected<registry_selector, parse_error>
@@ -1405,6 +1430,7 @@ parse_address_text(std::string_view in) {
                     toks.size());
     }
 
+    // the text of the host has no '/', so the url has no path
     auto host = parse_registry_url(host_text);
     if (!host) {
         return util::unexpected{error_in(in, host.error(), 0, "the host")};
@@ -1434,7 +1460,7 @@ parse_address_text(std::string_view in) {
         reference = oci::reference::tag(std::move(*t));
     }
     return address_text{
-        .form = address_text::exact{.host = std::move(*host),
+        .form = address_text::exact{.host = std::move(host->origin),
                                     .repository = std::move(*repository),
                                     .reference = std::move(*reference)}};
 }
