@@ -16,18 +16,10 @@
 #include <uenv/repo_config.h>
 #include <uenv/settings.h>
 
-#include "build.h"
 #include "cli.h"
-#include "completion.h"
 #include "config.h"
 #include "help.h"
-#include "image.h"
-#include "inspect.h"
 #include "licenses.h"
-#include "repo.h"
-#include "run.h"
-#include "start.h"
-#include "status.h"
 #include "terminal.h"
 
 namespace uenv {
@@ -60,15 +52,6 @@ argparse::program<global_args> make_cli(const global_settings& settings) {
     });
     root.footer(help_footer);
 
-    root.add_subcommand(start_command(settings));
-    root.add_subcommand(run_command(settings));
-    root.add_subcommand(image_command(settings));
-    // `uenv inspect` is an alias for `uenv image inspect`
-    root.add_subcommand(image_inspect_command(settings));
-    root.add_subcommand(repo_command(settings));
-    root.add_subcommand(status_command(settings));
-    root.add_subcommand(build_command(settings));
-    root.add_subcommand(completion_command(settings));
     root.add_subcommand(config_command(settings));
     root.add_subcommand(licenses_command(settings));
 
