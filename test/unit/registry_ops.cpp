@@ -415,6 +415,17 @@ TEST_CASE("registry remove", "[registry][remove]") {
         REQUIRE_FALSE(app.get_manifest(oci::reference::digest(o.image)));
         REQUIRE(o.state->calls.back() == fmt::format("deleted:{}", o.image));
     }
+    SECTION("a listing that gives a layer for the label of an image") {
+        auto rec = o.state->records.at(1);
+        REQUIRE(rec.kind == uenv::object_record::kind_t::layer);
+        rec.kind = uenv::object_record::kind_t::image;
+        o.state->records = {rec};
+        auto r = reg::remove(o.at, query("base"));
+        REQUIRE_FALSE(r);
+        REQUIRE_THAT(r.error(), Catch::Matchers::ContainsSubstring(
+                                    "the listing is not correct"));
+        REQUIRE(base.get_manifest(oci::reference::tag(block->tag)));
+    }
     SECTION("a layer that an image in its repository uses") {
         // the layer of the image app in the repository of app: as a building
         // block app would be
