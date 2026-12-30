@@ -38,7 +38,7 @@ class client_impl {
   public:
     // there is no default constructor: registry_url_ is a util::url, which has
     // no empty state, so a client_impl is only ever built fully-formed.
-    client_impl(util::url registry_url, std::string repository,
+    client_impl(util::url registry_url, oci::repository repository,
                 std::optional<credentials> creds,
                 std::optional<bearer_challenge> challenge)
         : registry_url_(std::move(registry_url)),
@@ -63,7 +63,7 @@ class client_impl {
     referrers(const digest& d);
 
     util::expected<bool, client_error>
-    mount_blob(const digest& d, const std::string& from_repository);
+    mount_blob(const digest& d, const oci::repository& from_repository);
 
     util::expected<void, client_error>
     put_blob(const digest& d, const std::filesystem::path& file,
@@ -78,7 +78,7 @@ class client_impl {
 
     util::expected<void, client_error> delete_manifest(const reference& ref);
 
-    void add_pull_scope(std::string repository);
+    void add_pull_scope(oci::repository repository);
 
     // a cached bearer token and the deadline after which it is considered
     // stale (absent when the token endpoint did not advertise a lifetime).
@@ -124,7 +124,7 @@ class client_impl {
 
     // origin() already: scheme://host[:port], nothing to strip.
     util::url registry_url_;
-    std::string repository_;
+    oci::repository repository_;
     std::optional<credentials> creds_;
     // the auth challenge, or nullopt when the registry permits anonymous
     // access.
@@ -132,11 +132,11 @@ class client_impl {
     std::optional<cached_token> pull_token_;
     std::optional<cached_token> push_token_;
     // extra repositories to request pull scope for (cross-repo mount).
-    std::vector<std::string> extra_pull_scopes_;
+    std::vector<oci::repository> extra_pull_scopes_;
 };
 
 util::expected<client, client_error>
-client::create(util::url registry_url, std::string repository,
+client::create(util::url registry_url, oci::repository repository,
                std::optional<credentials> creds) {
     auto challenge = discover_challenge(registry_url);
     if (!challenge) {
@@ -167,11 +167,11 @@ client_impl::token_for(bool write) {
         cache = std::nullopt;
     }
     std::vector<std::string> scopes;
-    scopes.push_back(
-        detail::repository_scope(repository_, write ? "pull,push" : "pull"));
+    scopes.push_back(detail::repository_scope(repository_.string(),
+                                              write ? "pull,push" : "pull"));
     // cross-repo blob mounts need pull scope on the source repository too.
     for (const auto& r : extra_pull_scopes_) {
-        scopes.push_back(detail::repository_scope(r, "pull"));
+        scopes.push_back(detail::repository_scope(r.string(), "pull"));
     }
     auto token = fetch_token(registry_url_, *challenge_, scopes, creds_);
     if (!token) {
@@ -230,13 +230,14 @@ client_impl::authed_perform(util::curl::request& req, bool write,
     return *resp;
 }
 
-void client_impl::add_pull_scope(std::string repository) {
+void client_impl::add_pull_scope(oci::repository repository) {
     extra_pull_scopes_.push_back(std::move(repository));
 }
 
 util::expected<bool, client_error> client_impl::blob_exists(const digest& d) {
     util::curl::request req;
-    req.url = registry_url_.resolve(detail::blob_path(repository_, d.string()))
+    req.url = registry_url_
+                  .resolve(detail::blob_path(repository_.string(), d.string()))
                   .string();
     req.method = util::curl::http_method::head;
 
@@ -277,7 +278,8 @@ util::expected<void, client_error> client_impl::get_blob_to_file(
     const std::filesystem::path partial{file.string() + ".partial"};
 
     util::curl::request req;
-    req.url = registry_url_.resolve(detail::blob_path(repository_, d.string()))
+    req.url = registry_url_
+                  .resolve(detail::blob_path(repository_.string(), d.string()))
                   .string();
     req.follow_redirects = true;
     req.download_file = partial;
@@ -365,7 +367,8 @@ client_impl::get_manifest(const reference& ref) {
 
     util::curl::request req;
     req.url =
-        registry_url_.resolve(detail::manifest_path(repository_, ref.string()))
+        registry_url_
+            .resolve(detail::manifest_path(repository_.string(), ref.string()))
             .string();
     req.header_lines = {fmt::format("Accept: {}", media_type_manifest),
                         fmt::format("Accept: {}", media_type_index)};
@@ -418,7 +421,8 @@ client_impl::get_manifest(const reference& ref) {
 util::expected<std::vector<std::string>, client_error>
 client_impl::list_tags() {
     util::curl::request req;
-    req.url = registry_url_.resolve(detail::tags_path(repository_)).string();
+    req.url =
+        registry_url_.resolve(detail::tags_path(repository_.string())).string();
 
     auto resp = authed_perform(req, false);
     if (!resp) {
@@ -441,7 +445,8 @@ util::expected<std::vector<descriptor>, client_error>
 client_impl::referrers(const digest& d) {
     util::curl::request req;
     req.url =
-        registry_url_.resolve(detail::referrers_path(repository_, d.string()))
+        registry_url_
+            .resolve(detail::referrers_path(repository_.string(), d.string()))
             .string();
 
     auto resp = authed_perform(req, false);
@@ -480,7 +485,8 @@ client_impl::referrers_from_tag(const digest& d) {
     const auto tag = d.algorithm() + "-" + d.hex();
     util::curl::request req;
     req.url =
-        registry_url_.resolve(detail::manifest_path(repository_, tag)).string();
+        registry_url_.resolve(detail::manifest_path(repository_.string(), tag))
+            .string();
     req.header_lines = {fmt::format("Accept: {}", media_type_index),
                         fmt::format("Accept: {}", media_type_manifest)};
 
@@ -518,8 +524,8 @@ util::expected<void, client_error> client_impl::put_blob_impl(
     const std::function<void(util::curl::request&)>& body_setup) {
     // 1. open an upload session
     util::curl::request post;
-    post.url =
-        registry_url_.resolve(detail::uploads_path(repository_)).string();
+    post.url = registry_url_.resolve(detail::uploads_path(repository_.string()))
+                   .string();
     post.method = util::curl::http_method::post;
     auto opened = authed_perform(post, true);
     if (!opened) {
@@ -565,14 +571,15 @@ util::expected<void, client_error> client_impl::put_blob_impl(
 }
 
 util::expected<bool, client_error>
-client_impl::mount_blob(const digest& d, const std::string& from_repository) {
+client_impl::mount_blob(const digest& d,
+                        const oci::repository& from_repository) {
     if (auto exists = blob_exists(d); exists && *exists) {
         return true;
     }
     util::curl::request post;
-    post.url = registry_url_.resolve(detail::uploads_path(repository_))
+    post.url = registry_url_.resolve(detail::uploads_path(repository_.string()))
                    .query_param("mount", d.string())
-                   .query_param("from", from_repository)
+                   .query_param("from", from_repository.string())
                    .string();
     post.method = util::curl::http_method::post;
 
@@ -628,7 +635,8 @@ client_impl::put_manifest(const reference& ref, const std::string& body,
                           std::string_view media_type) {
     util::curl::request req;
     req.url =
-        registry_url_.resolve(detail::manifest_path(repository_, ref.string()))
+        registry_url_
+            .resolve(detail::manifest_path(repository_.string(), ref.string()))
             .string();
     req.method = util::curl::http_method::put;
     req.body = body;
@@ -652,7 +660,8 @@ util::expected<void, client_error>
 client_impl::delete_manifest(const reference& ref) {
     util::curl::request req;
     req.url =
-        registry_url_.resolve(detail::manifest_path(repository_, ref.string()))
+        registry_url_
+            .resolve(detail::manifest_path(repository_.string(), ref.string()))
             .string();
     req.method = util::curl::http_method::del;
 
@@ -712,7 +721,7 @@ client::referrers(const digest& d) {
 }
 
 util::expected<bool, client_error>
-client::mount_blob(const digest& d, const std::string& from_repository) {
+client::mount_blob(const digest& d, const oci::repository& from_repository) {
     return impl_->mount_blob(d, from_repository);
 }
 
@@ -738,7 +747,7 @@ client::delete_manifest(const reference& ref) {
     return impl_->delete_manifest(ref);
 }
 
-void client::add_pull_scope(std::string repository) {
+void client::add_pull_scope(oci::repository repository) {
     impl_->add_pull_scope(std::move(repository));
 }
 

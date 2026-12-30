@@ -15,6 +15,7 @@
 #include <oci/auth.h>
 #include <oci/digest.h>
 #include <oci/reference.h>
+#include <oci/repository.h>
 #include <oci/types.h>
 #include <util/expected.h>
 #include <util/url.h>
@@ -49,7 +50,7 @@ class client {
     // (e.g. "deploy/todi/gh200/app/1.0"). Supply credentials for push or
     // private pull; omit for anonymous pull.
     static util::expected<client, client_error>
-    create(util::url registry_url, std::string repository,
+    create(util::url registry_url, oci::repository repository,
            std::optional<credentials> creds = std::nullopt);
 
     ~client();
@@ -88,7 +89,7 @@ class client {
     // upload instead (202) — the caller should then fall back to copying. no-op
     // (returns true) if the blob already exists here.
     util::expected<bool, client_error>
-    mount_blob(const digest& d, const std::string& from_repository);
+    mount_blob(const digest& d, const oci::repository& from_repository);
 
     // upload a blob via the monolithic POST-then-PUT handshake. the file is
     // streamed from disk (not held in memory), so large squashfs layers are
@@ -127,7 +128,7 @@ class client {
     // grant this client pull access to an additional repository, so its tokens
     // carry the scope a cross-repo blob mount needs (see mount_blob). must be
     // called before the first operation that fetches a token.
-    void add_pull_scope(std::string repository);
+    void add_pull_scope(oci::repository repository);
 
   private:
     explicit client(std::unique_ptr<client_impl> impl);

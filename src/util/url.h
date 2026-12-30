@@ -54,6 +54,11 @@ class url {
     // lowercased; an IPv6 literal keeps its brackets (e.g. "[::1]").
     const std::string& host() const;
     std::optional<std::uint32_t> port() const;
+    // whether the host is this machine: an IPv4 literal in 127.0.0.0/8
+    // (four decimal octets, the first 127), the IPv6 literal [::1], or the
+    // name localhost or a name that ends with .localhost (RFC 6761). A name
+    // such as 127.example.com is not: it is a DNS name.
+    bool is_loopback() const;
     // includes the leading '/' (may be empty).
     const std::string& path() const;
     // after '?' (may be empty).

@@ -21,14 +21,6 @@
 
 namespace uenv {
 
-// The meta keys that the '@' and the '%' of a label stand for: in
-// prgenv-gnu/25.6:v1@daint%gh200, daint is the value of the key at, and gh200
-// the value of the key percent.
-struct label_keys {
-    uenv::name at = names::system();
-    uenv::name percent = names::uarch();
-};
-
 // What a label asks for: an image, or a layer, and the fields that must match.
 struct label_query {
     // the label has the layer marker '+': each layer can match, a layer on its

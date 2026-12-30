@@ -81,7 +81,7 @@ struct registry_location {
 // Split a configured registry url into the base to address and the repository
 // prefix: the base is its origin (scheme://host[:port]) and the prefix is its
 // path, stripped of the surrounding slashes. Cannot fail - the url was parsed
-// when it was read (see uenv::registry_config).
+// when it was read (see uenv::named_registry).
 registry_location split_registry(const util::url& configured_url);
 
 // Build the OCI repository path for a uenv, e.g.

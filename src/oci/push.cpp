@@ -126,7 +126,7 @@ std::vector<digest> blob_digests(const manifest& m) {
 // server-side cross-repo mount and falling back to streaming it through a local
 // temp file when the registry declines the mount.
 util::expected<void, std::string> copy_blob(client& src, client& dst,
-                                            const std::string& from_repo,
+                                            const repository& from_repo,
                                             const digest& d) {
     auto mounted = dst.mount_blob(d, from_repo);
     if (!mounted) {
@@ -335,8 +335,8 @@ util::expected<descriptor, std::string> attach(client& c,
 }
 
 util::expected<void, std::string>
-copy_image(const util::url& registry_base, const std::string& src_repo,
-           const std::string& dst_repo, const digest& src_manifest,
+copy_image(const util::url& registry_base, const repository& src_repo,
+           const repository& dst_repo, const digest& src_manifest,
            const std::string& dst_tag, std::optional<credentials> creds) {
     auto src = client::create(registry_base, src_repo, creds);
     if (!src) {

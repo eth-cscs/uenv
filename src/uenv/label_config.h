@@ -32,4 +32,12 @@ struct label_config {
 // release (a squashfs file that a user starts directly)
 std::string format_as(const label_config& c);
 
+// The meta keys that the '@' and the '%' of a label stand for: in
+// prgenv-gnu/25.6:v1@daint%gh200, daint is the value of the key at, and gh200
+// the value of the key percent.
+struct label_keys {
+    uenv::name at = names::system();
+    uenv::name percent = names::uarch();
+};
+
 } // namespace uenv

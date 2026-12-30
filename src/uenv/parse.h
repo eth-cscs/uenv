@@ -6,9 +6,15 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include <util/expected.h>
+
+#include <oci/reference.h>
+#include <oci/repository.h>
+#include <uenv/name.h>
+#include <util/url.h>
 
 #include <uenv/elastic.h>
 #include <uenv/mount.h>
@@ -127,5 +133,62 @@ parse_repo_list(std::string_view in);
 util::expected<repo_label, parse_error> parse_repo_label(std::string_view in);
 
 util::expected<util::semver, parse_error> parse_semver(std::string_view arg);
+
+// Parse the url of a registry: [scheme://]host[:port][/path]. With no scheme,
+// a loopback host (localhost, 127.x.x.x or [::1]) is http, and each other
+// host is https. A scheme other than http or https is an error.
+util::expected<util::url, parse_error>
+parse_registry_url(std::string_view text);
+
+// How the user selects a registry, for example with --registry: the name of
+// a registry of the configuration, or the url of a registry.
+//
+// The text is a url if it has a scheme, or a host that contains a '.' or a
+// port, or is localhost: "ghcr.io/lab", "localhost:5000",
+// "https://jfrog/uenv". Else it must be a name: "deploy".
+using registry_selector = std::variant<uenv::name, util::url>;
+util::expected<registry_selector, parse_error>
+parse_registry_selector(std::string_view text);
+
+// An address of a registry, in one of three forms. The form comes from the
+// text alone:
+//
+//   label            foo/26.3:v2
+//   reg[/ns]::label  build::foo/26.3:v2, cscs/wombat/soup::foo/26.3:v2
+//   full reference   ghcr.io/lab/foo:26.3-v2, localhost:5000/foo@sha256:...
+//
+// A full reference starts with a host: the part before the first '/'
+// contains a '.' or a ':', or is localhost. It must end with a tag (':' after
+// the last '/') or a digest ('@').
+//
+// Each part is parsed, except the label: its query depends on the label keys
+// and the system of the configuration (see registry::parse_address).
+struct address_text {
+    // foo/26.3:v2: the text of the label, which can be empty
+    struct label {
+        std::string text;
+    };
+    // cscs/wombat/soup::foo/26.3:v2
+    struct named {
+        // cscs: always the name of a registry, never a url
+        uenv::name registry;
+        // wombat/soup, if given
+        std::optional<oci::repository> ns;
+        // foo/26.3:v2: the text of the label, which can be empty
+        std::string label;
+    };
+    // ghcr.io/lab/foo:v1
+    struct exact {
+        // https://ghcr.io (see parse_registry_url)
+        util::url host;
+        // lab/foo
+        oci::repository repository;
+        // the tag v1, or a digest
+        oci::reference reference;
+    };
+    std::variant<label, named, exact> form;
+};
+util::expected<address_text, parse_error>
+parse_address_text(std::string_view in);
 
 } // namespace uenv

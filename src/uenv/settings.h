@@ -10,6 +10,9 @@
 
 #include <fmt/format.h>
 
+#include <oci/repository.h>
+#include <uenv/label_config.h>
+#include <uenv/name.h>
 #include <uenv/repo_config.h>
 #include <uenv/repository.h>
 #include <util/envvars.h>
@@ -17,14 +20,26 @@
 
 namespace uenv {
 
-// The registry endpoints, parsed when the configuration is read rather than at
-// first use: a malformed registry.url should fail at startup with the offending
-// key named, not half way through a push. Each is guaranteed to carry an http
-// or https scheme (https is assumed when the configuration omits one).
-struct registry_config {
+// A registry, by its name in the configuration:
+//
+//   [[registries]]
+//   name      = 'deploy'
+//   url       = 'jfrog.svc.cscs.ch/uenv'
+//   namespace = 'deploy'
+//
+// The url and the namespace are parsed when the configuration is read, so
+// that a bad value is an error at start-up, with the name of the key. The url
+// has an http or an https scheme (see parse_registry_url), and its
+// path and the namespace are valid OCI repository names.
+struct named_registry {
+    uenv::name name;
     util::url url;
-    std::string default_namespace;
-    std::optional<util::url> listing_url;
+    // the path between the url and the name of an image, for example
+    // "production/deploy"
+    std::optional<oci::repository> namespace_path;
+
+    friend bool operator==(const named_registry&,
+                           const named_registry&) = default;
 };
 
 struct config_base {
@@ -32,7 +47,13 @@ struct config_base {
     std::optional<bool> color;
     std::optional<std::string> elastic_config;
     std::optional<std::string> system_name;
-    std::optional<registry_config> registry;
+    // an entry of a more specific layer replaces the entry with the same name
+    std::vector<named_registry> registries;
+    // the registry of an address with no registry
+    std::optional<uenv::name> default_registry;
+    // the [label] table: the meta keys of '@' and '%' in a label
+    std::optional<uenv::name> label_at;
+    std::optional<uenv::name> label_percent;
 
     std::vector<std::string> warnings;
 };
@@ -76,7 +97,9 @@ struct configuration {
     bool color;
     std::optional<std::string> elastic_config;
     std::optional<std::string> system_name;
-    std::optional<registry_config> registry;
+    std::vector<named_registry> registries;
+    std::optional<uenv::name> default_registry;
+    label_keys label;
     std::optional<repo_description> default_repo;
     configuration& operator=(const configuration&) = default;
 
@@ -121,20 +144,5 @@ template <> class fmt::formatter<uenv::config_error> {
     constexpr auto format(uenv::config_error const& err,
                           FmtContext& ctx) const {
         return fmt::format_to(ctx.out(), "(line {}) {}", err.line, err.message);
-    }
-};
-
-template <> class fmt::formatter<uenv::registry_config> {
-  public:
-    constexpr auto parse(format_parse_context& ctx) {
-        return ctx.end();
-    }
-
-    template <typename FmtContext>
-    constexpr auto format(uenv::registry_config const& config,
-                          FmtContext& ctx) const {
-        return fmt::format_to(ctx.out(),
-                              "registry(url={}, default_namespace={})",
-                              config.url, config.default_namespace);
     }
 };
