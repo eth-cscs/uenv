@@ -9,7 +9,7 @@
 #include <fmt/std.h>
 #include <spdlog/spdlog.h>
 
-#include <site/site.h>
+#include <uenv/settings.h>
 
 #include "config.h"
 #include "help.h"
@@ -77,20 +77,51 @@ int configure([[maybe_unused]] const configure_args& args,
             }
         }
     }
-    if (config.registry) {
-        fmt::println("  registry:    {}/{}",
-                     color::yellow(config.registry->url.string()),
-                     color::cyan(config.registry->default_namespace));
-        // unlike the other registry fields, an unset listing_url is not "none":
-        // the built-in CSCS endpoint is used. Print what will actually be
-        // queried.
-        fmt::println(
-            "  listing:     {}",
-            color::green(config.registry->listing_url
-                             ? config.registry->listing_url->string()
-                             : std::string{site::default_listing_url}));
+    if (config.registries.empty()) {
+        fmt::println("  registries:  {}", color::red("none"));
     } else {
-        fmt::println("  registry:    {}", color::red("none"));
+        bool first = true;
+        for (const auto& r : config.registries) {
+            std::string line =
+                fmt::format("{}:{}", color::yellow(r.name.string()),
+                            color::cyan(r.url.string()));
+            if (r.namespace_path) {
+                line +=
+                    fmt::format(" {}", color::cyan(r.namespace_path->string()));
+            }
+            if (config.default_registry == r.name) {
+                line += fmt::format(" {}", color::red("(default)"));
+            }
+            fmt::println("  {:13}{}", first ? "registries:" : "", line);
+            first = false;
+        }
+    }
+    fmt::println("  label:       @{} %{}",
+                 color::cyan(config.label.at.string()),
+                 color::cyan(config.label.percent.string()));
+    if (config.referrers.empty()) {
+        fmt::println("  referrers:   {}", color::red("none"));
+    } else {
+        bool first = true;
+        for (const auto& r : config.referrers) {
+            std::vector<std::string> subjects;
+            for (auto x : r.subjects) {
+                subjects.push_back(x == referrer_subject::image ? "image"
+                                                                : "layer");
+            }
+            std::vector<std::string> travel;
+            for (auto x : r.travel) {
+                travel.push_back(x == referrer_op::copy ? "copy" : "compose");
+            }
+            fmt::println(
+                "  {:13}{}:{} subjects={} travel={}{}",
+                first ? "referrers:" : "", color::yellow(r.name),
+                color::cyan(r.artifact_type),
+                color::cyan(fmt::format("{}", fmt::join(subjects, ","))),
+                color::cyan(fmt::format("{}", fmt::join(travel, ","))),
+                r.fan_out ? " fan_out" : "");
+            first = false;
+        }
     }
     fmt::println("  color:       {}",
                  (config.color ? color::green("on") : color::red("off")));
