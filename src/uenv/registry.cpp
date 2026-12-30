@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include <algorithm>
-#include <ctime>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -413,13 +412,6 @@ locate(const endpoint& from,
                    .reference = oci::reference::digest(rec->digest)};
 }
 
-uenv_date now_utc() {
-    const std::time_t now = std::time(nullptr);
-    std::tm tm{};
-    gmtime_r(&now, &tm);
-    return uenv_date{tm};
-}
-
 // The object of a copy, as it was read from the source.
 struct source_object {
     repo client;
@@ -702,7 +694,7 @@ copy(const endpoint& from, const std::variant<label_query, exact_object>& what,
     for (const auto& d : plan->objects) {
         record.size += d.size;
     }
-    record.time = now_utc();
+    record.time = uenv_date::now();
     record.repository = dst_name->string();
     record.tag = tag->string();
     if (auto r = to.objects.added(record); !r) {

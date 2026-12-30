@@ -46,3 +46,11 @@ TEST_CASE("printing", "[dates]") {
             "2024-12-29 12:17:03");
     REQUIRE(fmt::format("{:s}", dt{2024, 12, 29, 12, 17, 3}) == "2024-12-29");
 }
+
+TEST_CASE("now", "[dates]") {
+    const auto a = uenv::uenv_date::now();
+    REQUIRE(a.validate());
+    REQUIRE(a.year >= 2026u);
+    // time does not go back
+    REQUIRE_FALSE(uenv::uenv_date::now() < a);
+}

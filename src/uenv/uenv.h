@@ -59,6 +59,9 @@ struct uenv_date {
     }
     uenv_date(std::tm);
 
+    // the time now, in UTC
+    static uenv_date now();
+
     auto operator<=>(const uenv_date&) const = default;
 };
 

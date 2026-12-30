@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: ETH Zürich
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include <ctime>
 #include <optional>
 #include <string>
 #include <variant>
@@ -48,6 +49,13 @@ std::optional<std::string> uenv_description::mount() const {
 uenv_date::uenv_date(std::tm other)
     : year(other.tm_year + 1900), month(other.tm_mon + 1), day(other.tm_mday),
       hour(other.tm_hour), minute(other.tm_min), second(other.tm_sec) {
+}
+
+uenv_date uenv_date::now() {
+    const std::time_t t = std::time(nullptr);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    return uenv_date{tm};
 }
 
 bool uenv_date::validate() const {
