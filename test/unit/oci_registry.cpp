@@ -452,9 +452,9 @@ TEST_CASE("oci registry put_tag writes a tag that the list shows",
     REQUIRE(pushed.has_value());
     const auto body = c->get_manifest(oci::reference::tag(v1)).value().body;
 
-    // a policy that fails the test if put_tag waits: zot lists a tag at once
-    util::backoff no_wait{{}, [](auto) { FAIL("put_tag waited"); }};
-    auto r = c->put_tag(v2, body, oci::media_type_manifest, no_wait);
+    // zot lists a tag at once: put_tag needs no second try
+    auto r = c->put_tag(v2, body, oci::media_type_manifest,
+                        util::backoff{{.tries = 0}});
     REQUIRE(r.has_value());
     REQUIRE(*r == oci::tag_state::listed);
     REQUIRE(c->get_manifest(oci::reference::tag(v2)).value().digest == *pushed);

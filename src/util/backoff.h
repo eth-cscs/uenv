@@ -4,7 +4,6 @@
 #pragma once
 
 #include <chrono>
-#include <functional>
 
 namespace util {
 
@@ -28,20 +27,19 @@ class backoff {
   public:
     using duration = std::chrono::milliseconds;
 
-    // sleep is the wait: empty is std::this_thread::sleep_for. The tests give
-    // a function that does not wait.
-    explicit backoff(backoff_options o = {},
-                     std::function<void(duration)> sleep = {});
+    explicit backoff(backoff_options o = {});
 
     // true while there are tries left
     explicit operator bool() const;
 
-    // wait for the next wait, and use one try
+    // the next wait, which uses one try
+    duration next();
+
+    // wait for next()
     void wait();
 
   private:
     backoff_options options_;
-    std::function<void(duration)> sleep_;
     int waits_ = 0;
 };
 
