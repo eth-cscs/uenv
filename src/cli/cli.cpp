@@ -20,6 +20,7 @@
 #include "config.h"
 #include "help.h"
 #include "licenses.h"
+#include "repo.h"
 #include "terminal.h"
 
 namespace uenv {
@@ -52,6 +53,7 @@ argparse::program<global_args> make_cli(const global_settings& settings) {
     });
     root.footer(help_footer);
 
+    root.add_subcommand(repo_command(settings));
     root.add_subcommand(config_command(settings));
     root.add_subcommand(licenses_command(settings));
 

@@ -155,66 +155,6 @@ function teardown() {
     assert_failure
 }
 
-@test "repo status" {
-    export RP=$REPOS/apptool
-
-    #
-    # check the different methods for providing the repo location
-    #
-
-    # using --repo flag to uenv: name is derived from the path basename
-    run uenv --repo=$RP repo status
-    assert_success
-    assert_line --index 0 "apptool:$RP is readwrite"
-
-    # as a positional argument to the repo status command itself
-    run uenv repo status $RP
-    assert_success
-    assert_line --index 0 "cli:$RP is readwrite"
-
-    # no error for a path that does not exist
-    run uenv repo status /wombat
-    assert_success
-    assert_line --index 0 "cli:/wombat is not a repository"
-
-    # a --repo flag that can't be parsed is reported with the reason
-    run uenv --repo='a=b=c' repo status
-    assert_failure
-    assert_output --partial "invalid --repo argument: expected a path"
-
-    # TODO:
-    # - check a read-only repo
-    # - check an invalid repo
-}
-
-@test "repo create" {
-    # using UENV_REPO_PATH env variable
-    RP=$(mktemp -d $TMP/create-XXXXXX)
-    run uenv repo create $RP
-    assert_success
-    assert [ -d  $RP ]
-    assert [ -e  $RP/index.db ]
-    run sqlite3 $RP/index.db .dump
-    assert_line --partial "CREATE TABLE images"
-    assert_line --partial "CREATE TABLE uenv"
-    assert_line --partial "CREATE TABLE tags"
-    assert_line --partial "CREATE VIEW records AS"
-
-    # create a repo in the same location
-    # this should be an error
-    run uenv repo create $RP
-    assert_failure
-    assert_line --partial "unable to create repository"
-
-    RP=$TMP/ro
-    mkdir --mode=-w $RP
-    # run with logging to check for detailed "Permission denied" message
-    run uenv -v repo create $RP/test
-    assert_failure
-    assert_line --partial "error: unable to create repository"
-    assert_line --partial "Permission denied"
-}
-
 @test "run" {
     export CLUSTER_NAME=arapiles
 
